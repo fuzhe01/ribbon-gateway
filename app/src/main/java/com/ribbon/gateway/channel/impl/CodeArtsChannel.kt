@@ -281,7 +281,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 campaignId")
             val claimUrl = "$SNAP$EP_CLAIM"
             val claimBody = JSONObject().put("campaignId", campaignId).put("channel", "IDE").toString()
-            val claimHeaders = HuaweiSigner.sign(cred, "POST", claimUrl, claimBody.toByteArray())
+            val claimHeaders = HuaweiSigner.sign(cred, "POST", claimUrl, claimBody.toByteArray()) + SNAP_EXTRA
             val claimResp = Http.client.newCall(
                 Request.Builder().url(claimUrl).headers(claimHeaders.toHeaders())
                     .post(claimBody.toRequestBody("application/json".toMediaType())).build()
@@ -299,7 +299,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             if (claimData?.opt("id") != null) {
                 val confirmUrl = "$SNAP$EP_CONFIRM"
                 val confirmBody = JSONObject().put("campaignId", campaignId).toString()
-                val confirmHeaders = HuaweiSigner.sign(cred, "POST", confirmUrl, confirmBody.toByteArray())
+                val confirmHeaders = HuaweiSigner.sign(cred, "POST", confirmUrl, confirmBody.toByteArray()) + SNAP_EXTRA
                 Http.client.newCall(
                     Request.Builder().url(confirmUrl).headers(confirmHeaders.toHeaders())
                         .post(confirmBody.toRequestBody("application/json".toMediaType())).build()
