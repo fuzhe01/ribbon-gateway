@@ -44,7 +44,7 @@ import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.store.GroupMember
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.store.RoutingGroup
-import com.ribbon.gateway.store.RoutingGroups
+import com.ribbon.gateway.data.RoutingGroups
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.Dispatchers

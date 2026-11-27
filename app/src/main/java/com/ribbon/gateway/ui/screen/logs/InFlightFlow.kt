@@ -36,7 +36,7 @@ import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.data.NetworkPrefs
-import com.ribbon.gateway.store.RoutingGroups
+import com.ribbon.gateway.data.RoutingGroups
 import com.ribbon.gateway.server.InFlightOutcome
 import com.ribbon.gateway.server.InFlightPhase
 import kotlin.math.sqrt
