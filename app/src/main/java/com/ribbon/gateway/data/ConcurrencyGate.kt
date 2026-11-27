@@ -15,11 +15,11 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 class ConcurrencyGate(
     /** 全局并发上限。0 = 不限制。 */
-    maxGlobal: Int = 0,
+    private val maxGlobal: Int = 0,
     /** 单账号并发上限。0 = 不限制。 */
-    maxPerAccount: Int = 0,
+    private val maxPerAccount: Int = 0,
     /** 单账号最小请求间隔（毫秒）。0 = 不限制。 */
-    minIntervalMs: Long = 0L,
+    private val minIntervalMs: Long = 0L,
 ) {
     private val globalInFlight = AtomicInteger(0)
     private val accountInFlight = ConcurrentHashMap<String, AtomicInteger>()

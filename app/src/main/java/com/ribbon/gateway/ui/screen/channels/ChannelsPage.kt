@@ -81,13 +81,6 @@ class ChannelsPage(
         var openChannel by remember { mutableStateOf<String?>(null) }
         var openAccount by remember { mutableStateOf<String?>(null) }
         var openRouting by remember { mutableStateOf(false) }
-        var openAutomation by remember { mutableStateOf(false) }
-        var openRaccoonTasks by remember { mutableStateOf(false) }
-        var openLoomyRedeem by remember { mutableStateOf(false) }
-        var openXfyunTasks by remember { mutableStateOf(false) }
-        var openAutoClawTasks by remember { mutableStateOf(false) }
-        var openRenewalLog by remember { mutableStateOf<String?>(null) }
-        var automationPage by remember { mutableStateOf<AutomationPage?>(null) }
         val routingPage = remember { RoutingGroupsPage() }
         val rev = revision
 
@@ -103,36 +96,10 @@ class ChannelsPage(
         }
 
         BackHandler(
-            enabled = openAccount != null || openChannel != null || openRouting || openAutomation ||
-                openRaccoonTasks || openLoomyRedeem || openXfyunTasks ||
-                openAutoClawTasks || openRenewalLog != null,
+            enabled = openAccount != null || openChannel != null || openRouting,
         ) {
             when {
                 openAccount != null -> openAccount = null
-                openRaccoonTasks -> {
-                    openRaccoonTasks = false
-                    revision++
-                }
-                openLoomyRedeem -> {
-                    openLoomyRedeem = false
-                    revision++
-                }
-                openXfyunTasks -> {
-                    openXfyunTasks = false
-                    revision++
-                }
-                openAutoClawTasks -> {
-                    openAutoClawTasks = false
-                    revision++
-                }
-                openRenewalLog != null -> {
-                    openRenewalLog = null
-                    revision++
-                }
-                openAutomation -> {
-                    openAutomation = false
-                    revision++
-                }
                 openChannel != null -> openChannel = null
                 else -> {
                     openRouting = false
@@ -145,12 +112,6 @@ class ChannelsPage(
 
         val pageKey = when {
             openAccount != null -> "account"
-            openAutomation -> "automation"
-            openRaccoonTasks -> "raccoon"
-            openLoomyRedeem -> "loomy"
-            openXfyunTasks -> "xfyun"
-            openAutoClawTasks -> "autoclaw"
-            openRenewalLog != null -> "renewal"
             openChannel != null -> "detail:" + openChannel
             openRouting -> "routing"
             else -> "list"
@@ -166,36 +127,6 @@ class ChannelsPage(
                 onChanged = { revision++ },
             )
 
-            openAutomation && automationPage != null -> automationPage!!.Content()
-
-            openRaccoonTasks -> RaccoonLoginTasksPage(
-                store = store,
-                onBack = { openRaccoonTasks = false; revision++ },
-            )
-
-            openLoomyRedeem -> LoomyRedeemPage(
-                store = store,
-                onBack = { openLoomyRedeem = false; revision++ },
-            )
-
-            openXfyunTasks -> XfyunTasksPage(
-                store = store,
-                onBack = { openXfyunTasks = false; revision++ },
-            )
-
-            openAutoClawTasks -> AutoClawTasksPage(
-                store = store,
-                onBack = { openAutoClawTasks = false; revision++ },
-            )
-
-            openRenewalLog != null -> RenewalLogPage(
-                channelId = openRenewalLog!!,
-                onBack = {
-                    openRenewalLog = null
-                    revision++
-                },
-            ).Content()
-
             openChannel != null -> ChannelDetailScreen(
                 store = store,
                 channelId = openChannel!!,
@@ -203,21 +134,12 @@ class ChannelsPage(
                 active = visible,
                 onBack = { openChannel = null },
                 onOpenAccount = { openAccount = it },
-                onOpenAutomation = { id ->
-                    automationPage = AutomationPage(
-                        channelId = id,
-                        onBack = {
-                            openAutomation = false
-                            revision++
-                        },
-                    )
-                    openAutomation = true
-                },
-                onOpenLoginTasks = { openRaccoonTasks = true },
-                onOpenLoomyRedeem = { openLoomyRedeem = true },
-                onOpenXfyunTasks = { openXfyunTasks = true },
-                onOpenAutoClawTasks = { openAutoClawTasks = true },
-                onOpenRenewalLog = { openRenewalLog = it },
+                onOpenAutomation = {},
+                onOpenLoginTasks = {},
+                onOpenLoomyRedeem = {},
+                onOpenXfyunTasks = {},
+                onOpenAutoClawTasks = {},
+                onOpenRenewalLog = {},
             )
 
             openRouting -> routingPage.Content()
@@ -228,7 +150,7 @@ class ChannelsPage(
                 active = visible,
                 onOpenChannel = { openChannel = it },
                 onOpenRouting = { openRouting = true },
-                onOpenRenewalLog = { openRenewalLog = it },
+                onOpenRenewalLog = {},
             )
         }
         }
