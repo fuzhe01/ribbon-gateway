@@ -1,0 +1,353 @@
+package com.ribbon.gateway.channel.impl
+
+import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.ChannelWithCapabilities
+import com.ribbon.gateway.channel.ChatChannel
+import com.ribbon.gateway.channel.ChatResult
+import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.CreditPackage
+import com.ribbon.gateway.channel.Credits
+import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.ErrorClassifier
+import com.ribbon.gateway.channel.ErrorKind
+import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
+import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.store.Account
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * 百度 Dumate（搭子）。
+ *
+ * ## 端点
+ *
+ * | 用途 | 域名 | 路径 |
+ * |---|---|---|
+ * | 额度 | `dumate.baidu.com` | `/api/dumate/points/quota_overview` |
+ * | 签到状态 | `dumate.baidu.com` | `/api/dumate/points/loginBonusInfo` |
+ * | 签到领取 | `dumate.baidu.com` | `/api/dumate/points/loginBonus` |
+ * | 换 token | `dumate.baidu.com` | `/api/dumate/app/token/get` |
+ * | 对话 | `dumate-svc.baidu.com` | `/gateway/apis/v1/chat/completions` |
+ * | 模型列表 | `dumate-svc.baidu.com` | `/gateway/apis/v1/models` |
+ *
+ * ## 鉴权
+ * 双份：`Authorization: Bearer <token>` + `Cookie: <cookie>`
+ * 另加 `X-Dumate-Client-Type: web`。
+ *
+ * ## 签到双端
+ * 上游文案「每日签到双端领 500 积分」——
+ * 移动端领 200，PC 端再领 300。这里只能领移动端那份。
+ */
+object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+
+    override val capabilities = ChannelCapabilities(
+        checkin = CheckinCapability(
+            daily = true,
+            repeatable = false,
+            activityScoped = false,
+        ),
+        refresh = RefreshCapability(
+            supported = true,
+            oneShot = false,
+            lifespanMs = 7L * 24 * 60 * 60 * 1000,
+            renewAtPercent = 50,
+        ),
+        supportsCredits = true,
+        supportsStreaming = true,
+        supportsModelList = true,
+        creditUnit = "积分",
+    )
+
+    override val id = "dumate"
+    override val displayName = "Dumate 搭子"
+    override val vendor = "百度"
+    override val brandColor = 0xFF2932E1
+    override val loginKind = Channel.LoginKind.BROWSER
+    override val defaultModel = "ernie-4.5"
+
+    private const val WEB = "https://dumate.baidu.com"
+    private const val GATEWAY = "https://dumate-svc.baidu.com"
+
+    private const val EP_CREDITS = "/api/dumate/points/quota_overview"
+    private const val EP_CHECKIN_INFO = "/api/dumate/points/loginBonusInfo"
+    private const val EP_CHECKIN_CLAIM = "/api/dumate/points/loginBonus"
+    private const val EP_TOKEN = "/api/dumate/app/token/get"
+    private const val EP_CHAT = "/gateway/apis/v1/chat/completions"
+    private const val EP_MODELS = "/gateway/apis/v1/models"
+
+    /** 业务成功码在 code 字段，0 = 成功。 */
+    private const val OK_CODE = 0
+
+    private fun webHeaders(account: Account): Map<String, String> = buildMap {
+        put("Authorization", "Bearer " + account.accessToken)
+        put("X-Dumate-Client-Type", "web")
+        put("Accept", "application/json")
+        // 上游要求同时带 Cookie —— 只带 Bearer 会 401
+        val cookie = account.refreshToken.ifEmpty { account.accessToken }
+        if (cookie.isNotEmpty()) put("Cookie", cookie)
+    }
+
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
+        return withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(GATEWAY + EP_CHAT)
+                .headers(
+                    mapOf(
+                        "Authorization" to "Bearer " + account.accessToken,
+                        "Content-Type" to "application/json",
+                        "Accept" to "text/event-stream",
+                        "X-Dumate-Client-Type" to "web",
+                    ).toHeaders()
+                )
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            try {
+                val resp = Http.client.newCall(req).execute()
+                if (!resp.isSuccessful) {
+                    val err = resp.body?.string().orEmpty()
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code,
+                        kind = ErrorClassifier.classify(resp.code, err),
+                        message = "HTTP " + resp.code + ": " + err.take(200),
+                        raw = err,
+                    )
+                }
+                val stream = resp.body?.byteStream()
+                if (stream == null) {
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code, kind = ErrorKind.Unknown, message = "上游没有响应体",
+                    )
+                }
+                ChatResult.Streaming(
+                    stream = stream,
+                    contentType = resp.header("Content-Type"),
+                    headers = resp.headers.toMap(),
+                )
+            } catch (e: Exception) {
+                RLog.e("Dumate", "对话请求失败", e)
+                ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
+            }
+        }
+    }
+
+    /**
+     * 额度查询。
+     *
+     * 实测响应：
+     * ```json
+     * {"code":0,"success":true,"result":{
+     *   "isSubscribed":false,
+     *   "usedPoints":"10840.00","totalPoints":"11340.00",
+     *   "incremental":[{"packageId":"...","usedPoints":"0.00",
+     *     "totalPoints":"500.00","startDate":...,"expireDate":...,
+     *     "packageType":"grant_point","source":"login_bonus",
+     *     "status":"active","product":"dumate"}, ...]}}
+     * ```
+     *
+     * 注意：
+     * - 金额是**字符串**，要转 Double
+     * - `incremental[]` 是分项包，`status` 有 active / used
+     * - 顶层 `usedPoints` / `totalPoints` 是汇总，剩余 = total - used
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(WEB + EP_CREDITS)
+            .headers(webHeaders(account).toHeaders())
+            .get()
+            .build()
+        try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optInt("code", -1) != OK_CODE) return@withContext null
+            val r = o.optJSONObject("result") ?: return@withContext null
+
+            val total = r.optString("totalPoints").toDoubleOrNull() ?: 0.0
+            val used = r.optString("usedPoints").toDoubleOrNull() ?: 0.0
+            val remain = (total - used).coerceAtLeast(0.0)
+
+            val packages = mutableListOf<CreditPackage>()
+            r.optJSONArray("incremental")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val p = arr.optJSONObject(i) ?: continue
+                    val pTotal = p.optString("totalPoints").toDoubleOrNull() ?: 0.0
+                    val pUsed = p.optString("usedPoints").toDoubleOrNull() ?: 0.0
+                    val pRemain = (pTotal - pUsed).coerceAtLeast(0.0)
+                    if (pRemain <= 0) continue
+                    val src = p.optString("source")
+                    packages.add(
+                        CreditPackage(
+                            name = when (src) {
+                                "login_bonus" -> "签到积分"
+                                "growth_plan_2026_bonus" -> "活动奖励"
+                                else -> src.ifEmpty { "积分包" }
+                            },
+                            remaining = pRemain,
+                            total = pTotal,
+                            used = pUsed,
+                            unit = "积分",
+                        )
+                    )
+                }
+            }
+            if (packages.isEmpty() && remain > 0) {
+                packages.add(CreditPackage("可用积分", remain, total, used, "积分"))
+            }
+            Credits(total = remain, unit = "积分", packages = packages)
+        } catch (e: Exception) {
+            RLog.e("Dumate", "查询额度失败", e)
+            null
+        }
+    }
+
+    /**
+     * 签到。
+     *
+     * ## 实测状态响应
+     * ```json
+     * {"code":0,"result":{"totalTimes":13,"totalPoints":6500,
+     *  "hasIssued":true,
+     *  "entranceText":"每日签到双端领 500 积分",
+     *  "signInDays":["2026-11-16",...]}}
+     * ```
+     *
+     * `hasIssued` = 今天是否已领。
+     *
+     * **该账号的 issuedToast 说明双端机制**：
+     * 「今日已领取 200 积分，前往 PC 端可再领取 300 积分」
+     * —— 移动端 200、PC 端 300，这里只能领移动端那份。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        // ① 查状态
+        val infoReq = Request.Builder()
+            .url(WEB + EP_CHECKIN_INFO)
+            .headers(webHeaders(account).toHeaders())
+            .get()
+            .build()
+        val infoResp = try {
+            Http.client.newCall(infoReq).execute()
+        } catch (e: java.io.IOException) {
+            return@withContext CheckinResult.Failed(e.message ?: "网络错误")
+        }
+        val infoText = infoResp.body?.string().orEmpty()
+        val infoCode = infoResp.code
+        infoResp.close()
+        if (infoCode !in 200..299) {
+            return@withContext CheckinResult.Failed("查签到状态失败 HTTP " + infoCode)
+        }
+        val infoO = runCatching { JSONObject(infoText) }.getOrNull()
+            ?: return@withContext CheckinResult.Failed("响应非 JSON")
+        if (infoO.optInt("code", -1) != OK_CODE) {
+            return@withContext CheckinResult.Failed("业务码 " + infoO.optInt("code"))
+        }
+        val info = infoO.optJSONObject("result") ?: return@withContext CheckinResult.Failed("响应缺少 result")
+        if (info.optBoolean("hasIssued", false)) {
+            return@withContext CheckinResult.AlreadyClaimed
+        }
+
+        // ② 领取
+        val claimReq = Request.Builder()
+            .url(WEB + EP_CHECKIN_CLAIM)
+            .headers(webHeaders(account).toHeaders())
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        val claimResp = try {
+            Http.client.newCall(claimReq).execute()
+        } catch (e: java.io.IOException) {
+            return@withContext CheckinResult.Failed(e.message ?: "网络错误")
+        }
+        val claimText = claimResp.body?.string().orEmpty()
+        val claimCode = claimResp.code
+        claimResp.close()
+        if (claimCode !in 200..299) {
+            return@withContext CheckinResult.Failed("领取失败 HTTP " + claimCode)
+        }
+        val claimO = runCatching { JSONObject(claimText) }.getOrNull()
+            ?: return@withContext CheckinResult.Failed("响应非 JSON")
+        if (claimO.optInt("code", -1) != OK_CODE) {
+            return@withContext CheckinResult.Failed(
+                "业务码 " + claimO.optInt("code") + ": " + claimO.optString("message")
+            )
+        }
+        // 领取响应里 result 可能是点数或对象，两种都试
+        val result = claimO.opt("result")
+        val gained = when (result) {
+            is Number -> result.toDouble()
+            is String -> result.toDoubleOrNull() ?: 0.0
+            is JSONObject -> result.optDouble("points", 0.0)
+            else -> 0.0
+        }
+        CheckinResult.Claimed(credit = gained, unit = "积分")
+    }
+
+    /**
+     * 续期。
+     *
+     * 端点：`/api/dumate/app/token/get`
+     *
+     * 上游用 Cookie 换新 token —— 与对话的 Bearer 体系分开。
+     */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val cookie = account.refreshToken.ifEmpty { account.accessToken }
+        if (cookie.isEmpty()) {
+            RLog.w("Dumate", "无 cookie，跳过续期")
+            return@withContext null
+        }
+        val req = Request.Builder()
+            .url(WEB + EP_TOKEN)
+            .headers(
+                mapOf(
+                    "Cookie" to cookie,
+                    "Accept" to "application/json",
+                    "X-Dumate-Client-Type" to "web",
+                ).toHeaders()
+            )
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        if (code == 401 || code == 403) {
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("HTTP " + code)
+        }
+        if (code !in 200..299) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+        if (o.optInt("code", -1) != OK_CODE) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other(
+                "业务码 " + o.optInt("code") + ": " + o.optString("message")
+            )
+        }
+        val r = o.optJSONObject("result") ?: o
+        val newToken = r.optString("token").ifEmpty { r.optString("accessToken") }
+        if (newToken.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 token")
+        }
+        account.copy(
+            accessToken = newToken,
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
+}

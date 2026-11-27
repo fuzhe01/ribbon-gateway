@@ -281,6 +281,51 @@ def find_root_error(log_path):
     return []
 
 
+# ── 检查 8：lambda 里调 @Composable ────────────────────────────────
+#
+# Kotlin 的 forEach/map/filter 接收的是**普通 lambda**，不是 @Composable lambda。
+# 在里面调 @Composable 函数会报：
+#   "@Composable invocations can only happen from the context of a @Composable function"
+#
+# 而且这个错误会**中断整个文件的解析**，后续所有引用都变成 Unresolved ——
+# 看起来像是「缺成员」，实际是 385 行那个 lambda 的问题。
+#
+# 正确写法：改 for 循环，或在 Compose 里用 items()。
+COMPOSE_LAMBDA = re.compile(r'\.(forEach|map|filter|mapNotNull|flatMap|let|run|also|apply)\s*\{')
+COMPOSABLE_CALL = re.compile(r'(?<![.\w])([A-Z][A-Za-z0-9_]*)\s*\(')
+
+
+def check_composable_in_lambda(path, src):
+    """找 .forEach { } 块内的大写开头函数调用（疑似 @Composable）。"""
+    hits = []
+    for m in COMPOSE_LAMBDA.finditer(src):
+        start = m.end()
+        depth = 1
+        i = start
+        while i < len(src) and depth > 0:
+            if src[i] == '{':
+                depth += 1
+            elif src[i] == '}':
+                depth -= 1
+            i += 1
+        body = src[start:i - 1] if depth == 0 else src[start:start + 2000]
+        line = src[:m.start()].count('\n') + 1
+        for cm in COMPOSABLE_CALL.finditer(body):
+            name = cm.group(1)
+            # 排除常见非 Composable 的大写开头调用
+            if name in ('JSONObject', 'JSONArray', 'String', 'List', 'Map', 'Set',
+                        'Pair', 'Triple', 'Result', 'Exception', 'Regex', 'Intent',
+                        'Uri', 'Context', 'R', 'Build', 'Log', 'Math', 'Double',
+                        'Float', 'Long', 'Int', 'Boolean', 'Byte', 'Char', 'Array',
+                        'StringBuilder', 'ByteArray', 'CharArray', 'IntArray',
+                        'SimpleDateFormat', 'Date', 'TimeZone', 'Locale', 'UUID',
+                        'MessageDigest', 'Cipher', 'KeyPairGenerator', 'Base64'):
+                continue
+            hits.append((line, m.group(1), name))
+            break
+    return hits
+
+
 def main():
     # --ci 模式：只找根因，不做常规检查
     if len(sys.argv) >= 3 and sys.argv[1] == "--ci":

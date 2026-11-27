@@ -80,6 +80,26 @@ object ModelCatalog {
         }
     }
 
+    /**
+     * 写入模型 id 列表（只有 id，没有元数据）。
+     *
+     * 与 [put] 的分工：那个吃上游返回的完整 JSON（有名字/上下文长度等）；
+     * 这个只登记 id —— 有些渠道的模型列表接口只给 id 数组。
+     * 元数据缺省时 [Entry] 的其余字段走默认值，界面显示 id 本身。
+     */
+    fun putIds(ticket: FetchTicket, ids: List<String>): Boolean {
+        synchronized(lock) {
+            var any = false
+            for (id in ids) {
+                if (id.isEmpty()) continue
+                entries["${ticket.provider}/$id"] = Entry(name = id)
+                any = true
+            }
+            if (any) fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()
+            return any
+        }
+    }
+
     /** 清空某渠道的缓存。 */
     fun clear(provider: String) {
         synchronized(lock) {

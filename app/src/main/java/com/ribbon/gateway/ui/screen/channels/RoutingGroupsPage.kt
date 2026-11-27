@@ -1171,7 +1171,7 @@ private suspend fun loadOneChannel(
                     models.putAll(cached)
                     
                 } else {
-                    var fetched: List<org.json.JSONObject> = emptyList()
+                    var fetched: List<String> = emptyList()
                     var lastErr: String? = null
                     var anySucceeded = false
                     val catalogTicket = ModelCatalog.beginFetch(provider)
@@ -1198,17 +1198,12 @@ private suspend fun loadOneChannel(
                         }
                     }
                     if (fetched.isNotEmpty()) {
-                        ModelCatalog.put(catalogTicket, fetched)
-                        fetched.forEach { m ->
-                            val id = m.optString("id")
+                        // 新接口 fetchModels 直接给模型 id 列表（元数据由 ModelCatalog 拉取时补），
+                        // 这里只需把 id 铺进本地展示用的 models 表。
+                        ModelCatalog.putIds(catalogTicket, fetched)
+                        for (id in fetched) {
                             if (id.isNotEmpty()) {
-                                models[id] = ModelCatalog.Entry(
-                                    name = m.optString("name").ifEmpty { id },
-                                    credits = m.optString("credits"),
-                                    isFree = m.optBoolean("isFree", false),
-                                    maxInputTokens = m.optInt("maxInputTokens", 0),
-                                    maxOutputTokens = m.optInt("maxOutputTokens", 0),
-                                )
+                                models[id] = ModelCatalog.Entry(name = id)
                             }
                         }
                         if (models.isNotEmpty()) {
