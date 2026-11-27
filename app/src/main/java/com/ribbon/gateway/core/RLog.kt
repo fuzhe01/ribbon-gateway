@@ -70,7 +70,7 @@ object RLog {
     private val memory = ConcurrentLinkedDeque<Entry>()
     private val writerLock = Any()
     private var file: File? = null
-    private var out: java.io.OutputStreamWriter? = null
+    private var out: java.io.BufferedWriter? = null
     private var bytesWritten = 0L
 
     /**
