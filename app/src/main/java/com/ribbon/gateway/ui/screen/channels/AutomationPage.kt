@@ -26,9 +26,6 @@ import com.ribbon.gateway.channel.impl.DumateChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
 import com.ribbon.gateway.store.Account
-import com.ribbon.gateway.ui.core.ChText
-import com.ribbon.gateway.ui.core.ChTextButton
-import com.ribbon.gateway.ui.core.ChTone
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.launch
 

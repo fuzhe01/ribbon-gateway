@@ -212,11 +212,34 @@ class Router(
 
             com.ribbon.gateway.store.RoutingGroup.Strategy.COST_FIRST ->
                 // 额度高的优先（免费额度通常也高），同额度保持原顺序
-                list.sortedByDescending { it.credits }
+                list.sortedByDescending { rankOf(it) }
 
             // FAILOVER 与 null 同义：额度降序
-            else -> list.sortedByDescending { it.credits }
+            else -> list.sortedByDescending { rankOf(it) }
         }
+    }
+
+    /**
+     * 选号用的额度权重。
+     *
+     * 额度数据超过 6 小时视为过期，排在有效数据之后 ——
+     * 直接比 credits 会把半年前的旧值当成当前值。
+     */
+    private fun rankOf(acc: Account): Double {
+        val fresh = acc.creditsCheckedAtMs > 0L &&
+            com.ribbon.gateway.core.TimeSource.millis() - acc.creditsCheckedAtMs <
+            CREDITS_FRESH_MS
+        if (!fresh) return -0.5
+        return when {
+            acc.credits > 0 -> acc.credits
+            acc.credits == 0.0 -> -1.0
+            else -> -0.5
+        }
+    }
+
+    private companion object {
+        /** 额度数据的有效期。 */
+        const val CREDITS_FRESH_MS = 6 * 3600_000L
     }
 
     /** 记录一次请求结果，驱动熔断状态机。 */
