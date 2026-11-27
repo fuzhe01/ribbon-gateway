@@ -221,6 +221,33 @@ class AccountStore(private val pool: AccountPool) {
         )
     }
 
+    /**
+     * 立即续期某渠道的所有账号。
+     *
+     * @return 成功续期的账号数
+     *
+     * **同步 + 内部起线程**，与 [refreshCredits] 同口径：
+     * UI 在按钮回调里直接调，不想等结果。
+     */
+    fun renewChannelNow(provider: String): Int {
+        val accounts = pool.byProvider(provider)
+            .filter { it.enabled && !it.authInvalid && it.refreshToken.isNotEmpty() }
+        if (accounts.isEmpty()) return 0
+        var ok = 0
+        for (acc in accounts) {
+            val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                as? com.ribbon.gateway.channel.CredentialChannel ?: continue
+            val renewed = runCatching {
+                kotlinx.coroutines.runBlocking { ch.refresh(acc) }
+            }.getOrNull()
+            if (renewed != null) {
+                pool.put(renewed)
+                ok++
+            }
+        }
+        return ok
+    }
+
     /** 上次签到各账号的结果说明。provider → (uid → 说明)。 */
     val lastCheckinReasons: Map<String, Map<String, String>> = emptyMap()
 
