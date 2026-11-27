@@ -127,6 +127,12 @@ internal fun KeepAliveScreen(onBack: () -> Unit) {
         )
         StNote("隐形保活与网关联动：开启会先把网关拉起来；关网关时保活一起关，下次要用得重新打开。")
         StNote("忽略电池优化、自启动两项都放行后，锁屏也能持续接收请求。")
+        // 国产 ROM 的第二层权限：AOSP 的 SYSTEM_ALERT_WINDOW 只是门槛，
+        // 厂商还有自己的开关，API 查不到，只能提示用户手动确认。
+        if (snap.overlay && !snap.floatingRunning) {
+            StNote("本机型可能还需在系统设置里额外允许「后台弹出界面」或" +
+                "「应用启动管理」—— 各厂商名称不同，AOSP 权限已授予时仍可能被拦。")
+        }
         StNote("「当前保活状态」只算上面这 5 项基础检查；CPU 唤醒锁、熄屏 WiFi、" +
             "定时唤醒、自启动管理属于增强项，不影响那个分数。")
     }
@@ -294,7 +300,7 @@ private fun KaPermissionGroup(
     StSection(title = "系统权限") {
         KaPermRow(
             title = "悬浮窗权限",
-            hint = "隐形悬浮窗保活的前提；未授予时降级为纯前台服务",
+            hint = "隐形悬浮窗保活的前提；未授予时降级为纯前台服务（网关照常跑，抗清理弱一档）",
             badge = if (snap.overlay) "已授权" else "未授权",
             tone = if (snap.overlay) WbBadgeTone.Ok else WbBadgeTone.Warn,
             onClick = {

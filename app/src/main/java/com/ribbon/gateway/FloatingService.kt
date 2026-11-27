@@ -26,18 +26,31 @@ import com.ribbon.gateway.core.RLog
  *
  * 所以真悬浮窗比纯前台服务更能抗清理。代价是要 `SYSTEM_ALERT_WINDOW` 权限。
  *
- * ## 「不可见」怎么做到
- * 创建 **1×1 像素、全透明、不可触摸** 的 overlay：
- * - `MATCH_PARENT` 会让系统判定为大窗口，可能触发遮挡检测；1×1 不会
- * - `PixelFormat.TRANSLUCENT` + 透明背景 → 肉眼看不到
- * - `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE` → 不拦截任何触摸，不抢焦点
- * - 放在屏幕最角落（`Gravity.TOP or Gravity.START`，偏移 -1,-1 移出可视区）
+ * ## 「不可见」怎么做到（三重保证）
+ * 创建 **1×1 像素、alpha=0、不可触摸** 的 overlay：
+ * - **1×1 像素**：`MATCH_PARENT` 会让系统判定为大窗口，可能触发遮挡检测；1×1 不会
+ * - **`alpha = 0f`**：WindowManager 层面的不透明度，0 意味着完全不绘制。
+ *   比「负坐标移出屏幕」可靠 —— 负坐标在部分 ROM 上会被钳到 0，
+ *   1×1 就落在左上角（几乎不可见但不是真不可见）
+ * - **`FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`**：不拦触摸、不抢焦点
  *
  * 系统仍然认为「这个 App 有一个可见窗口」，从而提升进程优先级。
  *
- * ## 权限
- * `SYSTEM_ALERT_WINDOW` 必须在系统设置里手动授予（`Settings.canDrawOverlays`）。
- * 未授予时降级为纯前台服务 —— 能跑，但抗清理能力弱一档。
+ * ## 隐形的物理极限（重要）
+ * 即使做到上面三点，`TYPE_APPLICATION_OVERLAY` 窗口**仍然会被**
+ * 无障碍服务和屏幕录制检测到 —— 任何 overlay 都会出现在 `dumpsys window` 里。
+ * 这是 Android 的物理边界，不存在「完全感知不到」的 overlay。
+ * 能做到的是「肉眼和触摸感知不到」，做不到「系统层面不可见」。
+ *
+ * ## 权限（两层）
+ * 1. **AOSP 层**：`SYSTEM_ALERT_WINDOW`，用 `Settings.canDrawOverlays` 检查
+ * 2. **国产 ROM 层**：各厂商额外限制，AOSP API 查不到
+ *    - 小米 HyperOS：「显示悬浮窗」+「后台弹出界面」
+ *    - 华为 EMUI/HarmonyOS：「悬浮窗」+「应用启动管理」
+ *    - OPPO/vivo：ColorOS/OriginOS 的「悬浮窗」+「自启动」
+ *
+ * 任一层缺失时**降级为纯前台服务** —— 网关能跑，只是抗清理弱一档。
+ * 降级语义是有意的：保活失败不该让 App 不可用。
  */
 class FloatingService : Service() {
 
@@ -160,17 +173,21 @@ class FloatingService : Service() {
                 // 不抢焦点、不拦触摸、不占屏幕空间
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                    // 不进截图、不出现在最近任务缩略图
-                    WindowManager.LayoutParams.FLAG_SECURE,
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
                 PixelFormat.TRANSLUCENT,
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                // 移到屏幕外（负偏移），肉眼绝对看不到
-                x = -1
-                y = -1
-                // 不参与动画、不改变屏幕亮度
-                screenBrightness = 0f
+                // 正常坐标 + 完全透明：
+                // 用 alpha 而非负坐标 —— 负坐标在部分 ROM 上会被钳到 0，
+                // 1×1 就落在左上角（几乎不可见但不是真不可见）。
+                // alpha 是 WindowManager 层面的不透明度，0f 意味着完全不绘制，
+                // 不依赖坐标、不会被钳、所有 ROM 行为一致。
+                x = 0
+                y = 0
+                alpha = 0f
+                // 不干预屏幕亮度（-1 = BRIGHTNESS_OVERRIDE_NONE）。
+                // 写 0f 的语义是「最暗」，个别 ROM 可能当成「设屏幕亮度为 0」。
+                screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
             }
 
             wm.addView(view, params)
