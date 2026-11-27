@@ -199,7 +199,11 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 if (name.isEmpty()) continue
                 val unit = item.optString("CapacityUnit").ifEmpty { item.optString("OriginUnit") }
                 val expiredTime = item.optString("ExpiredTime")
-                val status = item.optString("Status")
+                // 上游 Status 是**数字** 3 = 已过期（pack.js: PACKAGE_STATUS_EXPIRED = 3）。
+                // optString 会把数字 3 变成 "3"，用 != "EXPIRED" 判会恒 true → 过期包被当有效，额度虚高。
+                // 同时兼容字符串形态（不同渠道/版本可能不同）。
+                val statusRaw = item.opt("Status")?.toString().orEmpty()
+                val isExpiredStatus = statusRaw == "3" || statusRaw.equals("EXPIRED", ignoreCase = true)
                 val deductionEnd = item.optLong("DeductionEndTime", 0L)
                 val expiredAt = if (expiredTime.isNotEmpty()) {
                     runCatching {
@@ -208,7 +212,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                         ).time
                     }.getOrDefault(0L)
                 } else 0L
-                val active = status != "EXPIRED" &&
+                val active = !isExpiredStatus &&
                     !(expiredAt > 0 && TimeSource.millis() >= expiredAt) &&
                     !(deductionEnd > 0 && TimeSource.millis() >= deductionEnd)
                 val remaining = item.optDouble("CycleCapacityRemain", 0.0)

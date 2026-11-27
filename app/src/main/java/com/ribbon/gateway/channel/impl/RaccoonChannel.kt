@@ -4,6 +4,7 @@ import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
@@ -103,6 +104,87 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 积分余额。
+     *
+     * 端点：GET /api/web/points/v1/balance
+     * 响应：`{data:{available_points, reward_points, daily_points, topup_points, monthly_points}}`
+     *
+     * 四类积分分开计：奖励 / 每日 / 会员 / 充值。
+     * 服务端只给 total 不给分项时，也要有一个「可用积分」包，否则 UI 空列表。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/api/web/points/v1/balance"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(headers(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+            val available = data.optDouble("available_points", -1.0)
+            if (available < 0) return@withContext null
+
+            val packages = mutableListOf<CreditPackage>()
+            listOf(
+                "奖励积分" to data.optDouble("reward_points", -1.0),
+                "每日积分" to data.optDouble("daily_points", -1.0),
+                "会员积分" to data.optDouble("monthly_points", -1.0),
+                "充值积分" to data.optDouble("topup_points", -1.0),
+            ).forEach { (name, v) ->
+                if (v >= 0 && !(name == "会员积分" && v == 0.0)) {
+                    packages.add(CreditPackage(name, v, v, 0.0, "point"))
+                }
+            }
+            if (packages.isEmpty()) {
+                packages.add(CreditPackage("可用积分", available, available, 0.0, "point"))
+            }
+            Credits(total = available, unit = "point", packages = packages)
+        } catch (e: Exception) {
+            RLog.e("Raccoon", "查询积分失败", e)
+            null
+        }
+    }
+
+    /**
+     * 桌面端登录奖励（每账号一次）。
+     *
+     * 端点：POST /api/web/desktop/v1/login/points/grant
+     * 响应：`{data:{granted:true, popup:{points:N}}}`
+     * granted != true → 已领取（每号一次，不是每日）
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        val url = "$BASE/api/web/desktop/v1/login/points/grant"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(headers(account).toHeaders())
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) {
+                return@withContext CheckinResult.Failed("领取失败 HTTP $code")
+            }
+            val o = runCatching { JSONObject(text) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            val data = o.optJSONObject("data")
+            if (data?.optBoolean("granted", false) != true) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+            val points = data.optJSONObject("popup")?.optDouble("points", 0.0) ?: 0.0
+            CheckinResult.Claimed(credit = points, unit = "point")
+        } catch (e: Exception) {
+            RLog.e("Raccoon", "领取登录奖励失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
 }

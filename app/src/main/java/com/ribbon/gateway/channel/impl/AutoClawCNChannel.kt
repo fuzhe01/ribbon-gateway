@@ -188,6 +188,128 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         )
     }
 
-    override suspend fun credits(account: Account): Credits? = null
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    /**
+     * 积分余额。
+     *
+     * 端点：GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw
+     * 响应：`{code:0, data:{total_balance}}`
+     *
+     * AutoClaw 有四类钱包（奖励/每日/签约/加油包），但上游只给 total_balance。
+     * 这里只报总额 —— **不许编造分项**。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(authHeaders(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optInt("code") != 0) return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+            val balance = data.optDouble("total_balance", -1.0)
+            if (balance < 0) return@withContext null
+            Credits(
+                total = balance,
+                unit = "积分",
+                packages = listOf(
+                    CreditPackage("AutoClaw 积分", balance, balance, 0.0, "积分")
+                ),
+            )
+        } catch (e: Exception) {
+            RLog.e(""AutoClawCN"", "查询积分失败", e)
+            null
+        }
+    }
+
+    /**
+     * 每日签到。
+     *
+     * 端点：
+     * - GET /autoclaw-proxy/proxy/autoclaw-task-list 查任务
+     * - POST /autoclaw-proxy/proxy/autoclaw-task-complete 完成任务
+     *
+     * 签到是「完成任务」形态：列表里找 type=="daily" 且未完成的。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        try {
+            val listUrl = "$BASE/autoclaw-proxy/proxy/autoclaw-task-list"
+            val listReq = Request.Builder()
+                .url(listUrl)
+                .headers(authHeaders(account).toHeaders())
+                .get()
+                .build()
+            val listResp = Http.client.newCall(listReq).execute()
+            val listText = listResp.body?.string().orEmpty()
+            val listCode = listResp.code
+            listResp.close()
+            if (listCode !in 200..299) {
+                return@withContext CheckinResult.Failed("任务列表查询失败 HTTP $listCode")
+            }
+            val listO = runCatching { JSONObject(listText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            val tasks = listO.optJSONArray("data") ?: listO.optJSONArray("tasks")
+                ?: return@withContext CheckinResult.NotEligible("无任务列表")
+
+            var dailyTaskId: String? = null
+            var alreadyDone = false
+            for (i in 0 until tasks.length()) {
+                val task = tasks.optJSONObject(i) ?: continue
+                if (task.optString("type") != "daily") continue
+                when (task.optString("status")) {
+                    "completed", "claimed" -> alreadyDone = true
+                    else -> {
+                        val id = task.optString("id").ifEmpty { task.optString("taskId") }
+                        if (id.isNotEmpty() && dailyTaskId == null) dailyTaskId = id
+                    }
+                }
+            }
+            if (dailyTaskId == null) {
+                return@withContext if (alreadyDone) CheckinResult.AlreadyClaimed
+                else CheckinResult.NotEligible("无每日任务")
+            }
+
+            val completeUrl = "$BASE/autoclaw-proxy/proxy/autoclaw-task-complete"
+            val body = JSONObject().put("task_id", dailyTaskId).toString()
+            val completeReq = Request.Builder()
+                .url(completeUrl)
+                .headers(authHeaders(account).toHeaders())
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            val completeResp = Http.client.newCall(completeReq).execute()
+            val completeText = completeResp.body?.string().orEmpty()
+            val completeCode = completeResp.code
+            completeResp.close()
+            if (completeCode !in 200..299) {
+                return@withContext CheckinResult.Failed("完成任务失败 HTTP $completeCode")
+            }
+            val completeO = runCatching { JSONObject(completeText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            if (completeO.optInt("code") != 0) {
+                return@withContext CheckinResult.Failed("业务码 ${completeO.optInt("code")}")
+            }
+            val gained = completeO.optJSONObject("data")?.optDouble("credit", 0.0) ?: 0.0
+            CheckinResult.Claimed(credit = gained, unit = "积分")
+        } catch (e: Exception) {
+            RLog.e(""AutoClawCN"", "签到失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
+
+    /**
+     * 带鉴权的请求头。
+     *
+     * 复用 [chatHeaders] 的签名头，额外加 Authorization。
+     * 钱包和任务端点走 /userapi 和 /autoclaw-proxy 两个前缀，
+     * 前者要 MD5 签名、后者要 SHA256 —— 这两个端点都在 /autoclaw-proxy 下，
+     * 所以用 chatHeaders 的 SHA256 签名即可。
+     */
+    private fun authHeaders(account: Account): Map<String, String> =
+        chatHeaders() + mapOf("Authorization" to account.accessToken)
 }
