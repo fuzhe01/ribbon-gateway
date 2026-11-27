@@ -253,11 +253,6 @@ data class RequestRecord(
 
     // ── 结果分类 ────────────────────────────────────────────────────
     /** 是否成功（与 [ok] 同义，旧 UI 用这个名字）。 */
-    val isSuccess: Boolean get() = ok,
-    /** 错误文本（与 [error] 同义，旧 UI 用这个名字）。 */
-    val errorText: String get() = error,
-    /** 耗时（与 [elapsedMs] 同义）。 */
-    val durationMs: Long get() = elapsedMs,
 
     /**
      * 是否客户端中止。
@@ -297,7 +292,45 @@ data class RequestRecord(
 
     /** 是否流式响应。 */
     val streaming: Boolean = false,
+
+    // ── 日志页详情展示用 ────────────────────────────────────────────
+
+    /** 补充说明：成功时是状态描述，失败时是错误详情。 */
+    val detail: String = "",
+
+    /** 耗时分段（如「排队 12ms · 上游 340ms · 首字节 380ms」）。 */
+    val timing: String = "",
+
+    /** 账号标识（provider/nickname），显示用。 */
+    val account: String = "",
+
+    /**
+     * token 数是否为估算值。
+     *
+     * 有的上游不返回 usage，只能用字符数粗估。
+     * 估算值要标注，否则用户会拿它跟账单对不上。
+     */
+    val usageEstimated: Boolean = false,
 ) {
+    // ── 派生读法（旧 UI 的命名）─────────────────────────────────────
+    // data class 主构造只能声明存储属性，`val x get() = ...` 写在参数列表里
+    // 是语法错误（Expecting comma or ')'），必须放类体内。
+
+    /** 是否成功（与 [ok] 同义）。 */
+    val isSuccess: Boolean get() = ok
+
+    /** 错误文本（与 [error] 同义）。 */
+    val errorText: String get() = error
+
+    /** 耗时（与 [elapsedMs] 同义）。 */
+    val durationMs: Long get() = elapsedMs
+
+    /** 请求发生的绝对时间（与 [atMs] 同义）。 */
+    val time: Long get() = atMs
+
+    /** 是否流式（与 [streaming] 同义）。 */
+    val stream: Boolean get() = streaming
+
     /** 格式化成日志行。 */
     fun formatLog(): String {
         val status = if (ok) "OK" else "FAIL"
