@@ -164,7 +164,7 @@ object CookieCredential {
     /** 稳定 uid：取身份类 cookie 键，取不到用整串 cookie。 */
     private fun uidOf(channelId: String, cookie: String, token: String): String {
         val identity = IDENTITY_KEYS.firstNotNullOfOrNull { key ->
-            cookieValue(cookie, key).ifEmpty { null }
+            cookieValue(cookie, key).takeIf { it.isNotEmpty() }
         }
         val seed = identity ?: if (token.contains('.')) token else cookie
         val prefix = when (channelId) {

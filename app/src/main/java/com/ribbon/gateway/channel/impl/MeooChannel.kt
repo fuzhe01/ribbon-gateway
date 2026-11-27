@@ -217,6 +217,53 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override suspend fun checkin(account: Account): CheckinResult? = null
 
     /**
+     * 网页登录拿到的 cookie → 可用账号。
+     *
+     * 用 cookie 请求 `/api/v1/user/me` 取 uid 与昵称。
+     * 该渠道 access_token 就是整串 cookie（上游只认 Cookie 头）。
+     */
+    suspend fun loginFromCookie(cookie: String, nickname: String): Account? =
+        withContext(Dispatchers.IO) {
+            val clean = cookie.substringBefore("---STORAGE---").trim()
+            if (clean.isEmpty()) return@withContext null
+            val req = Request.Builder()
+                .url(BASE + EP_USER)
+                .headers(
+                    mapOf(
+                        "Cookie" to clean,
+                        "Accept" to "application/json",
+                    ).toHeaders()
+                )
+                .get()
+                .build()
+            val me = runCatching {
+                Http.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@use null
+                    val text = resp.body?.string().orEmpty()
+                    JSONObject(text).optJSONObject("data")
+                }
+            }.getOrNull() ?: return@withContext null
+            val uid = me.optString("user_id")
+                .ifEmpty { me.optString("userId") }
+                .ifEmpty { me.optString("open_id") }
+                .ifEmpty { me.optString("id") }
+            if (uid.isEmpty()) return@withContext null
+            val nick = me.optString("nick_name")
+                .ifEmpty { me.optString("nickName") }
+                .ifEmpty { me.optString("nickname") }
+                .ifEmpty { me.optString("name") }
+                .ifEmpty { nickname }
+                .ifEmpty { uid }
+            Account(
+                uid = uid,
+                provider = id,
+                nickname = nick,
+                accessToken = clean,
+                refreshToken = clean,
+            )
+        }
+
+    /**
      * 续期。
      *
      * 拿 cookie 请求 `/api/v1/user/me`：

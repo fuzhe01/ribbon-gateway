@@ -1881,10 +1881,11 @@ class WebLoginActivity : android.app.Activity() {
                 "www.aliyun.com", "account.aliyun.com", "aliyun.com",
             ),
             "xfyun.cn" to listOf("sso.xfyun.cn", "agent.xfyun.cn", "xfyun.cn"),
-            // 讯飞账号体系：登录在 xfyun.cn，业务在 xunfei.cn / xf-yun.com
+            // 讯飞账号体系：登录在 xfyun.cn，业务在 xunfei.cn / xf-yun.com / xfinfr.com
             "xunfei.cn" to listOf(
                 "loomyad.xunfei.cn", "www.xunfei.cn", "xunfei.cn",
                 "sso.xfyun.cn", "agent.xfyun.cn", "www.xfyun.cn", "xfyun.cn",
+                "account.xfinfr.com",
             ),
             // 华为云：登录在 huaweicloud.com，STS 在 myhuaweicloud.com
             "huaweicloud.com" to listOf(
@@ -1896,6 +1897,37 @@ class WebLoginActivity : android.app.Activity() {
             "baidu.com" to listOf(
                 "passport.baidu.com", "console.bce.baidu.com", "login.bce.baidu.com",
                 "bce.baidu.com", "dumate.baidu.com", "dumate-svc.baidu.com", "baidu.com",
+            ),
+            // 腾讯：马维斯登录在 3g.qq.com，业务在 copilot.tencent.com
+            "qq.com" to listOf(
+                "yybadaccess.3g.qq.com", "qq.com", "www.qq.com", "graph.qq.com",
+                "copilot.tencent.com", "www.workbuddy.cn", "www.codebuddy.cn",
+                "workbuddy.cn", "codebuddy.cn", "tencent.com",
+            ),
+            // Cline：官网 cline.bot，接口 api.cline.bot
+            "cline.bot" to listOf(
+                "api.cline.bot", "app.cline.bot", "cline.bot", "www.cline.bot",
+            ),
+            // MiniMax：国内 minimax.cn / minimaxi.com 两套域
+            "minimax.cn" to listOf(
+                "account.minimax.cn", "agent.minimax.cn", "minimax.cn",
+                "www.minimaxi.com", "api.minimaxi.com", "minimaxi.com",
+            ),
+            "minimaxi.com" to listOf(
+                "www.minimaxi.com", "api.minimaxi.com", "minimaxi.com",
+                "account.minimax.cn", "agent.minimax.cn", "minimax.cn",
+            ),
+            // Qoder 国内站走阿里账号，登录在 account.aliyun.com
+            "qoder.com.cn" to listOf(
+                "qoder.com.cn", "www.qoder.com.cn", "gateway.qoder.com.cn",
+                "openapi.qoder.com.cn", "account.aliyun.com", "www.aliyun.com",
+                "aliyun.com", "signin.aliyun.com",
+            ),
+            // AutoClaw 国内站后端在 zhipuai.cn
+            "autoglm.cn" to listOf(
+                "autoglm.cn", "www.autoglm.cn",
+                "autoglm-acceleration-api.zhipuai.cn", "open.bigmodel.cn",
+                "bigmodel.cn", "zhipuai.cn",
             ),
         )
         RELATED_HOSTS[rootDomain]?.forEach { h -> hosts.add("https://$h") }

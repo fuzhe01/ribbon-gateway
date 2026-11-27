@@ -141,7 +141,7 @@ object DailyLogStore {
         val hour = hourOf(now)
         synchronized(lock) {
             val cur = days[day] ?: DayStats(day = day)
-            days[day] = cur.plus(ok, elapsedMs)
+            days[day] = cur.plus(provider, ok, elapsedMs)
             // 小时桶
             val buckets = hourBuckets.getOrPut(day) { mutableMapOf() }
             buckets[hour] = (buckets[hour] ?: 0) + 1
@@ -244,7 +244,8 @@ data class DayStats(
     /** 缓存命中 token 数（用于算命中率）。 */
     val cachedTokens: Long = 0,
     /** 各渠道请求数：provider → 次数。 */
-    val channels: Map<String, Int> = emptyMap(),
+    /** 各渠道当日统计：provider → ChannelDay。 */
+    val channels: Map<String, ChannelDay> = emptyMap(),
     /** 失败原因分布：原因 → 次数。 */
     val failReasons: Map<String, Int> = emptyMap(),
 ) {
@@ -262,20 +263,38 @@ data class DayStats(
     val successRate: Double
         get() = if (requests == 0) 0.0 else ok * 100.0 / requests
 
-    fun plus(success: Boolean, elapsedMs: Long): DayStats = copy(
-        requests = requests + 1,
-        ok = if (success) ok + 1 else ok,
-        failed = if (success) failed else failed + 1,
-        totalMs = totalMs + elapsedMs,
-    )
+    fun plus(provider: String, success: Boolean, elapsedMs: Long): DayStats {
+        val prev = channels[provider] ?: ChannelDay()
+        return copy(
+            requests = requests + 1,
+            ok = if (success) ok + 1 else ok,
+            failed = if (success) failed else failed + 1,
+            totalMs = totalMs + elapsedMs,
+            channels = channels + (provider to prev.plus(success, elapsedMs)),
+        )
+    }
 
-    fun merge(other: DayStats): DayStats = copy(
-        requests = requests + other.requests,
-        ok = ok + other.ok,
-        failed = failed + other.failed,
-        totalMs = totalMs + other.totalMs,
-        tokens = tokens + other.tokens,
-    )
+    fun merge(other: DayStats): DayStats {
+        val merged = LinkedHashMap(channels)
+        other.channels.forEach { (k, v) ->
+            merged[k] = (merged[k] ?: ChannelDay()).let { a ->
+                ChannelDay(
+                    calls = a.calls + v.calls,
+                    ok = a.ok + v.ok,
+                    fail = a.fail + v.fail,
+                    totalMs = a.totalMs + v.totalMs,
+                )
+            }
+        }
+        return copy(
+            requests = requests + other.requests,
+            ok = ok + other.ok,
+            failed = failed + other.failed,
+            totalMs = totalMs + other.totalMs,
+            tokens = tokens + other.tokens,
+            channels = merged,
+        )
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("day", day)
@@ -284,18 +303,43 @@ data class DayStats(
         put("failed", failed)
         put("total_ms", totalMs)
         put("tokens", tokens)
+        val ch = JSONObject()
+        channels.forEach { (k, v) ->
+            ch.put(k, JSONObject().apply {
+                put("calls", v.calls)
+                put("ok", v.ok)
+                put("fail", v.fail)
+                put("total_ms", v.totalMs)
+            })
+        }
+        put("channels", ch)
     }
 
     companion object {
         fun empty(label: String): DayStats = DayStats(day = label)
 
-        fun fromJson(o: JSONObject): DayStats = DayStats(
-            day = o.optString("day"),
-            requests = o.optInt("requests", 0),
-            ok = o.optInt("ok", 0),
-            failed = o.optInt("failed", 0),
-            totalMs = o.optLong("total_ms", 0L),
-            tokens = o.optLong("tokens", 0L),
-        )
+        fun fromJson(o: JSONObject): DayStats {
+            val ch = LinkedHashMap<String, ChannelDay>()
+            o.optJSONObject("channels")?.let { obj ->
+                for (k in obj.keys()) {
+                    val c = obj.optJSONObject(k) ?: continue
+                    ch[k] = ChannelDay(
+                        calls = c.optInt("calls", 0),
+                        ok = c.optInt("ok", 0),
+                        fail = c.optInt("fail", 0),
+                        totalMs = c.optLong("total_ms", 0L),
+                    )
+                }
+            }
+            return DayStats(
+                day = o.optString("day"),
+                requests = o.optInt("requests", 0),
+                ok = o.optInt("ok", 0),
+                failed = o.optInt("failed", 0),
+                totalMs = o.optLong("total_ms", 0L),
+                tokens = o.optLong("tokens", 0L),
+                channels = ch,
+            )
+        }
     }
 }

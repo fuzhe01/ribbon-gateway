@@ -233,6 +233,117 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override suspend fun checkin(account: Account): CheckinResult? = null
 
     /**
+     * 网页登录拿到的 cookie → 可用账号。
+     *
+     * 用 cookie 请求模型配置，取其中一条的 `api_key` 当 Bearer；
+     * 整串 cookie 存进 refreshToken，续期与对话都靠它。
+     *
+     * 取不到 api_key 返回 null（该账号没有任何可用模型）。
+     */
+    suspend fun loginFromCookie(cookie: String, nickname: String): Account? =
+        withContext(Dispatchers.IO) {
+            val clean = cookie.substringBefore("---STORAGE---").trim()
+            if (clean.isEmpty()) return@withContext null
+            val list = fetchConfigList(clean) ?: return@withContext null
+            val bearer = bearerOf(list)
+            if (bearer.isEmpty()) {
+                RLog.w("Xfyun", "cookie 有效但模型配置里没有 api_key")
+                return@withContext null
+            }
+            val seed = cookieValue(clean, "account_id")
+                .ifEmpty { cookieValue(clean, "ssoSessionId") }
+                .ifEmpty { cookieValue(clean, "sso_sessionid") }
+            if (seed.isEmpty()) return@withContext null
+            Account(
+                uid = "xfyun-" + sha256Prefix(seed),
+                provider = id,
+                nickname = nickname.ifEmpty { "星辰 " + seed.takeLast(6) },
+                accessToken = bearer,
+                refreshToken = clean,
+                expiresAtMs = TimeSource.millis() + 365L * 24 * 3600 * 1000,
+            )
+        }
+
+    /** 模型配置列表。 */
+    private fun fetchConfigList(cookie: String): List<JSONObject>? {
+        val root = workspaceCall(cookie, EP_CONFIGS) ?: return null
+        val arr = root.optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<JSONObject>(arr.length())
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
+        return out
+    }
+
+    /** 从配置列表里取 api_key，优先当前模型。 */
+    private fun bearerOf(list: List<JSONObject>): String {
+        fun keyOf(o: JSONObject): String =
+            o.optString("api_key").ifEmpty { o.optString("apiKey") }
+        for (prefer in listOf(true, false)) {
+            for (m in list) {
+                val hit = if (prefer) {
+                    m.optBoolean("is_current", false) || m.optBoolean("isCurrent", false)
+                } else {
+                    m.optBoolean("is_default", false) || m.optBoolean("isDefault", false)
+                }
+                if (!hit) continue
+                val k = keyOf(m)
+                if (k.isNotEmpty()) return k
+            }
+        }
+        for (m in list) {
+            val k = keyOf(m)
+            if (k.isNotEmpty()) return k
+        }
+        return ""
+    }
+
+    /** 工作台接口调用，cookie 鉴权。 */
+    private fun workspaceCall(cookie: String, path: String): JSONObject? {
+        val req = Request.Builder()
+            .url(WORKSPACE + path)
+            .headers(
+                mapOf(
+                    "Accept" to "application/json, text/plain, */*",
+                    "Cookie" to cookie,
+                    "clientType" to "21",
+                    "X-Client-Type" to "web",
+                    "studioVersion" to "3.4.4",
+                    "Lang-Code" to "zh",
+                    "User-Agent" to "AStudio/3.4.4",
+                ).toHeaders()
+            )
+            .get()
+            .build()
+        return runCatching {
+            Http.client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return@use null
+                val root = runCatching { JSONObject(text) }.getOrNull() ?: return@use null
+                if (root.optInt("code", 0) != 0) return@use null
+                if (root.has("flag") && !root.optBoolean("flag", true)) return@use null
+                root
+            }
+        }.getOrNull()
+    }
+
+    /** 取 cookie 里某个键的值。 */
+    private fun cookieValue(cookie: String, key: String): String {
+        for (kv in cookie.split(";")) {
+            val t = kv.trim()
+            val i = t.indexOf('=')
+            if (i <= 0) continue
+            if (!t.substring(0, i).trim().equals(key, ignoreCase = true)) continue
+            val v = t.substring(i + 1).trim()
+            if (v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    private fun sha256Prefix(s: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .take(6).joinToString("") { "%02x".format(it) }
+
+    /**
      * 续期。
      *
      * 讯飞用 SSO cookie 续期：拿现有 cookie 请求会员信息，

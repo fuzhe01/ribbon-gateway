@@ -324,6 +324,58 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     }
 
     /**
+     * 网页登录拿到的 cookie → 可用账号。
+     *
+     * 用 cookie 请求 `/api/dumate/app/token/get` 换 Bearer；
+     * 整串 cookie 存进 refreshToken，对话与续期都要它。
+     */
+    suspend fun loginFromCookie(cookie: String, nickname: String): Account? =
+        withContext(Dispatchers.IO) {
+            val clean = cookie.substringBefore("---STORAGE---").trim()
+            if (clean.isEmpty()) return@withContext null
+            val probe = Account(
+                uid = "dumate-probe",
+                provider = id,
+                nickname = "",
+                accessToken = "",
+                refreshToken = clean,
+            )
+            val token = runCatching { refresh(probe)?.accessToken.orEmpty() }
+                .getOrDefault("")
+            if (token.isEmpty()) return@withContext null
+            val seed = cookieValue(clean, "bce-login-accountid")
+                .ifEmpty { cookieValue(clean, "bce-login-userid") }
+                .ifEmpty { cookieValue(clean, "BDUSS") }
+                .ifEmpty { cookieValue(clean, "STOKEN") }
+                .ifEmpty { clean }
+            Account(
+                uid = "dumate-" + sha256Prefix(seed),
+                provider = id,
+                nickname = nickname.ifEmpty { "搭子 " + sha256Prefix(clean).take(6) },
+                accessToken = token,
+                refreshToken = clean,
+            )
+        }
+
+    /** 取 cookie 里某个键的值。 */
+    private fun cookieValue(cookie: String, key: String): String {
+        for (kv in cookie.split(";")) {
+            val t = kv.trim()
+            val i = t.indexOf('=')
+            if (i <= 0) continue
+            if (!t.substring(0, i).trim().equals(key, ignoreCase = true)) continue
+            val v = t.substring(i + 1).trim()
+            if (v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    private fun sha256Prefix(s: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .take(6).joinToString("") { "%02x".format(it) }
+
+    /**
      * 续期。
      *
      * 端点：`/api/dumate/app/token/get`
