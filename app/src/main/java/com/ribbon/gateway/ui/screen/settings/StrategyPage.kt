@@ -1,0 +1,90 @@
+package com.ribbon.gateway.ui.screen.settings
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.ribbon.gateway.data.AccountStore
+import com.ribbon.gateway.data.StickySession
+import com.ribbon.gateway.data.StrategyPrefs
+import com.ribbon.gateway.server.GatewayServer
+
+@Composable
+internal fun StrategyPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    var version by remember { mutableIntStateOf(0) }
+    var dialog by remember { mutableStateOf<StDialogSpec?>(null) }
+    val refresh = version;
+
+    val currentId = remember(refresh) { AccountStore.normalizeStrategyId(StrategyPrefs.strategyId) }
+    val maxAttempts = remember(refresh) { GatewayServer.maxAttempts }
+    val sticky = remember(refresh) { StrategyPrefs.stickyEnabled }
+
+    StSubScaffold(
+        title = "选号策略",
+        desc = "请求交给哪个账号",
+        onBack = onBack,
+    ) {
+        StSection(title = "策略") {
+            AccountStore.STRATEGIES.forEachIndexed { index, id ->
+                if (index > 0) StRowGap()
+                StRadioRow(
+                    title = AccountStore.strategyLabel(id),
+                    hint = AccountStore.strategyHint(id),
+                    selected = currentId == id,
+                    onClick = {
+                        val changed = currentId != id
+                        StrategyPrefs.setStrategy(context, id)
+                        version++
+                        if (changed) stToast(context, "已切换到「" + AccountStore.strategyLabel(id) + "」")
+                    },
+                )
+            }
+        }
+
+        StSection(title = "换号") {
+            StRow(
+                title = "单请求最多换几个号",
+                hint = "失败后最多再试几个账号；1 = 不换号",
+                value = StFormat.countOrUnlimited(maxAttempts),
+                onClick = {
+                    dialog = StDialogSpec.number(
+                        title = "单请求最多换几个号",
+                        desc = "1 - " + GatewayServer.MAX_ATTEMPTS_LIMIT +
+                            "。1 表示不换号。最坏耗时由单请求总时限兜住。",
+                        current = maxAttempts,
+                        min = 1,
+                        max = GatewayServer.MAX_ATTEMPTS_LIMIT,
+                    ) { v ->
+                        GatewayServer.saveMaxAttempts(context, v)
+                        version++
+                        stToast(context, "已保存：最多换 " + v + " 个号")
+                    }
+                },
+            )
+        }
+
+        StSection(title = "会话粘性") {
+            StSwitchRow(
+                title = "粘性会话",
+                hint = "同一会话固定一个号；仅在「稳定优先」下生效",
+                checked = sticky,
+                onCheckedChange = { on ->
+                    StrategyPrefs.setStickyEnabled(context, on)
+                    if (!on) StickySession.clearAll()
+                    version++
+                    stToast(
+                        context,
+                        if (on) "已开启粘性会话（24 小时）" else "已关闭粘性会话",
+                    )
+                },
+            )
+        }
+        StNote("策略改动立即生效。粘性只在「稳定优先」下生效：额度优先/轮询以策略为准，不粘号。换号上限约束所有策略，路由组换成员同样计入。")
+    }
+
+    StDialogHost(spec = dialog, onDismiss = { dialog = null })
+}

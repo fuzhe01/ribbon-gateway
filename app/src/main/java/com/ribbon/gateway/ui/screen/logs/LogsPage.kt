@@ -55,7 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.ribbon.gateway.GatewayService
-import com.ribbon.gateway.RequestRecord
+import com.ribbon.gateway.server.RequestRecord
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.ModelCatalog

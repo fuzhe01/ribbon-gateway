@@ -2,6 +2,7 @@ package com.ribbon.gateway.store
 
 import android.content.Context
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 
 /**
  * 账号存储（UI 兼容层）。
@@ -42,9 +43,32 @@ class AccountStore(private val pool: AccountPool) {
         var total = 0.0
         for (acc in pool.all()) {
             if (!acc.enabled || acc.authInvalid) continue
-            total += acc.extra.optDouble("credits_total", 0.0)
+            // 只累加新鲜额度（6 小时内查过的），过期的按 0 计
+            if (acc.creditsCheckedAtMs > 0 &&
+                TimeSource.millis() - acc.creditsCheckedAtMs < 6 * 3600_000L) {
+                total += acc.credits.coerceAtLeast(0.0)
+            }
         }
         return total
+    }
+
+    /**
+     * 额度排名权重。越大越优先。
+     *
+     * - 免费额度模型 → 0（最高优先，不消耗额度）
+     * - 额度新鲜且 > 0 → 实际额度
+     * - 额度为 0 → -1.0（最低）
+     * - 额度过期或未知 → -0.5
+     */
+    fun creditsRank(a: Account): Double {
+        val fresh = a.creditsCheckedAtMs > 0 &&
+            TimeSource.millis() - a.creditsCheckedAtMs < 6 * 3600_000L
+        if (!fresh) return -0.5
+        return when (a.credits) {
+            a.credits > 0 -> a.credits
+            0.0 -> -1.0
+            else -> -0.5
+        }
     }
 
     /** 签到全部。占位实现：返回全 0 汇总。 */
@@ -59,6 +83,51 @@ class AccountStore(private val pool: AccountPool) {
 
     companion object {
         private const val KEY = "account_store"
+
+        // ── 选号策略 ────────────────────────────────────────────────
+        const val STRATEGY_STICKY_UNTIL_UNAVAILABLE = "sticky_until_unavailable"
+        const val STRATEGY_USAGE = "usage"
+        const val STRATEGY_ROTATE = "rotate"
+
+        /** 旧版遗留策略名，行为等同 [STRATEGY_USAGE]。**不是新策略**，界面选不到。 */
+        const val STRATEGY_SMART = "smart"
+        const val STRATEGY_ORDER = "order"
+        const val STRATEGY_PACE = "pace"
+
+        val STRATEGIES = listOf(
+            STRATEGY_STICKY_UNTIL_UNAVAILABLE,
+            STRATEGY_USAGE,
+            STRATEGY_ROTATE,
+        )
+
+        /**
+         * 归一化策略名。
+         *
+         * **旧值映射必须保留**：smart/order/pace 是旧版遗留名，
+         * 存储里可能有这些值，读出来要认。落到 else 会静默变成「稳定优先」，
+         * 而用户从没改过设置。
+         */
+        fun normalizeStrategyId(id: String): String = when (id) {
+            STRATEGY_STICKY_UNTIL_UNAVAILABLE -> STRATEGY_STICKY_UNTIL_UNAVAILABLE
+            STRATEGY_ROTATE -> STRATEGY_ROTATE
+            STRATEGY_USAGE -> STRATEGY_USAGE
+            STRATEGY_SMART, STRATEGY_ORDER, STRATEGY_PACE -> STRATEGY_USAGE
+            else -> STRATEGY_STICKY_UNTIL_UNAVAILABLE
+        }
+
+        fun strategyLabel(id: String): String = when (normalizeStrategyId(id)) {
+            STRATEGY_STICKY_UNTIL_UNAVAILABLE -> "稳定优先"
+            STRATEGY_USAGE -> "额度优先"
+            STRATEGY_ROTATE -> "轮询"
+            else -> id
+        }
+
+        fun strategyHint(id: String): String = when (normalizeStrategyId(id)) {
+            STRATEGY_STICKY_UNTIL_UNAVAILABLE -> "同一会话固定一个号，只有它失效才换"
+            STRATEGY_USAGE -> "余额最多的先用"
+            STRATEGY_ROTATE -> "每个请求换一个号，把负载摊平"
+            else -> ""
+        }
 
         @Volatile private var instance: AccountStore? = null
 

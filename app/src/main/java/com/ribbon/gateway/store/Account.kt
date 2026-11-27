@@ -60,6 +60,23 @@ data class Account(
      */
     val authInvalid: Boolean = false,
 
+    /**
+     * 额度快照（最近一次查询的结果）。
+     *
+     * -1.0 = 未知或过期，0.0 = 用尽，> 0 = 实际余额。
+     * 渠道特有子项放 [extra]，这里只存总量。
+     */
+    val credits: Double = -1.0,
+
+    /** 额度快照的查询时间。0 = 从未查过。 */
+    val creditsCheckedAtMs: Long = 0L,
+
+    /** 排序优先级。数字越小越靠前。 */
+    val priority: Int = 100,
+
+    /** 显示标签（渠道自定义的展示文字）。 */
+    val label: String = "",
+
     /** 渠道特有状态。公共层不解释内容，只原样存取。 */
     val extra: JSONObject = JSONObject(),
 ) {
@@ -93,6 +110,10 @@ data class Account(
         put("issued_at", issuedAtMs)
         put("enabled", enabled)
         put("auth_invalid", authInvalid)
+        put("credits", credits)
+        put("credits_checked_at", creditsCheckedAtMs)
+        put("priority", priority)
+        put("label", label)
         if (knownModels.isNotEmpty()) put("known_models", org.json.JSONArray(knownModels))
         if (extra.length() > 0) put("extra", extra)
     }
@@ -111,6 +132,10 @@ data class Account(
             } ?: emptyList(),
             enabled = o.optBoolean("enabled", true),
             authInvalid = o.optBoolean("auth_invalid", false),
+            credits = o.optDouble("credits", -1.0),
+            creditsCheckedAtMs = o.optLong("credits_checked_at", 0L),
+            priority = o.optInt("priority", 100),
+            label = o.optString("label"),
             extra = o.optJSONObject("extra") ?: JSONObject(),
         )
     }

@@ -49,13 +49,9 @@ object AccountTransfer {
         val channels = mutableMapOf<String, Int>()
 
         // 拿 pool 做实际写入。AccountStore 只是 UI 兼容层，真正落盘在 AccountPool。
-        val pool = (store as? com.ribbon.gateway.store.AccountStore)?.let { null }
-            ?: run {
-                // 通过 Application 拿 pool
-                val app = ctx.applicationContext as? com.ribbon.gateway.RibbonApp
-                    ?: return ImportResult(0, 0, 0, 0, emptyMap(), "无法获取账号池")
-                app.pool
-            }
+        val app = ctx.applicationContext as? com.ribbon.gateway.RibbonApp
+            ?: return ImportResult(0, 0, 0, 0, emptyMap(), "无法获取账号池")
+        val pool = app.pool
 
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: run { failed++; continue }

@@ -56,7 +56,7 @@ import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.shadow.Shadow
 import com.ribbon.gateway.GatewayService
-import com.ribbon.gateway.RequestRecord
+import com.ribbon.gateway.server.RequestRecord
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountStore

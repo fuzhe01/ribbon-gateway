@@ -1,6 +1,8 @@
 package com.ribbon.gateway.data
 
 import com.ribbon.gateway.core.TimeSource
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -32,6 +34,9 @@ class CircuitBreaker(
     private val consecutiveFailures = AtomicLong(0)
     private val openedAt = AtomicLong(0)
 
+    /** 半开状态下已放行的试探请求数。 */
+    private val halfOpenInflight = AtomicInteger(0)
+
     /** 当前状态。 */
     val current: BreakerState get() = state.get()
 
@@ -47,18 +52,23 @@ class CircuitBreaker(
                     true
                 } else false
             }
-            BreakerState.HALF_OPEN -> true  // 半开只放一个，由调用方控制
+            BreakerState.HALF_OPEN -> {
+                // 半开只放一个试探请求，放行后由调用方调 onSuccess/onFailure
+                halfOpenInflight.get() == 0 && halfOpenInflight.compareAndSet(0, 1)
+            }
         }
     }
 
-    /** 记录一次成功。 */
+    /** 记录一次成功。半开时释放试探槽位。 */
     fun onSuccess() {
+        halfOpenInflight.set(0)
         consecutiveFailures.set(0)
         state.set(BreakerState.CLOSED)
     }
 
-    /** 记录一次失败。 */
+    /** 记录一次失败。半开时释放试探槽位并重新打开。 */
     fun onFailure() {
+        halfOpenInflight.set(0)
         val failures = consecutiveFailures.incrementAndGet()
         val s = state.get()
         if (s == BreakerState.HALF_OPEN || failures >= failureThreshold) {

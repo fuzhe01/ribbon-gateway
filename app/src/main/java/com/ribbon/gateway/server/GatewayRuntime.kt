@@ -119,12 +119,12 @@ class GatewayRuntime {
             todayRequests = 0
         }
         totalRequests++
-        totalTokens += rec.tokens
+        totalTokens += rec.totalTokens
         inTokens += rec.promptTokens
         outTokens += rec.completionTokens
         cachedTokens += rec.cachedTokens
         todayRequests++
-        todayTokens += rec.tokens
+        todayTokens += rec.totalTokens
         if (rec.ok) records.addFirst(rec) else failedRecords.addFirst(rec)
         // 限长：只保留最近 200 条
         while (records.size > 200) records.pollLast()
@@ -133,7 +133,7 @@ class GatewayRuntime {
 
     /** 账号命中计数。 */
     fun hitAccount(uid: String, provider: String) {
-        accountHits.merge("$provider/$uid", 1, ::plus)
+        accountHits.merge("$provider/$uid", 1, Int::plus)
     }
 
     private fun dayKey(): String {

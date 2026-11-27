@@ -48,6 +48,8 @@ class StickySessionStore(private val file: File) {
     fun put(sessionKey: String, accountKey: String) { map[sessionKey] = accountKey; save() }
     fun remove(sessionKey: String) { map.remove(sessionKey); save() }
 
+    fun clearAll() { map.clear(); save() }
+
     companion object {
         fun create(dir: File): StickySessionStore = StickySessionStore(File(dir, "sticky_sessions.json"))
     }
