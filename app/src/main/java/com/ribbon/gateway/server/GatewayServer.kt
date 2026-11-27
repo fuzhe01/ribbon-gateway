@@ -158,7 +158,14 @@ class GatewayServer(
                 // 路由选号
                 val resolution = router.resolve(modelRaw, sessionKey)
                 if (resolution.candidates.isEmpty()) {
-                    writeJson(out, 404, errorJson("model_not_found", "没有渠道提供模型「$modelRaw」"))
+                    // provider 为 null = 没有任何渠道能提供这个模型 → 404；
+                    // provider 非空 = 渠道存在但账号全不可用 → 503，别报 404。
+                    if (resolution.provider == null) {
+                        writeJson(out, 404, errorJson("model_not_found", "没有渠道提供模型「$modelRaw」"))
+                    } else {
+                        writeJson(out, 503, errorJson("no_available_account",
+                            "渠道「${resolution.provider}」没有可用账号"))
+                    }
                     return
                 }
                 val account = router.pick(resolution.candidates, sessionKey) ?: run {
@@ -173,6 +180,9 @@ class GatewayServer(
                         "渠道「${account.provider}」不支持对话"))
                     return
                 }
+                // 模型名写回：用户可能写 provider/model 或友好名，
+                // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
+                json.put("model", resolution.model)
                 // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
                 runBlocking {
                     forwarder.forward(channel, account, json, out)
@@ -231,7 +241,9 @@ class GatewayServer(
 
     private fun statusText(code: Int): String = when (code) {
         200 -> "OK"; 400 -> "Bad Request"; 401 -> "Unauthorized"
-        404 -> "Not Found"; 500 -> "Internal Server Error"; 501 -> "Not Implemented"
+        404 -> "Not Found"; 413 -> "Payload Too Large"
+        500 -> "Internal Server Error"; 501 -> "Not Implemented"
+        503 -> "Service Unavailable"
         else -> "Unknown"
     }
 }
