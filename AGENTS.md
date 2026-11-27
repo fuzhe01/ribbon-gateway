@@ -325,7 +325,7 @@ grep -n 'register(' channel/ChannelRegistry.kt
 | `src/oauth-pkce.mjs` | `channel/auth/Pkce.kt` + `channel/auth/OAuthLoopback.kt` |
 | `src/openai-sse.mjs` | `net/SseParser.kt` |
 | `src/rotation-captcha.mjs` | 无（需要时为该渠道单独写） |
-| PoW `solveChallenge` | 无（需要时为该渠道单独写） |
+| PoW `solveChallenge` | `channel/impl/MonkeyCodeChannel.kt` 里的 `fnv1a32` / `prng` / `solveOne`（monkeycode 的验证码题） |
 
 ### 7.5 长任务会被系统杀掉
 
