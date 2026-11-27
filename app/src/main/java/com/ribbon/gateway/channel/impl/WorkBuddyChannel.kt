@@ -114,16 +114,23 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
 
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val url = "$BASE$EP_REFRESH"
+        // 实测（2026-11-27）：这套头缺一个就 403
         val headers = mapOf(
-            "Content-Type" to "application/json",
-            "User-Agent" to UA,
+            "Authorization" to "Bearer " + account.accessToken,
             "X-Domain" to DOMAIN,
+            "User-Agent" to UA,
+            "X-Product-Code" to "codebuddy",
+            "X-Product" to "SaaS",
+            "Accept" to "application/json",
+            "X-User-Id" to account.uid,
             "X-Refresh-Token" to account.refreshToken,
+            "X-Auth-Refresh-Source" to "ide-main",
         )
         val req = Request.Builder()
             .url(url)
             .headers(headers.toHeaders())
-            .post("{}".toRequestBody("application/json".toMediaType()))
+            // 实测 body 是**空字节**，不是 "{}"
+            .post(ByteArray(0).toRequestBody())
             .build()
         val resp = try {
             Http.client.newCall(req).execute()
@@ -140,15 +147,23 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
         val data = o.optJSONObject("data")
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
-        val newToken = data.optString("access_token")
+        // 实测字段是**驼峰** accessToken / refreshToken / expiresIn，
+        // 不是下划线。写错会拿不到 token。
+        val newToken = data.optString("accessToken")
         if (newToken.isEmpty()) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 accessToken")
         }
+        val expiresIn = data.optString("expiresIn").toLongOrNull() ?: 0L
         account.copy(
             accessToken = newToken,
-            refreshToken = data.optString("refresh_token", account.refreshToken),
-            expiresAtMs = jwtExpiresAt(newToken) ?: account.expiresAtMs,
+            refreshToken = data.optString("refreshToken").ifEmpty { account.refreshToken },
+            expiresAtMs = if (expiresIn > 0) {
+                TimeSource.millis() + expiresIn * 1000
+            } else {
+                jwtExpiresAt(newToken) ?: account.expiresAtMs
+            },
             issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
         )
     }
 
