@@ -623,6 +623,13 @@ internal fun AccountCard(
         Spacer(Modifier.height(WbTheme.dimens.sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChBadge(text = status.text, tone = status.tone)
+            if (acc.priority != DEFAULT_PRIORITY) {
+                Spacer(Modifier.width(WbTheme.dimens.xs))
+                ChBadge(
+                    text = "优先 " + acc.priority,
+                    tone = if (acc.priority < DEFAULT_PRIORITY) ChTone.ACCENT else ChTone.NEUTRAL,
+                )
+            }
             val cooling = acc.modelCooldown.entries.filter { it.value > now }.sortedBy { it.value }
             if (cooling.isNotEmpty()) {
                 val longest = cooling.maxOf { it.value }
@@ -651,3 +658,6 @@ internal fun AccountCard(
         }
     }
 }
+
+/** 账号默认优先级。Account.priority 的初始值。 */
+private const val DEFAULT_PRIORITY = 100

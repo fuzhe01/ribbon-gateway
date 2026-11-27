@@ -82,6 +82,12 @@ class AccountStore(
         pool.remove(acc.provider, uid)
     }
 
+    /** 设置账号优先级。数字越小越优先选号。 */
+    fun setPriority(uid: String, value: Int) {
+        val acc = pool.all().firstOrNull { it.uid == uid } ?: return
+        pool.put(acc.copy(priority = value.coerceIn(0, 999)))
+    }
+
     /** 持久化（AccountPool 已经每次写完即落盘，这里是兼容旧 UI 的空调用）。 */
     fun save() {
         // AccountPool.put/remove 内部已经 save()，无需额外动作

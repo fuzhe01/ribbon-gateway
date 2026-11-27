@@ -240,6 +240,12 @@ internal fun AccountDetailScreen(
                     ChDivider()
                 }
                 ChRow(
+                    title = "优先级",
+                    subtitle = "数字越小越优先选号，当前 " + acc.priority,
+                    onClick = { dialog = DetailAction.EditPriority },
+                )
+                ChDivider()
+                ChRow(
                     title = "删除账号",
                     danger = true,
                     onClick = { dialog = DetailAction.Delete },
@@ -262,6 +268,16 @@ internal fun AccountDetailScreen(
                 },
                 onDismiss = { dialog = null },
             )
+
+            DetailAction.EditPriority -> PriorityDialog(
+                current = acc.priority,
+                onConfirm = { value ->
+                    store.setPriority(acc.uid, value)
+                    dialog = null
+                    onChanged()
+                },
+                onDismiss = { dialog = null },
+            )
         }
     }
 
@@ -279,6 +295,7 @@ internal fun AccountDetailScreen(
 
 private sealed class DetailAction {
     data object Delete : DetailAction()
+    data object EditPriority : DetailAction()
 }
 
 @Composable
@@ -425,5 +442,40 @@ private fun copyToClipboard(context: Context, text: String) {
     runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("workbuddy", text))
+    }
+}
+
+/**
+ * 优先级编辑弹窗。用加减按钮而不是输入框。
+ */
+@Composable
+private fun PriorityDialog(
+    current: Int,
+    onConfirm: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var value by remember(current) { androidx.compose.runtime.mutableIntStateOf(current) }
+    ChDialog(
+        title = "优先级",
+        message = "数字越小越优先选号",
+        onDismiss = onDismiss,
+        confirmText = "保存",
+        onConfirm = { onConfirm(value) },
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ChTextButton(text = "-10", onClick = { value = (value - 10).coerceAtLeast(0) })
+            ChTextButton(text = "-1", onClick = { value = (value - 1).coerceAtLeast(0) })
+            ChText(
+                text = value.toString(),
+                style = WbTheme.type.title,
+                weight = FontWeight.Medium,
+            )
+            ChTextButton(text = "+1", onClick = { value = (value + 1).coerceAtMost(999) })
+            ChTextButton(text = "+10", onClick = { value = (value + 10).coerceAtMost(999) })
+        }
     }
 }
