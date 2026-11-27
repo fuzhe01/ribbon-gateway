@@ -13,6 +13,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.QwenworkCosy
+import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -52,7 +53,8 @@ import java.util.UUID
  * cookie 失效只能重新登录 —— `/user/info` 只能验证 cookie 是否有效，
  * 不会返回新的 JWT。
  */
-object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = null,
@@ -233,6 +235,47 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
      * 旧项目 `refreshPolicy(supported=false)` 且无签到实现。
      */
     override suspend fun checkin(account: Account): CheckinResult? = null
+
+    /**
+     * 网页登录拿到的 cookie → 可用账号。
+     *
+     * 凭据是捕获体里的 JWT（可能在 cookie、localStorage 或请求体里）。
+     * 找不到 JWT 返回 null —— 该渠道没有 refresh_token，取不到就没有凭据。
+     */
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
+        val cookie = raw.substringBefore("---STORAGE---").substringBefore("---REQUESTS---").trim()
+        val jwt = JWT.find(raw)?.value ?: return null
+        val (uidClaim, name, _) = QwenworkCosy.jwtClaims(jwt)
+        val uid = "qwen-" + sha256Prefix(uidClaim.ifEmpty { jwt })
+        return Account(
+            uid = uid,
+            provider = id,
+            nickname = name.ifEmpty { nickname }.ifEmpty { "千问办公 " + uid.takeLast(6) },
+            accessToken = jwt,
+            refreshToken = cookie,
+            expiresAtMs = jwtExpiresAt(jwt),
+            extra = JSONObject().put("machine_id", UUID.randomUUID().toString()),
+        )
+    }
+
+    private val JWT =
+        Regex("eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}")
+
+    /** JWT 的 exp 秒 → 毫秒；解析失败返回 0。 */
+    private fun jwtExpiresAt(jwt: String): Long = runCatching {
+        val parts = jwt.split(".")
+        if (parts.size < 2) return 0L
+        val p = parts[1]
+        val padded = p + "=".repeat((4 - p.length % 4) % 4)
+        val json = JSONObject(String(android.util.Base64.decode(
+            padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)))
+        json.optLong("exp", 0L) * 1000L
+    }.getOrDefault(0L)
+
+    private fun sha256Prefix(s: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .take(6).joinToString("") { "%02x".format(it) }
 
     /**
      * 续期：**不支持**。

@@ -84,7 +84,8 @@ fun BrowserLoginPanel(
                                 host = activity,
                                 url = url,
                                 title = channel.displayName,
-                                cookieDomain = hostOf(url),
+                                cookieDomain = com.ribbon.gateway.channel.auth.CookieCredential
+                                    .cookieDomainOf(channel.id).ifEmpty { hostOf(url) },
                                 onCaptured = { result ->
                                     if (result != null && result.isNotEmpty()) {
                                         status = "已获取登录凭据"

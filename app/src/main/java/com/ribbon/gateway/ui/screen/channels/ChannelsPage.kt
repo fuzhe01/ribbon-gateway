@@ -82,6 +82,7 @@ class ChannelsPage(
         var openAccount by remember { mutableStateOf<String?>(null) }
         var openRouting by remember { mutableStateOf(false) }
         var openRenewalLog by remember { mutableStateOf<String?>(null) }
+        var openAutomation by remember { mutableStateOf<String?>(null) }
         val routingPage = remember { RoutingGroupsPage() }
         val rev = revision
 
@@ -98,11 +99,12 @@ class ChannelsPage(
 
         BackHandler(
             enabled = openAccount != null || openChannel != null || openRouting ||
-                openRenewalLog != null,
+                openRenewalLog != null || openAutomation != null,
         ) {
             when {
                 openAccount != null -> openAccount = null
                 openRenewalLog != null -> openRenewalLog = null
+                openAutomation != null -> openAutomation = null
                 openChannel != null -> openChannel = null
                 else -> {
                     openRouting = false
@@ -116,6 +118,7 @@ class ChannelsPage(
         val pageKey = when {
             openAccount != null -> "account"
             openRenewalLog != null -> "renewal:" + openRenewalLog
+            openAutomation != null -> "automation:" + openAutomation
             openChannel != null -> "detail:" + openChannel
             openRouting -> "routing"
             else -> "list"
@@ -143,15 +146,21 @@ class ChannelsPage(
                 active = visible,
                 onBack = { openChannel = null },
                 onOpenAccount = { openAccount = it },
-                onOpenAutomation = {},
-                onOpenLoginTasks = {},
-                onOpenLoomyRedeem = {},
-                onOpenXfyunTasks = {},
-                onOpenAutoClawTasks = {},
+                onOpenAutomation = { openAutomation = it },
+                onOpenLoginTasks = { openAutomation = "raccoon" },
+                onOpenLoomyRedeem = { openAutomation = "loomy" },
+                onOpenXfyunTasks = { openAutomation = "xfyun" },
+                onOpenAutoClawTasks = { openAutomation = "autoclaw" },
                 onOpenRenewalLog = { openRenewalLog = openChannel },
             )
 
             openRouting -> routingPage.Content()
+
+            openAutomation != null -> AutomationPage(
+                channelId = openAutomation!!,
+                accounts = store.byProvider(openAutomation!!),
+                onBack = { openAutomation = null },
+            )
 
             else -> ChannelListScreen(
                 store = store,
@@ -931,7 +940,7 @@ private sealed class DetailDialog {
 }
 
 @Composable
-private fun DetailHeader(
+internal fun DetailHeader(
     title: String,
     subtitle: String,
     onBack: () -> Unit,
@@ -1029,7 +1038,7 @@ private fun DetailActionBar(
 }
 
 @Composable
-private fun EmptyBlock(text: String) {
+internal fun EmptyBlock(text: String) {
     Box(
         Modifier
             .fillMaxWidth()

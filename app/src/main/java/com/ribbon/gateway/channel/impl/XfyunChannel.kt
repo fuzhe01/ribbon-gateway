@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -46,7 +47,8 @@ import org.json.JSONObject
  * 账号里的 `access_token` 是 `xxx:yyy` 格式（不是标准 JWT），
  * 真正的会话在 `refresh_token` 的 cookie 里。
  */
-object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false, repeatable = false),
@@ -240,9 +242,9 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      *
      * 取不到 api_key 返回 null（该账号没有任何可用模型）。
      */
-    suspend fun loginFromCookie(cookie: String, nickname: String): Account? =
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
         withContext(Dispatchers.IO) {
-            val clean = cookie.substringBefore("---STORAGE---").trim()
+            val clean = raw.substringBefore("---STORAGE---").trim()
             if (clean.isEmpty()) return@withContext null
             val list = fetchConfigList(clean) ?: return@withContext null
             val bearer = bearerOf(list)

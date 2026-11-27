@@ -27,10 +27,9 @@ object CookieCredential {
         val requests: String,
     )
 
-    /** cookie 本身就是凭据的渠道（refreshToken 存整串）。 */
+    /** cookie 本身就是凭据的渠道（accessToken 与 refreshToken 都存整串）。 */
     private val COOKIE_IS_TOKEN = setOf(
-        "xfyun", "astudio", "meoo", "dumate", "loomy", "buddy", "workbuddy",
-        "codearts", "trae", "minimax",
+        "xfyun", "astudio", "meoo", "dumate",
     )
 
     /** 优先当 accessToken 用的 cookie 键。 */
@@ -199,4 +198,26 @@ object CookieCredential {
     private fun sha256Hex(s: String): String =
         MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
             .take(6).joinToString("") { "%02x".format(it) }
+}
+
+/**
+ * 支持「网页 cookie 登录」的渠道。
+ *
+ * 实现方负责把捕获体换成可用账号：cookie 型渠道要顺带换票，
+ * 只做本地解析的渠道直接用 [CookieCredential.accountFrom]。
+ */
+interface CookieLoginChannel {
+    /**
+     * 解析网页登录捕获体。
+     *
+     * @param raw WebLoginActivity 回传的字符串（cookie 串，可能带
+     *            `---STORAGE---` / `---REQUESTS---` 段）。
+     * @return 可用账号；拿不到凭据返回 null。
+     */
+    suspend fun loginFromCookie(raw: String, nickname: String): Account?
+
+    companion object {
+        /** 按渠道取实现，不支持的渠道返回 null。 */
+        fun of(channel: Channel): CookieLoginChannel? = channel as? CookieLoginChannel
+    }
 }

@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -49,7 +50,8 @@ import org.json.JSONObject
  * 没有独立的余额端点，额度是 `/api/mc/entitlement/get` 的
  * `benefits[]` 里的 `model_credits`（模型消耗）+ `daily_login`（每日登录赠送）。
  */
-object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false, repeatable = false),
@@ -222,9 +224,9 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * 用 cookie 请求 `/api/v1/user/me` 取 uid 与昵称。
      * 该渠道 access_token 就是整串 cookie（上游只认 Cookie 头）。
      */
-    suspend fun loginFromCookie(cookie: String, nickname: String): Account? =
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
         withContext(Dispatchers.IO) {
-            val clean = cookie.substringBefore("---STORAGE---").trim()
+            val clean = raw.substringBefore("---STORAGE---").trim()
             if (clean.isEmpty()) return@withContext null
             val req = Request.Builder()
                 .url(BASE + EP_USER)

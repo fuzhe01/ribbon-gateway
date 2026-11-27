@@ -1929,6 +1929,19 @@ class WebLoginActivity : android.app.Activity() {
                 "autoglm-acceleration-api.zhipuai.cn", "open.bigmodel.cn",
                 "bigmodel.cn", "zhipuai.cn",
             ),
+            // AutoClaw 国际站后端在 autoglm.ai
+            "autoglm.ai" to listOf(
+                "autoglm.ai", "www.autoglm.ai", "autoglm-api.autoglm.ai",
+                "open.bigmodel.cn", "bigmodel.cn", "zhipuai.cn",
+            ),
+            // 有道：LobsterAI 登录与业务同在 lobsterai.com
+            "lobsterai.com" to listOf(
+                "lobsterai.com", "www.lobsterai.com", "api.lobsterai.com",
+            ),
+            // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
+            "xiaohuanxiong.com" to listOf(
+                "xiaohuanxiong.com", "www.xiaohuanxiong.com", "api.xiaohuanxiong.com",
+            ),
         )
         RELATED_HOSTS[rootDomain]?.forEach { h -> hosts.add("https://$h") }
 

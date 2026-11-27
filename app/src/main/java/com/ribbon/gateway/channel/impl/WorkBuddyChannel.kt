@@ -376,4 +376,154 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             put("X-Tenant-Id", eid)
         }
     }
+
+    // ── 自动旅行 ──────────────────────────────────────────────────────
+
+    /** 旅行地点。 */
+    data class TravelLocation(
+        val id: Int,
+        val name: String,
+        val hoursMax: Int,
+        val rewardMax: Int = 0,
+    )
+
+    /** 旅行状态。 */
+    data class TravelStatus(
+        val state: String,
+        val locationName: String,
+        val arriveAt: Long,
+        val serverNow: Long,
+        val rewardCredit: Int,
+        val letter: String,
+        val dailyLimitReached: Boolean,
+    ) {
+        /** 是否已到达可领取。 */
+        val arrived: Boolean
+            get() = state == "arrived" ||
+                (state == "traveling" && arriveAt > 0 && serverNow >= arriveAt)
+    }
+
+    /** 领取结果。 */
+    data class TravelReward(val credit: Int, val letter: String)
+
+    /**
+     * 查询可去的地点。
+     */
+    suspend fun travelLocations(account: Account): List<TravelLocation>? =
+        withContext(Dispatchers.IO) {
+            val root = travelCall(account, "travel/config", "GET", null) ?: return@withContext null
+            val arr = root.optJSONObject("data")?.optJSONArray("locations")
+                ?: return@withContext null
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    add(
+                        TravelLocation(
+                            id = o.optInt("id"),
+                            name = o.optString("name"),
+                            hoursMax = o.optInt("duration_hours_max", 4),
+                            rewardMax = o.optInt("reward_credit_max", 0),
+                        )
+                    )
+                }
+            }
+        }
+
+    /**
+     * 查询旅行状态。
+     */
+    suspend fun travelStatus(account: Account): TravelStatus? = withContext(Dispatchers.IO) {
+        val root = travelCall(account, "travel/status", "GET", null) ?: return@withContext null
+        val d = root.optJSONObject("data") ?: return@withContext null
+        val state = d.optString("state")
+        if (state.isEmpty()) return@withContext null
+        TravelStatus(
+            state = state,
+            locationName = d.optString("location_name").ifEmpty {
+                d.optJSONObject("location")?.optString("name").orEmpty()
+            },
+            arriveAt = (d.opt("arrive_at") as? Number)?.toLong() ?: 0L,
+            serverNow = (d.opt("server_now") as? Number)?.toLong() ?: 0L,
+            rewardCredit = (d.opt("reward_credit") as? Number)?.toInt() ?: 0,
+            letter = d.optString("letter_text").ifEmpty {
+                d.optJSONObject("letter")?.optString("text").orEmpty()
+            },
+            dailyLimitReached = d.optBoolean("daily_limit_reached", false),
+        )
+    }
+
+    /**
+     * 出发去某地点。
+     *
+     * 发出后回查状态，确认真的变成 traveling 或 arrived。
+     */
+    suspend fun travelDepart(account: Account, locationId: Int): TravelStatus? =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("location_id", locationId)
+            travelCall(account, "travel/depart", "POST", body) ?: return@withContext null
+            val after = travelStatus(account) ?: return@withContext null
+            if (after.state !in setOf("traveling", "arrived")) return@withContext null
+            after
+        }
+
+    /**
+     * 领取旅行奖励。
+     *
+     * 未到达时直接拒绝；领取后回查状态确认变成 idle 或 traveling。
+     */
+    suspend fun travelClaim(account: Account): TravelReward? = withContext(Dispatchers.IO) {
+        val before = travelStatus(account) ?: return@withContext null
+        if (!before.arrived) return@withContext null
+        val root = travelCall(account, "travel/claim", "POST", JSONObject())
+            ?: return@withContext null
+        val d = root.optJSONObject("data") ?: return@withContext null
+        if (!d.has("reward_credit") && !d.has("credit")) return@withContext null
+        val after = travelStatus(account) ?: return@withContext null
+        if (after.state !in setOf("idle", "traveling")) return@withContext null
+        TravelReward(
+            credit = (d.opt("reward_credit") as? Number)?.toInt()
+                ?: (d.opt("credit") as? Number)?.toInt() ?: 0,
+            letter = d.optJSONObject("letter")?.optString("text").orEmpty(),
+        )
+    }
+
+    /**
+     * 旅行接口调用。返回整个响应根对象。
+     */
+    private fun travelCall(
+        account: Account,
+        path: String,
+        method: String,
+        body: JSONObject?,
+    ): JSONObject? {
+        val url = BASE + "/activity/growth/buddy/" + path
+        val builder = Request.Builder()
+            .url(url)
+            .headers(billingHeaders(account).toHeaders())
+        val req = if (method == "POST") {
+            builder.post((body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType()))
+                .build()
+        } else {
+            builder.get().build()
+        }
+        return try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) {
+                RLog.w("WorkBuddy", "旅行 " + path + " HTTP " + code)
+                return null
+            }
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+            if (o.optInt("code", -1) != 0) {
+                RLog.w("WorkBuddy", "旅行 " + path + " code=" + o.optInt("code"))
+                return null
+            }
+            o
+        } catch (e: Exception) {
+            RLog.e("WorkBuddy", "旅行 " + path + " 失败", e)
+            null
+        }
+    }
 }

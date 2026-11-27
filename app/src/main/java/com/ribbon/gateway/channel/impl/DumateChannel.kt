@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -48,7 +49,8 @@ import org.json.JSONObject
  * 上游文案「每日签到双端领 500 积分」——
  * 移动端领 200，PC 端再领 300。这里只能领移动端那份。
  */
-object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(
@@ -329,9 +331,9 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
      * 用 cookie 请求 `/api/dumate/app/token/get` 换 Bearer；
      * 整串 cookie 存进 refreshToken，对话与续期都要它。
      */
-    suspend fun loginFromCookie(cookie: String, nickname: String): Account? =
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
         withContext(Dispatchers.IO) {
-            val clean = cookie.substringBefore("---STORAGE---").trim()
+            val clean = raw.substringBefore("---STORAGE---").trim()
             if (clean.isEmpty()) return@withContext null
             val probe = Account(
                 uid = "dumate-probe",
@@ -430,5 +432,152 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             issuedAtMs = TimeSource.millis(),
             authInvalid = false,
         )
+    }
+
+    // ── 成长计划任务 ──────────────────────────────────────────────────
+
+    /** 成长计划任务。 */
+    data class ActivityTask(
+        val taskId: Int,
+        val title: String,
+        val taskType: String,
+        val rewardPoints: Int,
+        val done: Int,
+        val repeat: Int,
+        val sources: Set<String> = emptySet(),
+    ) {
+        /** 是否可自动上报。 */
+        val automatable: Boolean
+            get() = done < repeat && taskType in AUTOMATABLE_TYPES
+
+        companion object {
+            /** 可自动上报的任务类型白名单。 */
+            val AUTOMATABLE_TYPES = setOf(
+                "QUERY_INPUT", "USE_SKILL", "CREATE_SCHEDULED_TASK",
+                "FIRST_CREATE_SCHEDULED_TASK", "CODE_MODE",
+                "MEDIA_SUITE_CREATION", "SUITE",
+                "PC_PUSH", "MOBILE_PUSH",
+            )
+        }
+    }
+
+    /** 上报结果。 */
+    data class TaskCompletion(
+        val taskId: Int,
+        val accepted: Boolean,
+        val verified: Boolean,
+        val message: String = "",
+    )
+
+    /**
+     * 拉取成长计划任务列表。
+     */
+    suspend fun fetchActivityTasks(account: Account): List<ActivityTask>? =
+        withContext(Dispatchers.IO) {
+            val root = activityCall(account, "tasks", "GET", null) ?: return@withContext null
+            val arr = root.optJSONObject("result")?.optJSONArray("tasks")
+                ?: root.optJSONArray("tasks")
+                ?: return@withContext null
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val sources = mutableSetOf<String>()
+                    o.optJSONArray("sources")?.let { s ->
+                        for (j in 0 until s.length()) {
+                            val v = s.optString(j)
+                            if (v.isNotEmpty()) sources.add(v)
+                        }
+                    }
+                    add(
+                        ActivityTask(
+                            taskId = o.optInt("task_id", o.optInt("taskId")),
+                            title = o.optString("title"),
+                            taskType = o.optString("task_type", o.optString("taskType")),
+                            rewardPoints = o.optInt("reward_points", 0),
+                            done = o.optInt("done", 0),
+                            repeat = o.optInt("repeat", 1),
+                            sources = sources,
+                        )
+                    )
+                }
+            }
+        }
+
+    /**
+     * 上报完成一个任务。
+     *
+     * 上报后回查进度，确认 done 真的增加了。
+     */
+    suspend fun completeTask(account: Account, task: ActivityTask): TaskCompletion =
+        withContext(Dispatchers.IO) {
+            if (!task.automatable) {
+                val why = if (task.done >= task.repeat) "任务已完成" else "该任务类型不在自动白名单"
+                return@withContext TaskCompletion(task.taskId, false, false, why)
+            }
+            val body = JSONObject()
+                .put("task_id", task.taskId)
+                .put("source", task.sources.firstOrNull() ?: "web")
+            val root = activityCall(account, "task/complete", "POST", body)
+                ?: return@withContext TaskCompletion(task.taskId, false, false, "上报请求失败")
+            val ok = root.optBoolean("success", true) &&
+                root.optInt("code", 0) == 0
+            if (!ok) {
+                val msg = root.optString("message").ifEmpty { "上报业务失败" }
+                return@withContext TaskCompletion(task.taskId, false, false, msg)
+            }
+            // 回查进度
+            val current = fetchActivityTasks(account)
+                ?.firstOrNull { it.taskId == task.taskId }
+                ?: return@withContext TaskCompletion(
+                    task.taskId, true, false, "上报已接受，但回查未找到该任务"
+                )
+            if (current.done <= task.done) {
+                return@withContext TaskCompletion(
+                    task.taskId, true, false,
+                    "上报已接受，但进度未从 " + task.done + " 增加",
+                )
+            }
+            TaskCompletion(task.taskId, true, true)
+        }
+
+    /**
+     * 成长计划接口调用。
+     */
+    private fun activityCall(
+        account: Account,
+        path: String,
+        method: String,
+        body: JSONObject?,
+    ): JSONObject? {
+        val url = WEB + "/api/dumate/activity/growth-plan/" + path
+        val builder = Request.Builder()
+            .url(url)
+            .headers(webHeaders(account).toHeaders())
+        val req = if (method == "POST") {
+            builder.post(
+                (body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType())
+            ).build()
+        } else {
+            builder.get().build()
+        }
+        return try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) {
+                RLog.w("Dumate", "成长计划 " + path + " HTTP " + code)
+                return null
+            }
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+            if (o.optInt("code", -1) != OK_CODE) {
+                RLog.w("Dumate", "成长计划 " + path + " code=" + o.optInt("code"))
+                return null
+            }
+            o
+        } catch (e: Exception) {
+            RLog.e("Dumate", "成长计划 " + path + " 失败", e)
+            null
+        }
     }
 }

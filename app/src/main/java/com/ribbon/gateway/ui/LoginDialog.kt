@@ -30,6 +30,8 @@ fun StLoginDialog(
             } else {
                 null
             }
+            // 渠道换票要发网络，回调必须在协程里处理
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
             // init 失败时不渲染登录面板，直接提示后关闭。
             // 不用 early return —— 那会让 Composable 提前退出，
             // 以后这里加别的 UI 就会踩坑。
@@ -58,26 +60,28 @@ fun StLoginDialog(
                 useOAuthCallback = qoderLogin != null,
                 onResult = { result ->
                     if (result != null) {
-                        val account = if (qoderLogin != null) {
-                            // Qoder: 从回调 URL 取 code + state，再换 token
-                            val cbCode = queryParam(result, "code")
-                            val cbState = queryParam(result, "state").ifEmpty { qoderLogin.first }
-                            if (cbCode.isEmpty()) {
-                                RLog.w("Login", "Qoder 回调缺少 code")
-                                null
+                        scope.launch {
+                            val account = if (qoderLogin != null) {
+                                // Qoder: 从回调 URL 取 code + state，再换 token
+                                val cbCode = queryParam(result, "code")
+                                val cbState = queryParam(result, "state").ifEmpty { qoderLogin.first }
+                                if (cbCode.isEmpty()) {
+                                    RLog.w("Login", "Qoder 回调缺少 code")
+                                    null
+                                } else {
+                                    com.ribbon.gateway.channel.impl.QoderChannel.exchangeLoginCode(
+                                        code = cbCode,
+                                        state = cbState,
+                                        nickname = channel.displayName,
+                                    )
+                                }
                             } else {
-                                com.ribbon.gateway.channel.impl.QoderChannel.exchangeLoginCode(
-                                    code = cbCode,
-                                    state = cbState,
-                                    nickname = channel.displayName,
-                                )
+                                resolveBrowserLogin(channel, result, channel.displayName)
                             }
-                        } else {
-                            parseBrowserLogin(channel, result)
-                        }
-                        if (account != null) {
-                            saveAccount(context, account)
-                            onDone()
+                            if (account != null) {
+                                saveAccount(context, account)
+                                onDone()
+                            }
                         }
                     }
                 },
@@ -156,6 +160,33 @@ private fun loginUrlOf(channel: Channel): String {
     }
     // vendor 是中文，不能拼域名
     return domain
+}
+
+/**
+ * 浏览器登录回调的分发器。
+ *
+ * cookie 形态交给渠道自己换票，渠道没实现的走通用 cookie 解析；
+ * 其余按 URL token 解析。
+ */
+private suspend fun resolveBrowserLogin(
+    channel: Channel,
+    payload: String,
+    nickname: String,
+): Account? {
+    val cookieMode = com.ribbon.gateway.channel.auth.CookieCredential
+        .looksLikeCookiePayload(payload) ||
+        payload.contains("---STORAGE---") ||
+        payload.contains("---REQUESTS---")
+    if (!cookieMode) return parseBrowserLogin(channel, payload)
+
+    val impl = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel)
+    if (impl != null) {
+        val acc = impl.loginFromCookie(payload, nickname)
+        if (acc != null) return acc
+    }
+    return com.ribbon.gateway.channel.auth.CookieCredential
+        .accountFrom(channel, payload)
+        ?: parseBrowserLogin(channel, payload)
 }
 
 /**

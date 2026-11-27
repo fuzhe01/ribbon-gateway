@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -37,7 +38,8 @@ import org.json.JSONObject
  * 2. **JWT 过期时间**：从 access_token 的 payload.exp 读
  * 3. **手机端密文**：AES-128-CFB（仅登录用，对话不需要）
  */
-object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
@@ -222,7 +224,33 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         )
     }
 
-    /** 从 cookie 串里取指定键的值。取不到返回空串。 */
+    /**
+     * 网页登录拿到的捕获体 → 可用账号。
+     *
+     * 凭据优先取 cookie 里的 `xhx_token`，其次捕获体里的 access_token。
+     */
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
+        val cookie = raw.substringBefore("---STORAGE---").substringBefore("---REQUESTS---").trim()
+        val fromCookie = cookieValue(cookie, "xhx_token")
+            .ifEmpty { cookieValue(cookie, "raccoon_token") }
+        val token = fromCookie.ifEmpty {
+            Regex("\"access_token\"\\s*:\\s*\"([^\"]+)\"")
+                .find(raw)?.groupValues?.get(1).orEmpty()
+        }
+        if (token.isEmpty()) return null
+        val uid = "raccoon-" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(token.toByteArray(Charsets.UTF_8))
+            .take(6).joinToString("") { "%02x".format(it) }
+        return Account(
+            uid = uid,
+            provider = id,
+            nickname = nickname.ifEmpty { "小浣熊 " + uid.takeLast(6) },
+            accessToken = token,
+            refreshToken = cookie,
+            expiresAtMs = jwtExp(token),
+        )
+    }
+
     private fun cookieValue(raw: String, key: String): String {
         if (raw.isEmpty()) return ""
         for (part in raw.split(';')) {
