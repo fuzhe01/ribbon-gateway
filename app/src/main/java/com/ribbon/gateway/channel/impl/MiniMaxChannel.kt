@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -129,12 +130,44 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             resp.close()
             if (code !in 200..299) return@withContext null
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            val data = o.optJSONObject("data") ?: o
-            val total = data.optDouble("total_credits", 0.0)
-                .ifZero { data.optDouble("totalCredits", 0.0) }
-                .ifZero { data.optDouble("balance", 0.0) }
-            if (total == 0.0) return@withContext null
-            Credits(total = total, unit = "credit")
+            // 业务码在 base_resp.status_code，0 = 成功
+            if (o.optJSONObject("base_resp")?.optInt("status_code", -1) != 0) {
+                return@withContext null
+            }
+            // 实测结构：details[] 每条是一个积分包，金额是**字符串**
+            // {"total_count":24,"details":[{"credit_type":2,
+            //   "granted_amount":"1000.00","remaining_amount":"1000.00",
+            //   "consumed_amount":"0.00","granted_at_ms":...,"expire_at_ms":...}]}
+            val details = o.optJSONArray("details") ?: return@withContext null
+            val now = TimeSource.millis()
+
+            var totalRemain = 0.0
+            val packages = mutableListOf<CreditPackage>()
+            for (i in 0 until details.length()) {
+                val item = details.optJSONObject(i) ?: continue
+                val remain = item.optString("remaining_amount").toDoubleOrNull() ?: continue
+                val granted = item.optString("granted_amount").toDoubleOrNull() ?: remain
+                val consumed = item.optString("consumed_amount").toDoubleOrNull() ?: 0.0
+                val expire = item.optLong("expire_at_ms", 0L)
+                // 过期的不计入可用额度
+                if (expire > 0 && now >= expire) continue
+                totalRemain += remain
+                packages.add(
+                    CreditPackage(
+                        name = if (expire > 0) "积分包 " + formatDate(expire) else "积分包",
+                        remaining = remain,
+                        total = granted,
+                        used = consumed,
+                        unit = "credit",
+                    )
+                )
+            }
+            if (packages.isEmpty()) return@withContext null
+            Credits(
+                total = Math.round(totalRemain * 100) / 100.0,
+                unit = "credit",
+                packages = packages,
+            )
         } catch (e: Exception) {
             RLog.e("MiniMax", "查询积分失败", e)
             null
@@ -212,6 +245,12 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             CheckinResult.Failed(e.message ?: "未知错误")
         }
     }
+
+    /** 毫秒时间戳 → yyyy-MM-dd。 */
+    private fun formatDate(ms: Long): String = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date(ms))
+    }.getOrDefault("")
 
     /** 本地时区 ID（MiniMax 签到接口要带时区，否则按 UTC 算日期）。 */
     private fun timezoneId(): String = java.util.TimeZone.getDefault().id
