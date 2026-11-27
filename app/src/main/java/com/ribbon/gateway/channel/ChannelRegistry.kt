@@ -21,8 +21,9 @@ object ChannelRegistry {
     init {
         // 渠道按字母序排列，方便查找。
         // 加新渠道时插到正确位置，不要追加到末尾。
+        register(com.ribbon.gateway.channel.impl.AutoClawChannel)
         register(com.ribbon.gateway.channel.impl.CodeArtsChannel)
-        // 其余渠道待移植：AutoClaw、WorkBuddy、TRAE、Loomy、Raccoon、MiniMax、Qoder、LobsterAI、豆包等
+        // 其余渠道待移植：WorkBuddy、TRAE、Loomy、Raccoon、MiniMax、Qoder、LobsterAI、豆包等
         // 加一个渠道 = 在 impl/ 下写 XxxChannel.kt + 在这里加一行，不需要改别处。
     }
 
