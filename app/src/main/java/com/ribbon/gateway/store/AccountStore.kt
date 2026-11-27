@@ -35,8 +35,8 @@ class AccountStore(private val pool: AccountPool) {
     /**
      * 额度总和。
      *
-     * 从缓存的额度快照累加。额度查询是异步的（走各渠道的 credits()），
-     * 结果缓存在 `Account.extra` 的 `credits_total` 字段。
+     * 从 [Account.credits] 累加。额度查询是异步的（走各渠道的 credits()），
+     * 结果写回账号本身。只算新鲜的（6 小时内查过），过期按 0 计。
      * 没查过或查不到的按 0 计 —— **不许编造**，查不到就是没有。
      */
     fun totalCredits(): Double {
