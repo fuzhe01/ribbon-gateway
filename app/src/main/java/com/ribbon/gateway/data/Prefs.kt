@@ -65,6 +65,22 @@ object ApiKeyStore {
         set(ctx, key = "", noKey = true)
     }
 
+    /**
+     * 开关「不校验 key」。界面用这个双向版本。
+     *
+     * 关掉时如果当前 key 是空的，自动生成一个新的 ——
+     * 否则会落到「noKey=false 且 key 为空」的状态，
+     * 而空 key 的语义就是「不校验」，开关看起来打开了其实没生效。
+     */
+    fun setNoKey(ctx: Context, enabled: Boolean) {
+        if (enabled) {
+            set(ctx, key = "", noKey = true)
+        } else {
+            val cur = get(ctx)
+            if (cur.isEmpty()) regenerate(ctx) else set(ctx, key = cur, noKey = false)
+        }
+    }
+
     private const val FILE = "api_key.txt"
     private const val PREF = "access_key"
     private const val K_KEY = "key"

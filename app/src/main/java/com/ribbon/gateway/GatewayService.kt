@@ -137,6 +137,14 @@ object GatewayService {
     // ── 日志（全部走 RLog，不许再直接调 android.util.Log） ──────────
 
     fun log(msg: String) = RLog.i("Gate", msg)
+
+    /**
+     * 记录/清空最近一次启动错误。
+     *
+     * [lastError] 是 [GatewayRuntime] 的只读派生属性，外部只能通过这个入口写。
+     * 传空串即清空（启动成功后调用，避免上次的失败原因一直挂在界面上）。
+     */
+    fun recordError(msg: String) = runtime.recordError(msg)
     fun logT(tag: String, body: String) = RLog.i(tag, body)
     fun logW(tag: String, body: String) = RLog.w(tag, body)
     fun logE(tag: String, body: String) = RLog.e(tag, body)

@@ -342,9 +342,13 @@ class AccountStore(
             return 0
         }
         Thread {
+            // renewOne 是 suspend（内部发网络请求）。这里在独立线程里用
+            // runBlocking 收口 —— 不在主线程，不会卡 UI。
             var ok = 0
-            for (acc in accounts) {
-                if (renewOne(acc) != null) ok++
+            kotlinx.coroutines.runBlocking {
+                for (acc in accounts) {
+                    if (renewOne(acc) != null) ok++
+                }
             }
             onDone(ok)
         }.start()

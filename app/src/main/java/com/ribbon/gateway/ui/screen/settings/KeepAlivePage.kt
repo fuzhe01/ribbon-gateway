@@ -619,7 +619,9 @@ private fun kaOpenAutoStartSettings(context: Context) {
 
 private fun kaStartGatewayIfNeeded(context: Context): Boolean {
     if (GatewayService.isRunning) return false
-    GatewayService.lastError = ""
+    // lastError 是 GatewayRuntime 的只读派生属性，清空要走 recordError("") ——
+    // 直接赋值会报「val 不能重新赋值」。
+    GatewayService.recordError("")
     return try {
         GatewayService.start(context)
         true

@@ -40,7 +40,7 @@ internal fun AccessPage(onBack: () -> Unit) {
     var networkOpen by remember { mutableStateOf(false) }
     val refresh = version
 
-    val running = remember(refresh) { GatewayService.isRunning() }
+    val running = remember(refresh) { GatewayService.isRunning }
     val port = remember(refresh) {
         if (running) GatewayService.port else NetworkPrefs.port(context)
     }
