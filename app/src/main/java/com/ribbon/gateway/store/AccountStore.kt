@@ -71,16 +71,7 @@ class AccountStore(
      * - 额度为 0 → -1.0（最低）
      * - 额度过期或未知 → -0.5
      */
-    fun creditsRank(a: Account): Double {
-        val fresh = a.creditsCheckedAtMs > 0 &&
-            TimeSource.millis() - a.creditsCheckedAtMs < 6 * 3600_000L
-        if (!fresh) return -0.5
-        return when {
-            a.credits > 0 -> a.credits
-            a.credits == 0.0 -> -1.0
-            else -> -0.5
-        }
-    }
+    fun creditsRank(a: Account): Double = com.ribbon.gateway.server.Router.creditsRankOf(a)
 
     /** 账号总数。 */
     fun size(): Int = pool.size()
