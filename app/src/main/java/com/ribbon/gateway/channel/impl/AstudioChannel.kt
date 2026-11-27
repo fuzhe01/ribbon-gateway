@@ -1,18 +1,25 @@
 package com.ribbon.gateway.channel.impl
 
 import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.ChannelErrors
+import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
-import com.ribbon.gateway.channel.CredentialChannel
-import com.ribbon.gateway.channel.Credits
+import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.CreditPackage
+import com.ribbon.gateway.channel.Credits
+import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
-import com.ribbon.gateway.channel.ChannelCapabilities
-import com.ribbon.gateway.channel.ChannelWithCapabilities
-import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.RefreshFailure
+import com.ribbon.gateway.channel.auth.CookieCredential
+import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -21,106 +28,679 @@ import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * AStudio（科大讯飞）。
  *
- * ## 端点（对照 channel-roster.ts）
- * - 域名：`agent.xfyun.cn`
- * - 登录：paste（粘贴桌面端凭据）
- * - 额度：积分，每日登录可领
- *
- * pack.js 里没有完整实现，只有 roster 元数据。按 OpenAI 兼容协议做基础实现。
+ * 协议对照旧项目 XfyunClient（同为科大讯飞 AStudio，agent.xfyun.cn）：
+ * 网页登录取 cookie，用 cookie 换模型配置里的 api_key 当 Bearer 发对话。
  */
-object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
-        // 续期：**未实现**。
-        // 这里原本有一段 supported = true 的占位声明（lifespanMs 与其他
-        // 12 个渠道一模一样，是复制粘贴留下的），但渠道类里没有
-        // override refresh。声明支持却不实现会让续期调度器为它排队、
-        // 每轮到点就失败一次，白占定时器槽位且日志里看不出原因。
-        // 真要做时：先拿到官方续期端点与实测响应，再一起改这两处。
-        refresh = null,
+        refresh = RefreshCapability(
+            supported = true,
+            oneShot = false,
+            lifespanMs = COOKIE_TTL_MS,
+            renewAtPercent = 50,
+        ),
         supportsCredits = true,
         supportsStreaming = true,
-        stickySession = false,
+        supportsModelList = true,
+        creditUnit = "积分",
     )
 
     override val id = "astudio"
     override val displayName = "AStudio"
     override val vendor = "科大讯飞"
     override val brandColor = 0xFF1E6FFF
-    // 实际是网页登录（roster 标 paste，粘贴被禁用）。
-    // 标 SMS 但无实现会让点登录直接报错。
-    override val loginKind = Channel.LoginKind.BROWSER
 
-    /** 主域名。可调参。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://agent.xfyun.cn")
+    /** cookie 登录：网页登录后用 cookie 换 api_key。旧项目 XfyunClient.kt:33。 */
+    override val loginKind = Channel.LoginKind.COOKIE
+
+    /** 默认模型取 configs 里 is_current 的那条。旧项目 XfyunClient.kt:25。 */
+    override val defaultModel = "astronclaw-auto"
+
+    /** 星辰工作台：额度 / 会员 / 模型配置 / 弹窗。可调参。 */
+    private val WORKSPACE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
+            "https://agent.xfyun.cn/xingchen-studio")
+
+    /** MAAS 网关：对话。与 WORKSPACE 不同域。 */
+    private val MAAS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST,
+            "https://maas-api.cn-huabei-1.xf-yun.com")
+
+    private val EP_CREDITS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/points/balance")
+
+    private val EP_MEMBERSHIP: String
+        get() = ChannelTuning.str(id, "epMembership", "/membership/me")
 
     private val EP_CHAT: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
 
-    private fun headers(account: Account): Map<String, String> = mapOf(
-        "Content-Type" to "application/json",
-        "Accept" to "text/event-stream",
-        "Authorization" to "Bearer ${account.accessToken}",
+    private val EP_CONFIGS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/bot/models/configs")
+
+    private val EP_USER_INFO: String
+        get() = ChannelTuning.str(id, "epUserInfo", "/userInfo")
+
+    private val EP_POPUPS: String
+        get() = ChannelTuning.str(id, "epPopups", "/client-popups/pending")
+
+    private val EP_POPUP_COMPLETE: String
+        get() = ChannelTuning.str(id, "epPopupComplete", "/client-popups/complete")
+
+    private val STUDIO_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "3.4.4").trim()
+
+    private val CLIENT_TYPE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "21").trim()
+
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "AStudio/3.4.4").trim()
+
+    /** cookie 寿命。旧项目 XfyunClient.kt:102 COOKIE_TTL_MS。 */
+    private const val COOKIE_TTL_MS = 365L * 24L * 60L * 60L * 1000L
+
+    /** 成功码是数字 0，配合 flag=true。 */
+    private const val OK_CODE = 0
+
+    private const val CODE_QUOTA = 11200
+    private const val CODE_SESSION_INVALID = 1002
+    private const val CODE_SESSION_EXPIRED = 1005
+    private const val CODE_LOGIN_ABNORMAL = 80000
+    private const val CODE_PARAM_INVALID = 19901001
+
+    /** 弹窗已不存在（今日已领 / 重复领取）。 */
+    private const val CODE_POPUP_GONE = 11003001
+
+    private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+
+    /** model → base_url，来自 configs 的 base_url 字段；重启后为空时现取一次。 */
+    @Volatile
+    private var modelBaseUrls: Map<String, String> = emptyMap()
+
+    /** 上游调用失败：带 HTTP 码与业务码，供分类与幂等判断。 */
+    private class WsError(val httpCode: Int, val bizCode: Int, message: String) : Exception(message)
+
+    // ── cookie ────────────────────────────────────────────────────────
+
+    /** 账号里的会话 cookie。 */
+    private fun cookieOf(account: Account): String = canonicalCookie(account.refreshToken)
+
+    /** 捕获体 → 规范 cookie：去掉分段与换行，补上 sso_sessionid 键。 */
+    private fun canonicalCookie(raw: String): String {
+        val clean = CookieCredential.split(raw).cookie.replace("\r", "").replace("\n", "").trim()
+        if (clean.isEmpty()) return ""
+        val sso = CookieCredential.cookieValue(clean, "ssoSessionId")
+            .ifEmpty { CookieCredential.cookieValue(clean, "sso_sessionid") }
+        if (sso.isEmpty()) return clean
+        if (CookieCredential.cookieValue(clean, "sso_sessionid").isNotEmpty()) return clean
+        return "sso_sessionid=$sso; $clean"
+    }
+
+    /** 稳定 uid 的种子：account_id 优先，其次会话 id。 */
+    private fun seedOf(cookie: String): String =
+        CookieCredential.cookieValue(cookie, "account_id")
+            .ifEmpty { CookieCredential.cookieValue(cookie, "ssoSessionId") }
+            .ifEmpty { CookieCredential.cookieValue(cookie, "sso_sessionid") }
+
+    private fun uidOf(seed: String): String = "xfyun-" + sha256Prefix(seed)
+
+    private fun sha256Prefix(s: String): String =
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .take(6).joinToString("") { "%02x".format(it) }
+
+    /** accessToken 里误存了 cookie 时不当 Bearer 用。 */
+    private fun looksLikeCookie(v: String): Boolean =
+        v.contains("sso_sessionid", ignoreCase = true) ||
+            v.contains("ssoSessionId", ignoreCase = true)
+
+    // ── 工作台请求 ────────────────────────────────────────────────────
+
+    /** 工作台通用头，cookie 鉴权。 */
+    private fun workHeaders(cookie: String): Map<String, String> = mapOf(
+        "Accept" to "application/json, text/plain, */*",
+        "Cookie" to cookie,
+        "clientType" to CLIENT_TYPE.ifEmpty { "21" },
+        "X-Client-Type" to "web",
+        "studioVersion" to STUDIO_VERSION.ifEmpty { "3.4.4" },
+        "Lang-Code" to "zh",
+        "User-Agent" to UA.ifEmpty { "AStudio/3.4.4" },
     )
 
-    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$BASE$EP_CHAT"
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
-        val req = Request.Builder()
-            .url(url)
-            .headers(headers(account).toHeaders())
-            .post(raw.toRequestBody("application/json".toMediaType()))
-            .build()
+    /** 弹窗类接口的头。旧项目 XfyunClient.kt:284 desktopHeaders。 */
+    private fun popupHeaders(cookie: String): Map<String, String> = mapOf(
+        "Accept" to "application/json",
+        "Cookie" to cookie,
+        "clientType" to "21",
+        "X-Client-Type" to "web",
+        "studioVersion" to STUDIO_VERSION.ifEmpty { "3.4.4" },
+        "Lang-Code" to "zh",
+        "User-Agent" to "AStudio/3.7.0",
+    )
 
-        return withContext(Dispatchers.IO) {
-            try {
-                val resp = Http.client.newCall(req).execute()
-                if (!resp.isSuccessful) {
-                    val text = resp.body?.string().orEmpty()
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
-                        message = "HTTP ${resp.code}: ${text.take(200)}",
-                        raw = text,
-                    )
-                }
-                val respBody = resp.body
-                if (respBody == null) {
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
-                }
-                ChatResult.Streaming(
-                    stream = respBody.byteStream(),
-                    contentType = resp.header("Content-Type"),
-                    headers = resp.headers.toMap(),
-                )
-            } catch (e: Exception) {
-                RLog.e("AStudio", "请求失败", e)
-                ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
+    private fun codeValue(v: Any?): Int = when (v) {
+        is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull() ?: -1
+        else -> -1
+    }
+
+    private fun descOf(root: JSONObject): String =
+        root.optString("desc").ifEmpty { root.optString("message") }
+            .ifEmpty { "code=" + root.opt("code") }
+
+    /** 发一次工作台请求，失败抛 [WsError]。 */
+    private fun wsCall(
+        cookie: String,
+        path: String,
+        method: String,
+        body: JSONObject?,
+        headers: Map<String, String>,
+    ): JSONObject {
+        val builder = try {
+            Request.Builder().url(WORKSPACE + path).headers(headers.toHeaders())
+        } catch (e: Exception) {
+            throw WsError(-1, -1, "请求构造失败：" + (e.message ?: e.javaClass.simpleName))
+        }
+        if (method == "POST") {
+            builder.post((body ?: JSONObject()).toString().toRequestBody(JSON_TYPE))
+        } else {
+            builder.get()
+        }
+        val got = try {
+            Http.client.newCall(builder.build()).execute().use { resp ->
+                resp.code to resp.body?.string().orEmpty()
             }
+        } catch (e: Exception) {
+            throw WsError(-1, -1, "网络请求失败：" + (e.message ?: e.javaClass.simpleName))
+        }
+        val (httpCode, text) = got
+        if (httpCode !in 200..299) {
+            throw WsError(httpCode, -1, "HTTP $httpCode " + text.take(120))
+        }
+        val root = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw WsError(httpCode, -1, "响应不是 JSON：" + text.take(120))
+        val biz = codeValue(root.opt("code"))
+        if (biz != OK_CODE) throw WsError(httpCode, biz, descOf(root))
+        if (root.has("flag") && !root.optBoolean("flag", true)) {
+            throw WsError(httpCode, biz, descOf(root))
+        }
+        return root
+    }
+
+    private fun wsGet(cookie: String, path: String): JSONObject =
+        wsCall(cookie, path, "GET", null, workHeaders(cookie))
+
+    private fun popupGet(cookie: String, path: String): JSONObject =
+        wsCall(cookie, path, "GET", null, popupHeaders(cookie))
+
+    private fun popupPost(cookie: String, path: String, body: JSONObject): JSONObject =
+        wsCall(cookie, path, "POST", body, popupHeaders(cookie))
+
+    /** 是否凭据失效类错误。 */
+    private fun authRejected(e: WsError): Boolean =
+        e.httpCode == 401 || e.httpCode == 403 ||
+            e.bizCode == CODE_LOGIN_ABNORMAL || e.bizCode == CODE_SESSION_INVALID ||
+            e.bizCode == CODE_SESSION_EXPIRED
+
+    private fun msgOf(e: Exception): String = e.message ?: e.javaClass.simpleName
+
+    private fun report(uid: String, category: String, message: String) {
+        ChannelErrors.reportFor(id, uid, category, message)
+    }
+
+    // ── 模型配置 ──────────────────────────────────────────────────────
+
+    /** 模型配置列表。 */
+    private fun configList(cookie: String): List<JSONObject> {
+        val arr = wsGet(cookie, EP_CONFIGS).optJSONArray("data") ?: return emptyList()
+        val out = ArrayList<JSONObject>(arr.length())
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { out.add(it) }
+        return out
+    }
+
+    /** 从配置列表取 api_key：当前模型优先，其次默认模型，最后任意一条。 */
+    private fun bearerOf(list: List<JSONObject>): String {
+        fun keyOf(o: JSONObject): String =
+            o.optString("api_key").ifEmpty { o.optString("apiKey") }
+        for (prefer in listOf(true, false)) {
+            for (m in list) {
+                val hit = if (prefer) {
+                    m.optBoolean("is_current", false) || m.optBoolean("isCurrent", false)
+                } else {
+                    m.optBoolean("is_default", false) || m.optBoolean("isDefault", false)
+                }
+                if (!hit) continue
+                val k = keyOf(m)
+                if (k.isNotEmpty()) return k
+            }
+        }
+        for (m in list) {
+            val k = keyOf(m)
+            if (k.isNotEmpty()) return k
+        }
+        return ""
+    }
+
+    /** 拉模型列表，同时缓存每个模型的 base_url。 */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) {
+            report(account.uid, ChannelErrors.MODELS, "账号没有 Cookie，请重新登录")
+            return@withContext emptyList()
+        }
+        val list = try {
+            configList(cookie)
+        } catch (e: Exception) {
+            report(account.uid, ChannelErrors.MODELS, msgOf(e))
+            return@withContext emptyList()
+        }
+        if (list.isEmpty()) {
+            report(account.uid, ChannelErrors.MODELS, "模型配置为空")
+            return@withContext emptyList()
+        }
+        val bases = HashMap<String, String>()
+        val rows = ArrayList<Pair<Boolean, String>>(list.size)
+        for (m in list) {
+            val mid = m.optString("model").ifEmpty { m.optString("id") }
+            if (mid.isEmpty()) continue
+            val current = m.optBoolean("is_current", false) || m.optBoolean("isCurrent", false) ||
+                m.optBoolean("is_default", false) || m.optBoolean("isDefault", false)
+            val base = m.optString("base_url").ifEmpty { m.optString("baseUrl") }.trim()
+            if (base.isNotEmpty()) bases[mid] = base
+            rows.add(current to mid)
+        }
+        modelBaseUrls = bases
+        ChannelErrors.clearFor(id, account.uid, ChannelErrors.MODELS)
+        rows.sortedByDescending { it.first }.map { it.second }
+    }
+
+    // ── 登录 ──────────────────────────────────────────────────────────
+
+    /**
+     * 网页登录拿到的 cookie → 可用账号。
+     *
+     * cookie → `/bot/models/configs` 取 api_key 当 Bearer，整串 cookie 存 refreshToken；
+     * 昵称取 `/userInfo`。取不到 api_key 返回 null。
+     * 对照旧项目 XfyunClient.kt:390 accountFromCookie。
+     */
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
+        withContext(Dispatchers.IO) {
+            val cookie = canonicalCookie(raw)
+            if (cookie.isEmpty()) return@withContext null
+            val seed = seedOf(cookie)
+            if (seed.isEmpty()) {
+                RLog.w("AStudio", "cookie 里没有 account_id / 会话 id")
+                return@withContext null
+            }
+            val list = try {
+                configList(cookie)
+            } catch (e: Exception) {
+                report("", ChannelErrors.MODELS, msgOf(e))
+                RLog.w("AStudio", "模型配置获取失败：" + msgOf(e))
+                return@withContext null
+            }
+            val bearer = bearerOf(list)
+            if (bearer.isEmpty()) {
+                report("", ChannelErrors.MODELS, "登录成功但模型配置里没有 api_key")
+                RLog.w("AStudio", "cookie 有效但模型配置里没有 api_key")
+                return@withContext null
+            }
+            val info = runCatching {
+                wsGet(cookie, EP_USER_INFO).optJSONObject("data")?.optJSONObject("userInfo")
+            }.getOrNull()
+            val nick = nickname.ifEmpty {
+                info?.optString("nickname").orEmpty()
+                    .ifEmpty { info?.optString("nickName").orEmpty() }
+                    .ifEmpty { info?.optString("mobile").orEmpty() }
+                    .ifEmpty { info?.optString("telephone").orEmpty() }
+            }.ifEmpty { "星辰 " + seed.takeLast(6) }
+            Account(
+                uid = uidOf(seed),
+                provider = id,
+                nickname = nick,
+                accessToken = bearer,
+                refreshToken = cookie,
+                expiresAtMs = TimeSource.millis() + COOKIE_TTL_MS,
+                issuedAtMs = TimeSource.millis(),
+            )
+        }
+
+    // ── 对话 ──────────────────────────────────────────────────────────
+
+    /** 对话用的 api_key：账号里有就用，没有（导入的老账号）现取一次。 */
+    private fun bearerFor(account: Account, cookie: String): String {
+        val stored = account.accessToken
+        if (stored.isNotEmpty() && !looksLikeCookie(stored)) return stored
+        return runCatching { bearerOf(configList(cookie)) }.getOrDefault("")
+    }
+
+    /** 对话地址：configs 的 base_url 自带版本段，只补 chat/completions。 */
+    private fun chatUrl(model: String): String {
+        val cached = modelBaseUrls[model]?.takeIf { it.isNotEmpty() }
+        return if (cached != null) {
+            cached.trimEnd('/') + "/chat/completions"
+        } else {
+            MAAS + EP_CHAT
         }
     }
 
-    /**
-     * 额度查询。
-     *
-     * ⚠️ **参考实现缺失**：pack.js 里没有本渠道的模块（已全文件检索确认）。
-     * roster 标注 credits: {"claim":true}，说明业务上存在，但端点未知。
-     *
-     * 返回 null 而不是编造端点 —— 编造的端点会发出真实请求、拿到 404，
-     * 比「不显示额度」更难排查。需要实测抓包后补实现。
-     */
-    override suspend fun credits(account: Account): Credits? = null
+    /** 出站请求体：强制流式，补默认模型，去掉本地缓存字段。 */
+    private fun outgoingPayload(body: JSONObject): String = JSONObject(body.toString()).apply {
+        remove("prompt_cache_key")
+        remove("_ap_cache_session")
+        put("stream", true)
+        if (optString("model").isEmpty()) put("model", defaultModel)
+    }.toString()
 
-    /** 每日签到。同上，参考实现缺失，端点待实测。 */
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult =
+        withContext(Dispatchers.IO) {
+            val cookie = cookieOf(account)
+            if (cookie.isEmpty()) {
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.AuthInvalid,
+                    message = "账号没有 Cookie，请重新登录",
+                )
+            }
+            val model = body.optString("model").ifEmpty { defaultModel }
+            val bearer = bearerFor(account, cookie)
+            if (bearer.isEmpty()) {
+                report(account.uid, ChannelErrors.CHAT, "模型配置里没有 api_key，请重新登录")
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.AuthInvalid,
+                    message = "取不到 api_key，请重新登录",
+                )
+            }
+            // 缓存为空（重启后直接对话）时补一次 base_url，避免走错域名。
+            if (modelBaseUrls.isEmpty()) {
+                runCatching {
+                    val bases = HashMap<String, String>()
+                    for (m in configList(cookie)) {
+                        val mid = m.optString("model").ifEmpty { m.optString("id") }
+                        val base = m.optString("base_url").ifEmpty { m.optString("baseUrl") }.trim()
+                        if (mid.isNotEmpty() && base.isNotEmpty()) bases[mid] = base
+                    }
+                    modelBaseUrls = bases
+                }
+            }
+            val req = try {
+                Request.Builder()
+                    .url(chatUrl(model))
+                    .headers(
+                        mapOf(
+                            "Authorization" to "Bearer $bearer",
+                            "Cookie" to cookie,
+                            "Content-Type" to "application/json",
+                            "Accept" to "text/event-stream, application/json",
+                            "Accept-Encoding" to "identity",
+                        ).toHeaders()
+                    )
+                    .post(outgoingPayload(body).toRequestBody(JSON_TYPE))
+                    .build()
+            } catch (e: Exception) {
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.Unknown,
+                    message = "请求构造失败：" + msgOf(e),
+                )
+            }
+            val resp = try {
+                Http.client.newCall(req).execute()
+            } catch (e: Exception) {
+                RLog.e("AStudio", "对话请求失败", e)
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.Unknown, message = msgOf(e),
+                )
+            }
+            if (!resp.isSuccessful) {
+                val err = resp.body?.string().orEmpty()
+                val httpCode = resp.code
+                val retryAfter = resp.header("Retry-After")
+                resp.close()
+                report(account.uid, ChannelErrors.CHAT, "HTTP $httpCode " + err.take(120))
+                return@withContext ChatResult.Failed(
+                    code = httpCode,
+                    kind = kindOf(httpCode, err),
+                    message = "HTTP $httpCode: " + err.take(200),
+                    raw = err,
+                    retryAfter = retryAfter,
+                )
+            }
+            val ctype = resp.header("Content-Type").orEmpty()
+            if (ctype.contains("event-stream", ignoreCase = true)) {
+                val stream = resp.body?.byteStream()
+                if (stream == null) {
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code, kind = ErrorKind.Unknown, message = "上游没有响应体",
+                    )
+                }
+                ChannelErrors.clearFor(id, account.uid, ChannelErrors.CHAT)
+                return@withContext ChatResult.Streaming(
+                    stream = stream,
+                    contentType = ctype,
+                    headers = resp.headers.toMap(),
+                )
+            }
+            // 200 但不是 SSE：整段 completion 转成 chunk，否则按错误处理。
+            val text = resp.body?.string().orEmpty()
+            resp.close()
+            val sse = sseOfCompletion(text, model)
+            if (sse != null) {
+                ChannelErrors.clearFor(id, account.uid, ChannelErrors.CHAT)
+                return@withContext ChatResult.Streaming(
+                    stream = java.io.ByteArrayInputStream(sse.toByteArray(Charsets.UTF_8)),
+                    contentType = "text/event-stream",
+                    headers = resp.headers.toMap(),
+                )
+            }
+            report(account.uid, ChannelErrors.CHAT, "上游返回非对话格式：" + text.take(120))
+            ChatResult.Failed(
+                code = resp.code,
+                kind = kindOf(resp.code, text),
+                message = "上游返回非对话格式：" + text.take(160),
+                raw = text,
+            )
+        }
+
+    /** 业务码优先的错误分类，其余交给统一分类器。 */
+    private fun kindOf(httpCode: Int, text: String): ErrorKind {
+        val biz = runCatching { codeValue(JSONObject(text).opt("code")) }.getOrDefault(-1)
+        return when (biz) {
+            CODE_LOGIN_ABNORMAL, CODE_SESSION_INVALID, CODE_SESSION_EXPIRED -> ErrorKind.AuthInvalid
+            CODE_QUOTA -> ErrorKind.Quota
+            CODE_PARAM_INVALID -> ErrorKind.ParamError
+            else -> ErrorClassifier.classify(httpCode, text)
+        }
+    }
+
+    /** 非流式 completion → OpenAI chunk 序列。不是对话 JSON 时返回 null。 */
+    private fun sseOfCompletion(text: String, requestedModel: String): String? {
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        if (root.optJSONObject("error") != null) return null
+        val first = root.optJSONArray("choices")?.optJSONObject(0) ?: return null
+        val id = root.optString("id").ifEmpty { "chatcmpl-astudio" }
+        val created = root.optLong("created", TimeSource.millis() / 1000)
+        val model = root.optString("model").ifEmpty { requestedModel }
+        val msg = first.optJSONObject("message") ?: JSONObject()
+
+        val delta = JSONObject()
+        if (msg.has("role")) delta.put("role", msg.optString("role"))
+        if (msg.has("content")) delta.put("content", msg.optString("content"))
+        val reasoning = msg.optString("reasoning_content")
+        if (reasoning.isNotEmpty()) delta.put("reasoning_content", reasoning)
+        val toolCalls = msg.optJSONArray("tool_calls")
+        if (toolCalls != null && toolCalls.length() > 0) delta.put("tool_calls", toolCalls)
+
+        fun head(): JSONObject = JSONObject()
+            .put("id", id)
+            .put("object", "chat.completion.chunk")
+            .put("created", created)
+            .put("model", model)
+
+        val sb = StringBuilder()
+        sb.append("data: ").append(head().put("choices", JSONArray().put(
+            JSONObject().put("index", 0).put("delta", delta))).toString()).append("\n\n")
+        val finish = head().put("choices", JSONArray().put(
+            JSONObject().put("index", 0)
+                .put("finish_reason", first.optString("finish_reason", "stop"))))
+        root.optJSONObject("usage")?.let { finish.put("usage", it) }
+        sb.append("data: ").append(finish.toString()).append("\n\n")
+        sb.append("data: [DONE]\n\n")
+        return sb.toString()
+    }
+
+    // ── 额度 ──────────────────────────────────────────────────────────
+
+    /**
+     * 额度查询，cookie 鉴权。
+     *
+     * 实测响应：`{"flag":true,"code":0,"data":{"totalBalance":1400,
+     * "memberBalance":0,"buyBalance":0,"activityBalance":1400,...}}`。
+     * 三类分开列：会员 / 购买 / 活动赠送。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) {
+            report(account.uid, ChannelErrors.CREDITS, "账号没有 Cookie，请重新登录")
+            return@withContext null
+        }
+        val d = try {
+            wsGet(cookie, EP_CREDITS).optJSONObject("data")
+        } catch (e: Exception) {
+            report(account.uid, ChannelErrors.CREDITS, msgOf(e))
+            return@withContext null
+        } ?: run {
+            report(account.uid, ChannelErrors.CREDITS, "积分响应里没有 data")
+            return@withContext null
+        }
+        val total = d.optDouble("totalBalance", d.optDouble("totalAmount", 0.0))
+        val packages = mutableListOf<CreditPackage>()
+
+        val member = d.optDouble("memberBalance", 0.0)
+        if (member > 0) {
+            packages.add(CreditPackage("会员额度", member, d.optDouble("memberTotal", member), 0.0, "积分"))
+        }
+        val buy = d.optDouble("buyBalance", 0.0)
+        if (buy > 0) {
+            packages.add(CreditPackage("购买额度", buy, d.optDouble("buyTotal", buy), 0.0, "积分"))
+        }
+        val activity = d.optDouble("activityBalance", 0.0)
+        if (activity > 0) {
+            packages.add(CreditPackage("活动赠送", activity, d.optDouble("activityTotal", activity), 0.0, "积分"))
+        }
+        if (packages.isEmpty() && total > 0) {
+            packages.add(CreditPackage("可用积分", total, total, 0.0, "积分"))
+        }
+        ChannelErrors.clearFor(id, account.uid, ChannelErrors.CREDITS)
+        Credits(total = total, unit = "积分", packages = packages)
+    }
+
+    /** 余额标量，签到前后对比用。取不到返回 -1。 */
+    private fun totalOf(cookie: String): Double = runCatching {
+        val d = popupGet(cookie, EP_CREDITS).optJSONObject("data") ?: return@runCatching -1.0
+        d.optDouble("totalBalance", d.optDouble("totalAmount", -1.0))
+    }.getOrDefault(-1.0)
+
+    // ── 签到 ──────────────────────────────────────────────────────────
+
+    /** 待领弹窗里的每日登录奖励。 */
+    private fun dailyReward(pending: JSONObject): JSONObject? {
+        val arr = pending.optJSONArray("data") ?: return null
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("componentType") == "DAILY_REWARD_DIALOG") return o
+        }
+        return null
+    }
+
+    /** 每日登录积分：读待领弹窗 → 确认领取 → 对比余额。 */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) {
+            return@withContext CheckinResult.Failed("账号没有 Cookie，请重新登录")
+        }
+        val pending = try {
+            popupGet(cookie, EP_POPUPS)
+        } catch (e: Exception) {
+            report(account.uid, ChannelErrors.CHECKIN, msgOf(e))
+            return@withContext CheckinResult.Failed(msgOf(e))
+        }
+        val dialog = dailyReward(pending) ?: return@withContext CheckinResult.AlreadyClaimed
+        val before = totalOf(cookie)
+        try {
+            popupPost(
+                cookie, EP_POPUP_COMPLETE,
+                JSONObject()
+                    .put("popupId", dialog.optInt("popupId", 0))
+                    .put("instanceKey", dialog.optString("instanceKey")),
+            )
+        } catch (e: WsError) {
+            if (e.bizCode == CODE_POPUP_GONE) return@withContext CheckinResult.AlreadyClaimed
+            report(account.uid, ChannelErrors.CHECKIN, msgOf(e))
+            return@withContext CheckinResult.Failed(msgOf(e))
+        } catch (e: Exception) {
+            report(account.uid, ChannelErrors.CHECKIN, msgOf(e))
+            return@withContext CheckinResult.Failed(msgOf(e))
+        }
+        val after = totalOf(cookie)
+        ChannelErrors.clearFor(id, account.uid, ChannelErrors.CHECKIN)
+        if (before < 0 || after < 0) {
+            return@withContext CheckinResult.Claimed(0.0, "积分")
+        }
+        val delta = after - before
+        when {
+            delta > 0 -> CheckinResult.Claimed(delta, "积分")
+            delta == 0.0 -> CheckinResult.AlreadyClaimed
+            else -> CheckinResult.Failed("余额异常下降，请到积分页核对")
+        }
+    }
+
+    // ── 续期 ──────────────────────────────────────────────────────────
+
+    /**
+     * 续期：cookie 仍有效就重取 api_key 并顺延有效期。
+     * 对照旧项目 XfyunClient.kt:727 refresh。
+     */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) {
+            throw RefreshFailure.TokenExpired("账号没有 Cookie，请重新登录")
+        }
+        val list = try {
+            configList(cookie)
+        } catch (e: WsError) {
+            if (authRejected(e)) throw RefreshFailure.TokenExpired(msgOf(e))
+            throw RefreshFailure.Other(msgOf(e))
+        } catch (e: java.io.IOException) {
+            throw RefreshFailure.Network(msgOf(e))
+        } catch (e: Exception) {
+            throw RefreshFailure.Other(msgOf(e))
+        }
+        val bearer = bearerOf(list)
+        if (bearer.isEmpty()) {
+            throw RefreshFailure.TokenExpired("模型配置里没有 api_key，请重新登录")
+        }
+        val bases = HashMap<String, String>()
+        for (m in list) {
+            val mid = m.optString("model").ifEmpty { m.optString("id") }
+            val base = m.optString("base_url").ifEmpty { m.optString("baseUrl") }.trim()
+            if (mid.isNotEmpty() && base.isNotEmpty()) bases[mid] = base
+        }
+        if (bases.isNotEmpty()) modelBaseUrls = bases
+        account.copy(
+            accessToken = bearer,
+            refreshToken = cookie,
+            expiresAtMs = TimeSource.millis() + COOKIE_TTL_MS,
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
 }

@@ -109,10 +109,9 @@ object MagicrewIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWit
         }
     }
 
-    /** 国际版与国内版同构（roster: 「必须带组织码，其余与国内站同构」），复用。 */
-    override suspend fun credits(account: Account): Credits? =
-        MagicrewChannel.credits(account)
+    /** 额度查询。参考实现缺失，端点待实测，返回 null。 */
+    override suspend fun credits(account: Account): Credits? = null
 
-    override suspend fun checkin(account: Account): CheckinResult? =
-        MagicrewChannel.checkin(account)
+    /** 每日签到。参考实现缺失，端点待实测，返回 null。 */
+    override suspend fun checkin(account: Account): CheckinResult? = null
 }

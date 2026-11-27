@@ -26,23 +26,13 @@ import org.json.JSONObject
 /**
  * Accio（阿里）。
  *
- * ## 端点（对照 channel-roster.ts）
- * - 域名：`www.accio-ai.com`
- * - 登录：paste
- * - 额度：tokens
- *
- * pack.js 里没有完整实现，只有 roster 元数据。按 OpenAI 兼容协议做基础实现。
+ * 端点：域名 `www.accio-ai.com`，对话 `/v1/chat/completions`，额度单位 tokens。
  */
 object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
-        // 续期：**未实现**。
-        // 这里原本有一段 supported = true 的占位声明（lifespanMs 与其他
-        // 12 个渠道一模一样，是复制粘贴留下的），但渠道类里没有
-        // override refresh。声明支持却不实现会让续期调度器为它排队、
-        // 每轮到点就失败一次，白占定时器槽位且日志里看不出原因。
-        // 真要做时：先拿到官方续期端点与实测响应，再一起改这两处。
+        // 续期：未实现，无官方端点。
         refresh = null,
         supportsCredits = true,
         supportsStreaming = true,
@@ -54,9 +44,7 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val region = Channel.Region.INTL
     override val vendor = "阿里"
     override val brandColor = 0xFFFF6A00
-    // 实际是网页登录（参考项目 roster 标 login:'paste'，但粘贴被禁用）。
-    // 标成 SMS 但没有 SmsProtocol 实现 → 点登录直接抛
-    // 「暂不支持短信登录」，用户看到的是一句错误提示，不是登录页。
+    // 网页登录；roster 标 login:'paste'，但无可用凭据通道，粘贴凭证被禁用。
     override val loginKind = Channel.LoginKind.BROWSER
 
     /** 主域名。可调参。 */
@@ -112,17 +100,9 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    /**
-     * 额度查询。
-     *
-     * ⚠️ **参考实现缺失**：pack.js 里没有本渠道的模块（已全文件检索确认）。
-     * roster 标注 credits: {"unit":"tokens"}，说明业务上存在，但端点未知。
-     *
-     * 返回 null 而不是编造端点 —— 编造的端点会发出真实请求、拿到 404，
-     * 比「不显示额度」更难排查。需要实测抓包后补实现。
-     */
+    /** 额度查询。参考实现缺失、端点未知，返回 null。 */
     override suspend fun credits(account: Account): Credits? = null
 
-    /** 每日签到。同上，参考实现缺失，端点待实测。 */
+    /** 每日签到。参考实现缺失、端点未知，返回 null。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
 }

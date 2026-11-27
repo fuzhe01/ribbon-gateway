@@ -4,6 +4,7 @@ import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
@@ -12,7 +13,12 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.RefreshFailure
+import com.ribbon.gateway.channel.auth.BuddyLogin
+import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -26,20 +32,19 @@ import org.json.JSONObject
 /**
  * WorkBuddy 国际版（腾讯）。
  *
- * 与 [WorkBuddyChannel]（国内版）同构，端点和账号体系独立。
+ * 与 [WorkBuddyChannel]（国内版）同构，端点 `www.workbuddy.ai`、账号体系独立。
  * 国际版没有每日签到接口。
  */
 object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false),  // 国际版无签到
-        // 续期：**未实现**。
-        // 这里原本有一段 supported = true 的占位声明（lifespanMs 与其他
-        // 12 个渠道一模一样，是复制粘贴留下的），但渠道类里没有
-        // override refresh。声明支持却不实现会让续期调度器为它排队、
-        // 每轮到点就失败一次，白占定时器槽位且日志里看不出原因。
-        // 真要做时：先拿到官方续期端点与实测响应，再一起改这两处。
-        refresh = null,
+        // 旧项目 WorkBuddyIntlClient.refreshPolicy：续期只换票，不延长有效期。
+        refresh = RefreshCapability(
+            supported = true, oneShot = false,
+            lifespanMs = 31_536_000_000L, renewAtPercent = 50,
+            mode = RefreshCapability.RefreshMode.FIXED,
+        ),
         supportsCredits = true,
         supportsStreaming = true,
         stickySession = true,
@@ -53,14 +58,45 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
     override val region = Channel.Region.INTL
     override val vendor = "腾讯"
     override val brandColor = 0xFF0B63CE
-    override val loginKind = Channel.LoginKind.BROWSER
+
+    /** 与国内版同出 BuddyChannel 基类，登录走授权 state + 轮询换票。 */
+    override val loginKind = Channel.LoginKind.OAUTH
+
+    /** 授权登录协议，端点由 [BuddyLogin] 按 provider 取。 */
+    val loginProtocol: OAuthProtocol
+        get() = BuddyLogin.oauthProtocol(id)
 
     /** 主域名。可调参。 */
     private val BASE: String
         get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://www.workbuddy.ai")
 
     private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v2/plugin/chat/completions")
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v2/chat/completions")
+
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
+            "/v2/plugin/auth/token/refresh")
+
+    private val EP_USER_RESOURCE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/v2/billing/meter/get-user-resource")
+
+    /** 国际版客户端标识。 */
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA,
+            "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/5.5.2")
+
+    private val IDE_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "5.5.2")
+
+    /** 上游计费接口的部署类型。 */
+    private const val DEPLOYMENT_TYPE = "SaaS"
+
+    /** 进 X-Product-Code 头的产品码。 */
+    private const val PRODUCT_CODE = "workbuddy"
+
+    /** 进 X-Product / X-IDE-Name / X-IDE-Type 头的产品名。 */
+    private const val PRODUCT = "WorkBuddy"
 
     /**
      * `X-Domain` 头的值。
@@ -71,12 +107,53 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
     private val DOMAIN: String
         get() = BASE.removePrefix("https://").removePrefix("http://").trimEnd('/')
 
-    private fun headers(account: Account): Map<String, String> = mapOf(
-        "Content-Type" to "application/json",
-        "Accept" to "text/event-stream",
-        "Authorization" to "Bearer ${account.accessToken}",
-        "X-Domain" to DOMAIN,
-    )
+    private val convSalt: String = java.util.UUID.randomUUID().toString().substring(0, 8)
+
+    private val convSeq = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** 把种子散列成 UUID 形状的字符串。 */
+    private fun convUuid(seed: String): String {
+        val d = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(36)
+        for (i in 0 until 16) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) sb.append('-')
+            sb.append(Character.forDigit((d[i].toInt() and 0xFF) shr 4, 16))
+            sb.append(Character.forDigit(d[i].toInt() and 0x0F, 16))
+        }
+        return sb.toString()
+    }
+
+    /** 会话 ID：同账号固定，作为上游的提示缓存键。 */
+    private fun convId(account: Account): String =
+        convUuid("workbuddy-intl-conv|" + account.uid.ifEmpty { "acc" })
+
+    /**
+     * 对话请求头。
+     *
+     * 国际网关硬校验渠道指纹：缺 X-Product-Code / X-IDE-* / 三个会话 ID
+     * 中任意一个，每轮都返回 400 / 11128（pack.js:36086-36098）。
+     */
+    private fun headers(account: Account): Map<String, String> {
+        val n = convSeq.incrementAndGet()
+        val seed = "workbuddy-intl-req|" + account.uid + "|" + convSalt + "|" + n
+        return mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "text/event-stream",
+            "User-Agent" to UA,
+            "X-Domain" to DOMAIN,
+            "Authorization" to "Bearer ${account.accessToken}",
+            "X-Product-Code" to PRODUCT_CODE,
+            "X-Product" to PRODUCT,
+            "X-Agent-Purpose" to "conversation",
+            "X-IDE-Name" to PRODUCT,
+            "X-IDE-Type" to PRODUCT,
+            "X-IDE-Version" to IDE_VERSION,
+            "X-Conversation-ID" to convId(account),
+            "X-Conversation-Request-ID" to convUuid(seed),
+            "X-Conversation-Message-ID" to convUuid(seed + "|msg"),
+        )
+    }
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
@@ -118,14 +195,151 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
         }
     }
 
+    /** 续期：用 refresh_token 换新票，到期时间不变（固定到期点）。 */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val url = "$BASE$EP_REFRESH"
+        val headers = mapOf(
+            "Authorization" to "Bearer " + account.accessToken,
+            "X-Domain" to DOMAIN,
+            "User-Agent" to UA,
+            "X-Product-Code" to PRODUCT_CODE,
+            "X-Product" to DEPLOYMENT_TYPE,
+            "Accept" to "application/json",
+            "X-User-Id" to account.uid,
+            "X-Refresh-Token" to account.refreshToken,
+            "X-Auth-Refresh-Source" to "ide-main",
+        )
+        val req = Request.Builder()
+            .url(url)
+            .headers(headers.toHeaders())
+            .post(ByteArray(0).toRequestBody())
+            .build()
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            throw RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        if (code == 401 || code == 403) {
+            throw RefreshFailure.TokenExpired("HTTP $code")
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw RefreshFailure.Other("响应非 JSON")
+        val data = o.optJSONObject("data")
+            ?: throw RefreshFailure.Other("响应缺少 data")
+        val newToken = data.optString("accessToken")
+        if (newToken.isEmpty()) {
+            throw RefreshFailure.Other("响应缺少 accessToken")
+        }
+        val expiresIn = data.optString("expiresIn").toLongOrNull() ?: 0L
+        account.copy(
+            accessToken = newToken,
+            refreshToken = data.optString("refreshToken").ifEmpty { account.refreshToken },
+            expiresAtMs = if (expiresIn > 0) {
+                TimeSource.millis() + expiresIn * 1000
+            } else {
+                jwtExpiresAt(newToken) ?: account.expiresAtMs
+            },
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
+
+    /** 从 JWT 的 payload.exp 读过期时间（毫秒）。 */
+    private fun jwtExpiresAt(token: String): Long? {
+        val parts = token.split(".")
+        if (parts.size < 2) return null
+        return runCatching {
+            val payload = String(android.util.Base64.decode(parts[1], android.util.Base64.URL_SAFE))
+            JSONObject(payload).optLong("exp", 0L) * 1000L
+        }.getOrNull()?.takeIf { it > 0 }
+    }
+
     /**
      * 积分余额。
      *
-     * 国际版与国内版端点路径相同（/v2/billing/meter/get-user-resource），
-     * 只是 host 不同。复用 [WorkBuddyChannel] 的解析逻辑。
+     * 端点路径与国内版同名，但必须打在国际域名上，不能复用国内版的解析。
      */
-    override suspend fun credits(account: Account): Credits? =
-        WorkBuddyChannel.credits(account)
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = BASE + EP_USER_RESOURCE
+        val req = Request.Builder()
+            .url(url)
+            .headers(billingHeaders(account).toHeaders())
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optInt("code") != 0) return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+            val response = data.optJSONObject("Response") ?: return@withContext null
+            val inner = response.optJSONObject("Data") ?: return@withContext null
+            val accounts = inner.optJSONArray("Accounts") ?: return@withContext null
+            var total = 0.0
+            val packages = mutableListOf<CreditPackage>()
+            for (i in 0 until accounts.length()) {
+                val item = accounts.getJSONObject(i)
+                val name = item.optString("SubProductName")
+                    .ifEmpty { item.optString("PackageName") }
+                    .ifEmpty { item.optString("PackageCode") }
+                if (name.isEmpty()) continue
+                val unit = item.optString("CapacityUnit").ifEmpty { item.optString("OriginUnit") }
+                val expiredTime = item.optString("ExpiredTime")
+                val statusRaw = item.opt("Status")?.toString().orEmpty()
+                val isExpiredStatus = statusRaw == "3" || statusRaw.equals("EXPIRED", ignoreCase = true)
+                val deductionEnd = item.optLong("DeductionEndTime", 0L)
+                val expiredAt = if (expiredTime.isNotEmpty()) {
+                    runCatching {
+                        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss").parse(
+                            expiredTime.replace(" ", "T")
+                        ).time
+                    }.getOrDefault(0L)
+                } else 0L
+                val active = !isExpiredStatus &&
+                    !(expiredAt > 0 && TimeSource.millis() >= expiredAt) &&
+                    !(deductionEnd > 0 && TimeSource.millis() >= deductionEnd)
+                val remaining = item.optDouble("CycleCapacityRemain", 0.0)
+                val amount = item.optDouble("CycleCapacitySize", 0.0)
+                if (active && remaining > 0) total += remaining
+                packages.add(
+                    CreditPackage(
+                        name = name,
+                        remaining = remaining,
+                        total = amount,
+                        used = item.optDouble("CycleCapacityUsed", 0.0),
+                        unit = unit.ifEmpty { "credit" },
+                    )
+                )
+            }
+            Credits(total = Math.round(total * 100) / 100.0, unit = "credit", packages = packages)
+        } catch (e: Exception) {
+            RLog.e("WorkBuddyIntl", "查询积分失败", e)
+            null
+        }
+    }
+
+    /** 计费请求头。 */
+    private fun billingHeaders(account: Account): Map<String, String> = buildMap {
+        put("Authorization", "Bearer ${account.accessToken}")
+        put("Accept", "application/json")
+        put("Content-Type", "application/json")
+        put("User-Agent", UA)
+        put("X-Domain", DOMAIN)
+        put("X-Product", DEPLOYMENT_TYPE)
+        put("X-Product-Code", PRODUCT_CODE)
+        if (account.uid.isNotEmpty() && !account.uid.startsWith("buddy-")) put("X-User-Id", account.uid)
+        val eid = account.enterpriseId
+        if (eid.isNotEmpty()) {
+            put("X-Enterprise-Id", eid)
+            put("X-Tenant-Id", eid)
+        }
+    }
 
     /**
      * 国际版**没有**每日签到接口（roster: credits={'status':true}，无 claim）。
