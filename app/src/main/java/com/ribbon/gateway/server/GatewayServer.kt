@@ -280,9 +280,22 @@ class GatewayServer(
                     json.put("model", resolution.model)
                     // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
                     val startedAt = com.ribbon.gateway.core.TimeSource.millis()
+                    val flightId = runtime.beginInFlight(
+                        providerId = account.provider,
+                        model = resolution.model,
+                        accountUid = account.uid,
+                        streaming = json.optBoolean("stream", false),
+                        requestedModel = modelRaw,
+                        groupId = resolution.group?.id.orEmpty(),
+                    )
                     val outcome = runBlocking {
                         forwarder.forward(channel, account, json, out)
                     }
+                    runtime.endInFlight(
+                        flightId,
+                        if (outcome.ok) InFlightOutcome.SUCCEEDED else InFlightOutcome.FAILED,
+                        outcome.reason,
+                    )
                     val elapsed = com.ribbon.gateway.core.TimeSource.millis() - startedAt
 
                     // 记请求记录：内存列表 + 每日汇总持久化
