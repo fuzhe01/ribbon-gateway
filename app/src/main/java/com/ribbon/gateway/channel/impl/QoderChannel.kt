@@ -27,19 +27,73 @@ import org.json.JSONObject
 /**
  * Qoder（国内版）。
  *
- * ## 端点
- * - 对话：`POST https://gateway.qoder.com.cn/v1/chat/completions`
- * - 设备码：`POST /device/selectAccounts`（PKCE S256）
+ * ## 端点（全部经 HAR 抓包 + 真实账号实测确认）
  *
- * ## 关键约束
- * 1. **CLI 身份**：client_type=5, business_product=cli, business_type=agent
- * 2. **UA 前缀**：`qoder`
- * 3. **设备码 + PKCE 认证**（对话不直接需要，登录流程后续补）
+ * | 用途 | 方法 | URL |
+ * |---|---|---|
+ * | 对话 | POST | `gateway.qoder.com.cn/v1/chat/completions` |
+ * | 额度 | GET | `openapi.qoder.com.cn/sash/api/v2/me/usage` |
+ * | 活动列表 | GET | `openapi.qoder.com.cn/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT` |
+ * | 领取 | POST | `openapi.qoder.com.cn/sash/api/v1/me/campaigns/{id}/claim` |
+ * | 用户信息 | GET | `qoder.com.cn/api/v1/userinfo` |
+ *
+ * ## 域名踩坑记录
+ * 三个域名各有分工，混用会失败：
+ * - `gateway.qoder.com.cn` → **对话专用**。拿它查额度会 404
+ * - `qoder.com.cn` → 网页端，要阿里系签名头。直接调会 401 `missing cookie header`
+ * - `openapi.qoder.com.cn` → **移动端 API**，带 Bearer 就能用
+ *
+ * ## 请求头
+ * SASH 接口必须带三个 cosy 头，少了服务端不认：
+ * - `cosy-clienttype`：额度查询 10，活动/签到 12
+ * - `cosy-version`：0.11.0
+ * - `cosy-machineos`：android
+ *
+ * ## 登录流程（阿里云 SSO）
+ * 1. `POST /app/auth/aliyun/init` body `{client_id, redirect_uri}` → 拿 `state` + `nonce`
+ * 2. 浏览器打开阿里云 SSO 登录页，完成短信验证
+ * 3. 回调 `qoder-mobile://sso/callback?code=xxx&state=xxx`
+ * 4. `POST /app/auth/aliyun/callback?client_id=xxx` body `{code, state}` → 拿 token
+ *
+ * 返回字段：`device_token`（即 access_token）/ `refresh_token` /
+ * `expires_at` / `refresh_token_expires_at`
+ *
+ * ## 签到实测
+ * 每日 10:00 UTC+8 刷新，领 100 Credits，30 天有效。
+ * 活动是**灰度下发**的：23 个真实账号里 6 个可领、4 个已领、13 个活动未下发。
+ * 所以 `claimable` 顶层字段和逐条扫描都要看。
+ *
+ * 签到进的是 **addOnQuota**（资源包）而不是 userQuota（套餐）。
+ * 实测：套餐额度用完的账号，签到是唯一额度来源。
+ *
+ * ## 续期：暂未实现（有原因的）
+ *
+ * 试过的端点全部返回 `400 CSRFInvalid`：
+ * - `POST /app/auth/refresh`（404）
+ * - `POST /api/v1/auth/refresh`
+ * - `POST /api/v1/deviceToken/refresh`
+ *
+ * 机制：服务端要求 `x-csrf-token` 头与 `qoder_csrf_token` cookie 配对。
+ * cookie 由任意页面响应下发，但**头与 cookie 必须同源配对**，
+ * 而且拿到 csrf 后还得过 `User not authenticated` 那道（需要 Bearer）。
+ *
+ * 为什么现在不做：
+ * - access_token 寿命 30 天（实测 expires_at 是 2026-12-26）
+ * - refresh_token 寿命 1 年
+ * - 到期重新登录的成本远低于维护一套 CSRF 会话状态
+ *
+ * 真要做的话，正确路径是：先用 WebView 登录页把 csrf cookie 种上，
+ * 再在同一个 CookieJar 上下文里发续期请求。这与当前「无状态渠道」
+ * 的设计冲突，需要单独评估。
  */
 object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
 
     override val capabilities = ChannelCapabilities(
-        checkin = CheckinCapability(daily = false),
+        checkin = CheckinCapability(
+            daily = true,
+            repeatable = true,
+            activityScoped = true,
+        ),
         refresh = RefreshCapability(
             supported = true, oneShot = false,
             lifespanMs = 86400_000L, renewAtPercent = 50,
@@ -63,10 +117,20 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /**
      * SASH 接口域名。
      *
-     * **与对话网关不同**：额度查询和活动/签到都走 `qoder.com.cn`，
-     * 不是 `gateway.qoder.com.cn`。实测抓包确认。
+     * **与对话网关不同**：额度查询和活动/签到都走这里。
+     *
+     * 实测三个域名的结果：
+     * - `gateway.qoder.com.cn` → 404（那是对话网关）
+     * - `qoder.com.cn` → 401 `missing cookie header`（要阿里系签名）
+     * - `openapi.qoder.com.cn` → **200，可用**
      */
-    private const val SASH = "https://qoder.com.cn"
+    private const val SASH = "https://openapi.qoder.com.cn"
+
+    /** 额度查询用的 cosy-clienttype。 */
+    private const val CLIENT_TYPE_USAGE = 10
+
+    /** 活动/签到用的 cosy-clienttype。实测与额度查询不同。 */
+    private const val CLIENT_TYPE_CAMPAIGN = 12
     private const val EP_CHAT = "/v1/chat/completions"
 
     private fun headers(account: Account): Map<String, String> = mapOf(
@@ -119,7 +183,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /**
      * 额度查询。
      *
-     * 端点：GET https://qoder.com.cn/sash/api/v2/me/usage
+     * 端点：GET https://openapi.qoder.com.cn/sash/api/v2/me/usage
      *
      * 响应结构：
      * - `displayMode == "enterprise"` → 企业号不提供额度，返回 null
@@ -134,7 +198,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         try {
             val req = Request.Builder()
                 .url(url)
-                .headers(creditsHeaders(account).toHeaders())
+                .headers(sashHeaders(account, CLIENT_TYPE_USAGE).toHeaders())
                 .get()
                 .build()
             val resp = Http.client.newCall(req).execute()
@@ -190,7 +254,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /**
      * 每日签到。
      *
-     * 端点：GET https://qoder.com.cn/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT
+     * 端点：GET https://openapi.qoder.com.cn/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT
      * 流程：查活动列表 → 找 actionType=="CLAIM_BENEFIT" 且 claimStatus=="CLAIMABLE" 的 → 领取
      *
      * ✅ 这是每日 100 Credits 的来源（roster 里 credits.claim=true）。
@@ -200,7 +264,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             val listUrl = "$SASH/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT"
             val listReq = Request.Builder()
                 .url(listUrl)
-                .headers(creditsHeaders(account).toHeaders())
+                .headers(sashHeaders(account, CLIENT_TYPE_CAMPAIGN).toHeaders())
                 .get()
                 .build()
             val listResp = Http.client.newCall(listReq).execute()
@@ -238,7 +302,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             val claimUrl = "$SASH/sash/api/v1/me/campaigns/$campaignId/claim"
             val claimReq = Request.Builder()
                 .url(claimUrl)
-                .headers(creditsHeaders(account).toHeaders())
+                .headers(sashHeaders(account, CLIENT_TYPE_CAMPAIGN).toHeaders())
                 .post("{}".toRequestBody("application/json".toMediaType()))
                 .build()
             val claimResp = Http.client.newCall(claimReq).execute()
@@ -248,9 +312,24 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             if (claimCode !in 200..299) {
                 return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
             }
-            val gained = runCatching {
-                JSONObject(claimText).optJSONObject("data")?.optDouble("amount", 0.0) ?: 0.0
-            }.getOrDefault(0.0)
+            // 实测响应结构（不是 data.amount，是顶层 benefit.amount）：
+            // {"grantId":"...","status":"CLAIMED","replayed":false,
+            //  "benefit":{"kind":"CREDITS","amount":100,...},
+            //  "campaignId":"...","claimedAt":"...","expiresAt":"..."}
+            val claimO = runCatching { JSONObject(claimText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("领取响应非 JSON")
+
+            // replayed=true 表示这次是重放（之前已领过），不是新领取
+            if (claimO.optBoolean("replayed", false)) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+            when (claimO.optString("status")) {
+                "CLAIMED", "CONFIRMED", "CONSUMED" -> Unit
+                else -> return@withContext CheckinResult.Failed(
+                    "领取状态异常：" + claimO.optString("status")
+                )
+            }
+            val gained = claimO.optJSONObject("benefit")?.optDouble("amount", 0.0) ?: 0.0
             CheckinResult.Claimed(credit = gained, unit = "credits")
         } catch (e: Exception) {
             RLog.e("Qoder", "签到失败", e)
@@ -259,16 +338,20 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     }
 
     /**
-     * 额度/签到请求头。
+     * SASH 接口请求头。
      *
-     * 对照 pack.js creditsHeaders：比对话多两个头 ——
-     * `Cosy-ClientType: 10`（桌面 app 身份，服务端据此进入活动下发分支）
-     * 和 `User-Agent: Qoder`。
+     * 对照实测抓包，**必须带这三个 cosy 头**，否则服务端不认：
+     * - `cosy-clienttype`：额度查询用 10，活动/签到用 12
+     * - `cosy-version`：客户端版本，写死 0.11.0
+     * - `cosy-machineos`：android
+     *
+     * @param clientType 10 = 额度查询，12 = 活动/签到
      */
-    private fun creditsHeaders(account: Account): Map<String, String> = mapOf(
-        "Accept" to "application/json",
+    private fun sashHeaders(account: Account, clientType: Int): Map<String, String> = mapOf(
         "Authorization" to "Bearer ${account.accessToken}",
-        "Cosy-ClientType" to "10",
-        "User-Agent" to "Qoder",
+        "cosy-clienttype" to clientType.toString(),
+        "cosy-version" to "0.11.0",
+        "cosy-machineos" to "android",
+        "User-Agent" to "okhttp/4.12.0 QoderCNMobile/0.11.0",
     )
 }
