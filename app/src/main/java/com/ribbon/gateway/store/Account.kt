@@ -61,10 +61,17 @@ data class Account(
     val authInvalid: Boolean = false,
 
     /**
-     * 额度快照（最近一次查询的结果）。
+     * 额度总额。最近一次查询的结果。
      *
      * -1.0 = 未知或过期，0.0 = 用尽，> 0 = 实际余额。
-     * 渠道特有子项放 [extra]，这里只存总量。
+     *
+     * **与 [creditDetail] 的关系**：这个是「快速读的标量」，
+     * creditDetail 是「含分项的完整快照」。
+     *
+     * 不合并的理由：`credits` 被 28 处当标量用（排序、过滤、判 0），
+     * 改成 `creditDetail?.total ?: -1.0` 每处都要处理 null，收益不抵成本。
+     * 两者由 [com.ribbon.gateway.store.AccountStore.refreshCredits]
+     * 在同一次写入里同时更新，不存在不一致。
      */
     val credits: Double = -1.0,
 
