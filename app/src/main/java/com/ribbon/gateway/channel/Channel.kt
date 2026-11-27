@@ -288,13 +288,18 @@ data class Credits(
     val packages: List<CreditPackage> = emptyList(),
 )
 
-data class CreditPackage(
-    val name: String,
-    val remaining: Double,
-    val total: Double,
-    val used: Double,
-    val unit: String,
-)
+typealias CreditPackage = com.ribbon.gateway.store.CreditSummary.Package
+
+/*
+ * 关于 CreditPackage 与 CreditSummary.Package
+ *
+ * 两者字段完全相同（name / remaining / total / used / unit），原本是重复定义，
+ * 导致「渠道返回 CreditPackage、UI 拿 CreditSummary.Package」的类型不匹配。
+ * 这里把 CreditPackage 声明为**类型别名**指向 CreditSummary.Package：
+ * · 所有渠道实现（17 个文件用 CreditPackage）不用改
+ * · 存储与 UI 侧统一用 CreditSummary.Package（带 fraction 派生属性）
+ * · 新增字段只需改 CreditSummary.Package 一处
+ */
 
 /** 签到结果。 */
 sealed interface CheckinResult {
