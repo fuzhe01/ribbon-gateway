@@ -6,6 +6,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
@@ -74,15 +75,43 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "ernie-4.5"
 
-    private const val WEB = "https://dumate.baidu.com"
-    private const val GATEWAY = "https://dumate-svc.baidu.com"
+    /** 网页端域名：额度 / 签到 / 换 token 都在这。可调参。 */
+    private val WEB: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://dumate.baidu.com")
 
-    private const val EP_CREDITS = "/api/dumate/points/quota_overview"
-    private const val EP_CHECKIN_INFO = "/api/dumate/points/loginBonusInfo"
-    private const val EP_CHECKIN_CLAIM = "/api/dumate/points/loginBonus"
-    private const val EP_TOKEN = "/api/dumate/app/token/get"
-    private const val EP_CHAT = "/gateway/apis/v1/chat/completions"
-    private const val EP_MODELS = "/gateway/apis/v1/models"
+    /**
+     * 对话网关域名。
+     *
+     * **与 WEB 不同**：对话走 svc 域名，额度签到走网页域名。
+     * 混用会 404，所以走 authHost 键各改各的。
+     */
+    private val GATEWAY: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://dumate-svc.baidu.com")
+
+    private val EP_CREDITS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/api/dumate/points/quota_overview")
+
+    private val EP_CHECKIN_INFO: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
+            "/api/dumate/points/loginBonusInfo")
+
+    private val EP_CHECKIN_CLAIM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/api/dumate/points/loginBonus")
+
+    /** 换 token 走 K_EP_REFRESH。 */
+    private val EP_TOKEN: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
+            "/api/dumate/app/token/get")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
+            "/gateway/apis/v1/chat/completions")
+
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
+            "/gateway/apis/v1/models")
 
     /** 业务成功码在 code 字段，0 = 成功。 */
     private const val OK_CODE = 0
