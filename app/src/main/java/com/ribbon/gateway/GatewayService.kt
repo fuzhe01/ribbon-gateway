@@ -69,7 +69,9 @@ object GatewayService {
 
     val records: Collection<RequestRecord> get() = runtime.records
     val failedRecords: Collection<RequestRecord> get() = runtime.failedRecords
-    val logs: Collection<String> get() = runtime.logs
+    /** 原始日志。直接读 RLog 内存，与文件同源。 */
+    val logs: Collection<String>
+        get() = com.ribbon.gateway.core.RLog.snapshot().map { it.text }
 
     /** 在途请求快照（含刚结束仍在停留期内的）。 */
     fun inFlightSnapshot(): List<com.ribbon.gateway.server.InFlight> =
@@ -121,6 +123,7 @@ object GatewayService {
     }
 
     fun clearLogs() {
+        com.ribbon.gateway.core.RLog.clearMemory()
         runtime.clearLogs()
     }
 
