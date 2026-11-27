@@ -190,7 +190,9 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
             // ① 查签到状态
-            val statusUrl = "$BASE$EP_SIGNIN_STATUS?timezone=${timezoneId()}"
+            // 参数名是 timezone_id，写错会返回 status_code 1406010011
+            // "invalid timezone_id"（HTTP 仍是 200，容易误判成签到不可用）
+            val statusUrl = "$BASE$EP_SIGNIN_STATUS?timezone_id=" + timezoneId()
             val statusReq = Request.Builder()
                 .url(statusUrl)
                 .headers(headers(account).toHeaders())
@@ -207,15 +209,25 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
             val statusData = statusO.optJSONObject("data") ?: statusO
 
-            // 已签到的判据来自 days[] 面板：今天那格的 status 是否为已领取。
-            // ⚠️ 响应里没有顶层 claimable 布尔字段（它是按 days 统计出来的），
-            // 所以这里不能读 optBoolean("claimable")，只能看今日那格。
+            // 实测响应（2026-11-27）：
+            // {"data":{"scene":3,"days":[
+            //   {"day_no":1,"points":400,"status":3,"is_today":false,"bonus_points":0},
+            //   {"day_no":7,"points":1000,"status":3,"is_today":true,"bonus_points":0}]},
+            //  "base_resp":{"status_code":0,"status_msg":"ok"}}
+            //
+            // **参数名是 timezone_id 不是 timezone** —— 写错会返回
+            // {"status_code":1406010011,"status_msg":"invalid timezone_id"}
+            // 而不是 400，容易误判成「签到不可用」。
+            //
+            // 已签到的判据：days[] 里 is_today=true 那格的 status。
+            // status=3 表示已领取（与 MiniMax 的 CLAIM_RESULT.Claimed 同值）。
+            // 响应里**没有**顶层 claimable 字段，读它会恒 false。
             if (isTodayClaimed(statusData)) {
                 return@withContext CheckinResult.AlreadyClaimed
             }
 
             // ② 领取
-            val claimUrl = "$BASE$EP_SIGNIN_CLAIM?timezone=${timezoneId()}"
+            val claimUrl = "$BASE$EP_SIGNIN_CLAIM?timezone_id=" + timezoneId()
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(headers(account).toHeaders())
