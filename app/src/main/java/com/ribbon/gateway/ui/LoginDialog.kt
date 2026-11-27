@@ -50,6 +50,8 @@ fun StLoginDialog(
         }
 
         Channel.LoginKind.SMS -> {
+            // LocalContext 必须在 Composable 作用域取，闭包里取会编译失败
+            val context = LocalContext.current
             SmsLoginPanel(
                 channel = channel,
                 onSendCode = { phone ->
@@ -62,7 +64,6 @@ fun StLoginDialog(
                     runCatching { submitSmsLogin(channel, phone, code) }
                 },
                 onResult = { token ->
-                    val context = LocalContext.current
                     val account = saveToken(context, channel, token)
                     onDone()
                 },
@@ -71,13 +72,13 @@ fun StLoginDialog(
         }
 
         Channel.LoginKind.DEVICE_CODE -> {
+            val context = LocalContext.current
             DeviceCodeLoginPanel(
                 channel = channel,
                 onStart = {
                     runCatching { startDeviceCode(channel) }
                 },
                 onResult = { token ->
-                    val context = LocalContext.current
                     val account = saveToken(context, channel, token)
                     onDone()
                 },
@@ -144,7 +145,11 @@ private fun parseBrowserLogin(channel: Channel, callbackUrl: String): Account? {
 
 /** 从 URL 里提取凭据字段。 */
 private fun extractToken(url: String): String {
-    for (key in listOf("token", "access_token", "accessToken", "code", "credential")) {
+    // 顺序要紧：access_token 含 "token"，若 token 排在前面，
+    // indexOf("token=") 会命中 "access_token=" 的内部，取到正确的值但语义混乱；
+    // 真正出错的是 URL 同时带 `token=a&access_token=b` 时会先取到 a。
+    // 长键优先，避免子串误匹配。
+    for (key in listOf("access_token", "accessToken", "credential", "token", "code")) {
         val idx = url.indexOf("$key=")
         if (idx >= 0) {
             val start = idx + key.length + 1

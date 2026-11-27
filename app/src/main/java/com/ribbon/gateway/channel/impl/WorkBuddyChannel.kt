@@ -4,6 +4,7 @@ import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
@@ -161,6 +162,160 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         }.getOrNull()?.takeIf { it > 0 }
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 积分余额。
+     *
+     * 端点：POST /v2/billing/meter/get-user-resource
+     * 响应结构：data.Response.Data.Accounts[] → 每个 Account 是一个积分包。
+     * 总积分 = 所有 active 包的剩余量之和。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/v2/billing/meter/get-user-resource"
+        val headers = billingHeaders(account)
+        val req = Request.Builder()
+            .url(url)
+            .headers(headers.toHeaders())
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optInt("code") != 0) return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+            val response = data.optJSONObject("Response") ?: return@withContext null
+            val inner = response.optJSONObject("Data") ?: return@withContext null
+            val accounts = inner.optJSONArray("Accounts") ?: return@withContext null
+            var total = 0.0
+            val packages = mutableListOf<CreditPackage>()
+            for (i in 0 until accounts.length()) {
+                val item = accounts.getJSONObject(i)
+                val name = item.optString("PackageName")
+                    .ifEmpty { item.optString("SubProductName") }
+                    .ifEmpty { item.optString("PackageCode") }
+                if (name.isEmpty()) continue
+                val unit = item.optString("CapacityUnit").ifEmpty { item.optString("OriginUnit") }
+                val expiredTime = item.optString("ExpiredTime")
+                val status = item.optString("Status")
+                val deductionEnd = item.optLong("DeductionEndTime", 0L)
+                val expiredAt = if (expiredTime.isNotEmpty()) {
+                    runCatching {
+                        java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss").parse(
+                            expiredTime.replace(" ", "T")
+                        ).time
+                    }.getOrDefault(0L)
+                } else 0L
+                val active = status != "EXPIRED" &&
+                    !(expiredAt > 0 && TimeSource.millis() >= expiredAt) &&
+                    !(deductionEnd > 0 && TimeSource.millis() >= deductionEnd)
+                val remaining = item.optDouble("CycleCapacityRemain", 0.0)
+                val amount = item.optDouble("CycleCapacitySize", 0.0)
+                if (active && remaining > 0) total += remaining
+                packages.add(
+                    CreditPackage(
+                        name = name,
+                        remaining = remaining,
+                        total = amount,
+                        used = item.optDouble("CycleCapacityUsed", 0.0),
+                        unit = unit.ifEmpty { "credit" },
+                    )
+                )
+            }
+            Credits(total = Math.round(total * 100) / 100.0, unit = "credit", packages = packages)
+        } catch (e: Exception) {
+            RLog.e("WorkBuddy", "查询积分失败", e)
+            null
+        }
+    }
+
+    /**
+     * 每日签到。
+     *
+     * 流程：
+     * 1. 查签到活动状态 /v2/billing/meter/checkin-activity-status
+     * 2. 若可领取，POST /v2/billing/meter/daily-checkin
+     * 3. 上游返回 code=0 表示成功
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        try {
+            // ① 查活动状态
+            val statusUrl = "$BASE/v2/billing/meter/checkin-activity-status"
+            val statusReq = Request.Builder()
+                .url(statusUrl)
+                .headers(billingHeaders(account).toHeaders())
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+            val statusResp = Http.client.newCall(statusReq).execute()
+            val statusText = statusResp.body?.string().orEmpty()
+            statusResp.close()
+            val statusO = runCatching { JSONObject(statusText) }.getOrNull() ?: return@withContext null
+            if (statusO.optInt("code") != 0) return@withContext null
+            val statusData = statusO.optJSONObject("data") ?: return@withContext null
+
+            // 检查是否已领取
+            val claimable = statusData.optBoolean("claimable", false)
+            if (!claimable) {
+                val status = statusData.optString("status")
+                return@withContext if (status in listOf("CLAIMED", "CONFIRMED")) {
+                    CheckinResult.AlreadyClaimed
+                } else {
+                    CheckinResult.NotEligible("当前不可领取（status=$status）")
+                }
+            }
+
+            // ② 领取
+            val claimUrl = "$BASE/v2/billing/meter/daily-checkin"
+            val claimReq = Request.Builder()
+                .url(claimUrl)
+                .headers(billingHeaders(account).toHeaders())
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+            val claimResp = Http.client.newCall(claimReq).execute()
+            val claimText = claimResp.body?.string().orEmpty()
+            val claimCode = claimResp.code
+            claimResp.close()
+            // 签到是写操作：非 2xx 直接失败
+            if (claimCode !in 200..299) {
+                return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode")
+            }
+            val claimO = runCatching { JSONObject(claimText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            if (claimO.optInt("code") != 0) {
+                return@withContext CheckinResult.Failed("业务码 ${claimO.optInt("code")}")
+            }
+            val gained = claimO.optJSONObject("data")
+                ?.optDouble("credit", 0.0)
+                ?: 0.0
+            CheckinResult.Claimed(credit = gained, unit = "credit")
+        } catch (e: Exception) {
+            RLog.e("WorkBuddy", "签到失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
+
+    /**
+     * 计费/签到请求头。
+     *
+     * 与对话头的区别：Accept 用 application/json（不是 text/event-stream），
+     * 且带 X-Product / X-Product-Code / X-User-Id。
+     */
+    private fun billingHeaders(account: Account): Map<String, String> = buildMap {
+        put("Authorization", "Bearer ${account.accessToken}")
+        put("Accept", "application/json")
+        put("Content-Type", "application/json")
+        put("User-Agent", UA)
+        put("X-Domain", DOMAIN)
+        put("X-Product", "SaaS")
+        put("X-Product-Code", "codebuddy")
+        val uid = account.extra.optString("uid")
+        if (uid.isNotEmpty()) put("X-User-Id", uid)
+        val eid = account.extra.optString("enterprise_id")
+        if (eid.isNotEmpty()) {
+            put("X-Enterprise-Id", eid)
+            put("X-Tenant-Id", eid)
+        }
+    }
 }
