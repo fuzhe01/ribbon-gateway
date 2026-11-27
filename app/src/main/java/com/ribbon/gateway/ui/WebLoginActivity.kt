@@ -240,7 +240,7 @@ class WebLoginActivity : android.app.Activity() {
                         cm?.setPrimaryClip(
                             android.content.ClipData.newPlainText("诊断", text))
                     }.onFailure {
-                        android.util.Log.w("WBGATEWAY", "复制诊断失败: ${it.message}")
+                        com.ribbon.gateway.core.RLog.w("Gate", "复制诊断失败: ${it.message}")
                     }
                     android.widget.Toast.makeText(
                         host, "诊断全文已复制", android.widget.Toast.LENGTH_SHORT).show()
@@ -1144,7 +1144,7 @@ class WebLoginActivity : android.app.Activity() {
                     statusView.setTextColor(getColor(R.color.bad))
                     statusView.text = "没有读到登录态，请重试"
                     appendDiag("页面存储里没有登录态，原文长度=" + dump.length)
-                    android.util.Log.e("WBGATEWAY",
+                    com.ribbon.gateway.core.RLog.e("WebLogin",
                         "页面存储里没有登录态，原文前400字符=" + dump.take(400))
                 }
             }
@@ -1385,7 +1385,7 @@ class WebLoginActivity : android.app.Activity() {
         runCatching {
             java.io.File(filesDir, "weblogin-diag.txt").writeText(text)
         }.onFailure {
-            android.util.Log.w("WBGATEWAY", "诊断写入私有目录失败: ${it.message}")
+            com.ribbon.gateway.core.RLog.w("Gate", "诊断写入私有目录失败: ${it.message}")
         }
     }
 
@@ -2084,7 +2084,7 @@ class WebLoginActivity : android.app.Activity() {
             setResult(RESULT_OK, Intent().putExtra(EXTRA_CALLBACK_URL, url))
             deliver(url)
             if (keepOpenOnCallback) {
-                android.util.Log.i("WBGATEWAY", "登录回调放行给云端: $url")
+                com.ribbon.gateway.core.RLog.i("WebLogin", "登录回调放行给云端: $url")
                 showCallbackDone()
                 return false
             }

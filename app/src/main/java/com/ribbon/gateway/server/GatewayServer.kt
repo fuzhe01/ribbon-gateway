@@ -35,6 +35,7 @@ class GatewayServer(
     private val pool: AccountPool,
     private val router: Router,
     private val forwarder: Forwarder,
+    private val runtime: GatewayRuntime = GatewayRuntime(),
     private val port: Int = 8790,
     private val bindAddress: String = "127.0.0.1",
     private val apiKey: () -> String = { "" },
@@ -51,10 +52,12 @@ class GatewayServer(
     fun start() {
         if (running) return
         running = true
+        runtime.markStarting(port)
         Thread({
             try {
                 val ss = ServerSocket(port, 50, java.net.InetAddress.getByName(bindAddress))
                 serverSocket = ss
+                runtime.markRunning(port)
                 RLog.i("Gateway", "监听 $bindAddress:$port")
                 while (running) {
                     val socket = ss.accept()
@@ -67,6 +70,7 @@ class GatewayServer(
     }
 
     fun stop() {
+        runtime.markStopping()
         running = false
         runCatching { serverSocket?.close() }
         executor.shutdownNow()

@@ -1264,7 +1264,7 @@ private fun toggleGateway(context: Context, store: AccountStore) {
     } catch (t: Throwable) {
         val reason = t.message ?: t.javaClass.simpleName
         GatewayService.lastError = reason
-        android.util.Log.e("WBGATEWAY", "控制台：网关启停失败", t)
+        com.ribbon.gateway.core.RLog.e("Gate", "控制台：网关启停失败", t)
         val shown = gatewayErrorText(reason)
         if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(shown)) {
             com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(

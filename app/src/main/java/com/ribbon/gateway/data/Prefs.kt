@@ -67,12 +67,11 @@ object LanAddress {
         try {
             val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
             if (ifaces == null) return ""
-            while (ifaces.hasElements()) {
+            // Java Enumeration 的判定方法叫 hasMoreElements，不是 hasElements
+            while (ifaces.hasMoreElements()) {
                 val nif = ifaces.nextElement()
                 if (!nif.isUp || nif.isLoopback) continue
-                val addrs = nif.interfaceAddresses
-                while (addrs.hasElements()) {
-                    val addr = addrs.nextElement()
+                for (addr in nif.interfaceAddresses) {
                     val ip = addr.address.hostAddress.orEmpty()
                     if (ip.isNotEmpty() && !ip.startsWith("127.")) return ip
                 }

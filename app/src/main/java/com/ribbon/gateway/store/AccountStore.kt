@@ -31,14 +31,18 @@ class AccountStore(private val pool: AccountPool) {
 
     fun byProvider(provider: String): List<Account> = pool.byProvider(provider)
 
-    /** 额度总和。没有额度信息的渠道按 0 计。 */
+    /**
+     * 额度总和。
+     *
+     * 从缓存的额度快照累加。额度查询是异步的（走各渠道的 credits()），
+     * 结果缓存在 `Account.extra` 的 `credits_total` 字段。
+     * 没查过或查不到的按 0 计 —— **不许编造**，查不到就是没有。
+     */
     fun totalCredits(): Double {
         var total = 0.0
         for (acc in pool.all()) {
             if (!acc.enabled || acc.authInvalid) continue
-            // 额度由各渠道的 credits() 提供，这里只做占位 ——
-            // 真实额度查询是异步的，UI 刷新时拿到的快照。
-            // 暂返回 0，渠道 credits 实现后改为实际值。
+            total += acc.extra.optDouble("credits_total", 0.0)
         }
         return total
     }

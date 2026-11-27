@@ -1,0 +1,95 @@
+package com.ribbon.gateway.data
+
+import com.ribbon.gateway.core.TimeSource
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * 熔断器状态。
+ *
+ * 照搬旧项目概念，但**不挂静态全局状态**。
+ * 旧项目把熔断器塞进 GatewayService 的静态字段里，这里每个账号独立持有一个。
+ */
+enum class BreakerState { CLOSED, OPEN, HALF_OPEN }
+
+/**
+ * 单个账号的熔断器。
+ *
+ * 状态机：
+ * - CLOSED → 连续失败 N 次 → OPEN
+ * - OPEN → 冷却时间到期 → HALF_OPEN（放一个请求试探）
+ * - HALF_OPEN → 试探成功 → CLOSED
+ * - HALF_OPEN → 试探失败 → OPEN（重新冷却）
+ *
+ * 线程安全：状态用 [AtomicReference]，失败计数用 [AtomicLong]。
+ */
+class CircuitBreaker(
+    /** 触发 OPEN 的连续失败次数。 */
+    private val failureThreshold: Int = 5,
+    /** OPEN 状态的冷却时长（毫秒）。 */
+    private val openCooldownMs: Long = 60_000L,
+) {
+    private val state = AtomicReference(BreakerState.CLOSED)
+    private val consecutiveFailures = AtomicLong(0)
+    private val openedAt = AtomicLong(0)
+
+    /** 当前状态。 */
+    val current: BreakerState get() = state.get()
+
+    /** 是否允许放行。 */
+    fun allowRequest(): Boolean {
+        val s = state.get()
+        return when (s) {
+            BreakerState.CLOSED -> true
+            BreakerState.OPEN -> {
+                // 冷却到期 → 进入半开
+                if (TimeSource.millis() - openedAt.get() >= openCooldownMs) {
+                    state.set(BreakerState.HALF_OPEN)
+                    true
+                } else false
+            }
+            BreakerState.HALF_OPEN -> true  // 半开只放一个，由调用方控制
+        }
+    }
+
+    /** 记录一次成功。 */
+    fun onSuccess() {
+        consecutiveFailures.set(0)
+        state.set(BreakerState.CLOSED)
+    }
+
+    /** 记录一次失败。 */
+    fun onFailure() {
+        val failures = consecutiveFailures.incrementAndGet()
+        val s = state.get()
+        if (s == BreakerState.HALF_OPEN || failures >= failureThreshold) {
+            state.set(BreakerState.OPEN)
+            openedAt.set(TimeSource.millis())
+        }
+    }
+
+    /** 当前连续失败次数。 */
+    fun consecutiveFails(): Long = consecutiveFailures.get()
+}
+
+/**
+ * 熔断器注册表。
+ *
+ * 按 "provider/uid" 管理熔断器。**不是静态全局对象**，
+ * 由调用方持有实例（App 层或网关层）。
+ */
+class Breakers {
+    private val breakers = java.util.concurrent.ConcurrentHashMap<String, CircuitBreaker>()
+
+    fun breakerFor(provider: String, uid: String): CircuitBreaker =
+        breakers.getOrPut("$provider/$uid") { CircuitBreaker() }
+
+    /** 快照：key、状态、打开时间。 */
+    fun snapshot(): List<Triple<String, BreakerState, Long>> =
+        breakers.map { (k, b) -> Triple(k, b.current, 0L) }
+            .sortedByDescending { it.second.ordinal }
+
+    /** 清除某账号的熔断器（重新登录后调用）。 */
+    fun clear(provider: String, uid: String) {
+        breakers.remove("$provider/$uid")
+    }
+}

@@ -45,7 +45,7 @@ object ModelProbeRunner {
      * @param provider 渠道 id。
      * @return 探测结果或阻止原因。
      */
-    fun probe(pool: AccountPool, provider: String): Outcome {
+    suspend fun probe(pool: AccountPool, provider: String): Outcome {
         val channel = ChannelRegistry.byId(provider) as? ChatChannel
             ?: return Outcome.Stop(Blocked.NoChannel)
 
@@ -77,7 +77,7 @@ object ModelProbeRunner {
      * 发一个最小请求，根据响应分类状态。
      * 探测请求本身失败 → UNCLASSIFIED（不误判为 NO_ACCESS）。
      */
-    private fun probeOne(channel: ChatChannel, account: Account, model: String): ModelProbe.Result {
+    private suspend fun probeOne(channel: ChatChannel, account: Account, model: String): ModelProbe.Result {
         val body = JSONObject()
             .put("model", model)
             .put("messages", org.json.JSONArray().put(

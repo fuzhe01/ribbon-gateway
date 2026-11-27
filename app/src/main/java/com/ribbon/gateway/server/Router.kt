@@ -18,7 +18,10 @@ import com.ribbon.gateway.store.AccountPool
  * 旧项目把路由逻辑塞在 `GatewayServer` 里（`resolveCandidates` + `resolveModel`），
  * 与 HTTP 服务、转发、统计混在一起。这里独立成类，只关心「选谁」。
  */
-class Router(private val pool: AccountPool) {
+class Router(
+    private val pool: AccountPool,
+    private val breakers: com.ribbon.gateway.data.Breakers = com.ribbon.gateway.data.Breakers(),
+) {
 
     /**
      * 解析结果。
@@ -77,7 +80,16 @@ class Router(private val pool: AccountPool) {
      */
     fun pick(candidates: List<Account>, sessionKey: String = ""): Account? {
         if (candidates.isEmpty()) return null
-        // TODO: 会话粘性、熔断、负载均衡
-        return candidates.firstOrNull { it.isUsable() }
+        // 熔断：跳过 OPEN 状态的账号
+        return candidates.firstOrNull { acc ->
+            acc.isUsable() && breakers.breakerFor(acc.provider, acc.uid).allowRequest()
+        }
+    }
+
+    /** 记录一次请求结果，驱动熔断状态机。 */
+    fun reportResult(account: Account, success: Boolean) {
+        breakers.breakerFor(account.provider, account.uid).let {
+            if (success) it.onSuccess() else it.onFailure()
+        }
     }
 }

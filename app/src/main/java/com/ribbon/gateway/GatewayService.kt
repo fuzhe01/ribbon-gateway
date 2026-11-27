@@ -1,0 +1,101 @@
+package com.ribbon.gateway
+
+import android.content.Context
+import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.server.GatewayRuntime
+import com.ribbon.gateway.server.RequestRecord
+
+/**
+ * 网关门面（UI 兼容层）。
+ *
+ * ## 这不是旧项目的 GatewayService
+ * 旧项目 `GatewayService` 是 Android `Service` + 25 个静态可变字段 + 日志 + 统计
+ * + 启停逻辑全塞一个类。这里**只做转发**：
+ *
+ * | UI 读的东西 | 实际来源 |
+ * |---|---|
+ * | `isRunning` / `port` / `startedAt` / `lastError` | [GatewayRuntime] |
+ * | `records` / `failedRecords` / `accountHits` / 各类统计 | [GatewayRuntime] |
+ * | `log()` / `logW()` / `logE()` | [RLog]（唯一日志入口） |
+ * | `start()` / `stop()` | [com.ribbon.gateway.server.GatewayServer] |
+ *
+ * 好处：UI 一行不用改，但状态不再散在 Service 的静态字段上，
+ * 测试时可以塞一个假的 [GatewayRuntime] 进来。
+ */
+object GatewayService {
+
+    /** 运行时状态。App 启动时由 [RibbonApp] 注入。 */
+    lateinit var runtime: GatewayRuntime
+        private set
+
+    /** 网关实例引用（启停用）。 */
+    private var gateway: com.ribbon.gateway.server.GatewayServer? = null
+
+    fun attach(runtime: GatewayRuntime, gateway: com.ribbon.gateway.server.GatewayServer) {
+        this.runtime = runtime
+        this.gateway = gateway
+    }
+
+    // ── 状态（只读转发） ────────────────────────────────────────────
+
+    val isRunning: Boolean get() = runtime.isRunning
+    val isStarting: Boolean get() = runtime.isStarting
+    val isStopping: Boolean get() = runtime.isStopping
+    val port: Int get() = runtime.port
+    val startedAt: Long get() = runtime.startedAt
+    val lastError: String get() = runtime.lastError
+
+    val totalRequests: Int get() = runtime.totalRequests
+    val totalTokens: Long get() = runtime.totalTokens
+    val inTokens: Long get() = runtime.inTokens
+    val outTokens: Long get() = runtime.outTokens
+    val cachedTokens: Long get() = runtime.cachedTokens
+    val todayTokens: Long get() = runtime.todayTokens
+    val todayRequests: Int get() = runtime.todayRequests
+    val accountHits: Map<String, Int> get() = runtime.accountHits
+
+    val records: Collection<RequestRecord> get() = runtime.records
+    val failedRecords: Collection<RequestRecord> get() = runtime.failedRecords
+    val logs: Collection<String> get() = runtime.logs
+
+    /** token 采样。旧项目 UI 用它画趋势，这里从 records 现算。 */
+    val tokenSamples: List<Long>
+        get() = runtime.records.take(60).map { it.totalTokens }.reversed()
+
+    /** 缓存命中采样。 */
+    val cachedSamples: List<Long>
+        get() = runtime.records.take(60).map { it.cachedTokens }.reversed()
+
+    // ── 动作 ────────────────────────────────────────────────────────
+
+    fun start(context: Context) {
+        gateway?.start()
+    }
+
+    fun stop(context: Context) {
+        gateway?.stop()
+        runtime.markStopped()
+    }
+
+    fun clearLogs() {
+        runtime.clearLogs()
+    }
+
+    /** 格式化一条日志（委托给 RLog，保证与写入格式一致）。 */
+    fun formatLog(level: Char, tag: String, body: String): String {
+        val lv = when (level) {
+            'E' -> RLog.Level.E
+            'W' -> RLog.Level.W
+            else -> RLog.Level.I
+        }
+        return RLog.format(com.ribbon.gateway.core.TimeSource.millis(), lv, tag, body)
+    }
+
+    // ── 日志（全部走 RLog，不许再直接调 android.util.Log） ──────────
+
+    fun log(msg: String) = RLog.i("Gate", msg)
+    fun logT(tag: String, body: String) = RLog.i(tag, body)
+    fun logW(tag: String, body: String) = RLog.w(tag, body)
+    fun logE(tag: String, body: String) = RLog.e(tag, body)
+    fun logError(tag: String, body: String, t: Throwable?) = RLog.e(tag, body, t)
+}
