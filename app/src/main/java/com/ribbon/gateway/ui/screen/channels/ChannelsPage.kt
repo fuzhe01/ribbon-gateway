@@ -96,10 +96,13 @@ class ChannelsPage(
         }
 
         BackHandler(
-            enabled = openAccount != null || openChannel != null || openRouting,
+            enabled = openAccount != null || openChannel != null || openRouting ||
+                openTuning || openRenewalLog != null,
         ) {
             when {
                 openAccount != null -> openAccount = null
+                openRenewalLog != null -> openRenewalLog = null
+                openTuning -> openTuning = false
                 openChannel != null -> openChannel = null
                 else -> {
                     openRouting = false
@@ -110,8 +113,14 @@ class ChannelsPage(
 
         val pageStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
+        // 新增两个二级页面状态
+        var openTuning by remember { mutableStateOf(false) }
+        var openRenewalLog by remember { mutableStateOf<String?>(null) }
+
         val pageKey = when {
             openAccount != null -> "account"
+            openRenewalLog != null -> "renewal:" + openRenewalLog
+            openTuning -> "tuning"
             openChannel != null -> "detail:" + openChannel
             openRouting -> "routing"
             else -> "list"
@@ -127,6 +136,13 @@ class ChannelsPage(
                 onChanged = { revision++ },
             )
 
+            openRenewalLog != null -> RenewalLogScreen(
+                channelId = openRenewalLog!!,
+                onBack = { openRenewalLog = null },
+            )
+
+            openTuning -> ChannelTuningPage().Content()
+
             openChannel != null -> ChannelDetailScreen(
                 store = store,
                 channelId = openChannel!!,
@@ -139,7 +155,7 @@ class ChannelsPage(
                 onOpenLoomyRedeem = {},
                 onOpenXfyunTasks = {},
                 onOpenAutoClawTasks = {},
-                onOpenRenewalLog = {},
+                onOpenRenewalLog = { openRenewalLog = openChannel },
             )
 
             openRouting -> routingPage.Content()
@@ -151,6 +167,7 @@ class ChannelsPage(
                 onOpenChannel = { openChannel = it },
                 onOpenRouting = { openRouting = true },
                 onOpenRenewalLog = {},
+                onOpenTuning = { openTuning = true },
             )
         }
         }
@@ -210,6 +227,7 @@ private fun ChannelListScreen(
     onOpenChannel: (String) -> Unit,
     onOpenRouting: () -> Unit,
     onOpenRenewalLog: (String) -> Unit,
+    onOpenTuning: () -> Unit,
 ) {
     val context = LocalContext.current
     val now = rememberNow(active = active)
@@ -353,6 +371,35 @@ private fun ChannelListScreen(
                 }
                 Spacer(Modifier.height(WbTheme.dimens.md))
                 RoutingGroupsEntry(onOpen = onOpenRouting, revision = revision)
+
+                // 渠道调参入口
+                WbCard(
+                    onClick = onOpenTuning,
+                    contentPadding = WbTheme.dimens.md,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            ChText(
+                                text = "渠道调参",
+                                style = WbTheme.type.body,
+                                weight = FontWeight.Medium,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.height(WbTheme.dimens.xxs))
+                            ChText(
+                                text = "覆盖上游端点、版本号、UA",
+                                style = WbTheme.type.caption,
+                                color = WbTheme.colors.textSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                        ChChevron()
+                    }
+                }
                 Spacer(Modifier.height(WbTheme.dimens.md))
                 RegionBar(selected = regionFilter, onSelect = { regionFilter = it })
                 Spacer(Modifier.height(WbTheme.dimens.sm))
