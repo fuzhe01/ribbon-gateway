@@ -252,13 +252,96 @@ class AccountStore(private val pool: AccountPool) {
     val lastCheckinReasons: Map<String, Map<String, String>> = emptyMap()
 
     /** 签到全部。占位实现：返回全 0 汇总。 */
+    /**
+     * 批量签到。
+     *
+     * 逐账号调渠道的 [com.ribbon.gateway.channel.CredentialChannel.checkin]，
+     * 把结果分类计数，并把状态写回 [Account.checkinInfo]。
+     *
+     * **同步 + 内部起线程**，与 [refreshCredits] 同口径：
+     * UI 在按钮回调里直接调，结果通过回调走。
+     *
+     * @param provider 限定渠道，null = 全部
+     * @param onProgress 已完成数 / 总数
+     * @param onDone 汇总
+     * @param shouldContinue 返回 false 时提前中止，让用户能取消
+     */
     fun checkinAll(
         provider: String? = null,
-        onProgress: (Int, Int) -> Unit,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
         onDone: (CheckinSummary) -> Unit,
         shouldContinue: () -> Boolean = { true },
     ) {
-        onDone(CheckinSummary(0, 0, 0, 0, 0, 0.0))
+        Thread {
+            val accounts = (if (provider != null) pool.byProvider(provider) else pool.all())
+                .filter { it.enabled && !it.authInvalid }
+            var claimed = 0
+            var already = 0
+            var inactive = 0
+            var failed = 0
+            var gained = 0.0
+            var done = 0
+
+            for (acc in accounts) {
+                if (!shouldContinue()) break
+                val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                    as? com.ribbon.gateway.channel.CredentialChannel
+                if (ch == null) {
+                    inactive++
+                    done++
+                    onProgress(done, accounts.size)
+                    continue
+                }
+                val now = TimeSource.millis()
+                val result = runCatching {
+                    kotlinx.coroutines.runBlocking { ch.checkin(acc) }
+                }.getOrNull()
+
+                val newStatus: CheckinStatus = when (result) {
+                    is com.ribbon.gateway.channel.CheckinResult.Claimed -> {
+                        claimed++
+                        gained += result.credit
+                        CheckinStatus(active = true, todayCheckedIn = true, atMs = now)
+                    }
+                    com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> {
+                        already++
+                        CheckinStatus(active = true, todayCheckedIn = true, atMs = now)
+                    }
+                    is com.ribbon.gateway.channel.CheckinResult.NotEligible -> {
+                        inactive++
+                        CheckinStatus(active = false, todayCheckedIn = false, atMs = now)
+                    }
+                    is com.ribbon.gateway.channel.CheckinResult.Failed -> {
+                        failed++
+                        // 失败不动 todayCheckedIn —— 保留上次已知状态，
+                        // 否则一次网络抖动会让界面从「已签」跳回「未签」
+                        CheckinStatus(
+                            active = acc.checkinInfo?.active ?: true,
+                            todayCheckedIn = acc.checkinInfo?.todayCheckedIn ?: false,
+                            atMs = now,
+                        )
+                    }
+                    null -> {
+                        failed++
+                        CheckinStatus(atMs = now)
+                    }
+                }
+                pool.put(acc.copy(checkinInfo = newStatus))
+                done++
+                onProgress(done, accounts.size)
+            }
+
+            onDone(
+                CheckinSummary(
+                    total = accounts.size,
+                    claimed = claimed,
+                    already = already,
+                    inactive = inactive,
+                    failed = failed,
+                    gainedCredits = gained,
+                )
+            )
+        }.start()
     }
 
     companion object {

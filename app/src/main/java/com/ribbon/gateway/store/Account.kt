@@ -115,8 +115,8 @@ data class Account(
     /** 限流解除时间（毫秒）。0 = 未限流。 */
     val rateLimitedUntilMs: Long = 0L,
 
-    /** 签到信息（JSON，各渠道格式不同）。 */
-    val checkinInfo: JSONObject = JSONObject(),
+    /** 签到状态快照。null 表示从未查询过。 */
+    val checkinInfo: CheckinStatus? = null,
 
     /** 模型冷却表：model → 冷却解除时间(ms)。 */
     val modelCooldown: JSONObject = JSONObject(),
@@ -218,7 +218,7 @@ data class Account(
         put("last_known_page_url", lastKnownPageUrl)
         put("enterprise_id", enterpriseId)
         if (creditDetail.length() > 0) put("credit_detail", creditDetail)
-        if (checkinInfo.length() > 0) put("checkin_info", checkinInfo)
+        checkinInfo?.let { put("checkin_info", it.toJson()) }
         if (modelCooldown.length() > 0) put("model_cooldown", modelCooldown)
         if (knownModels.isNotEmpty()) put("known_models", org.json.JSONArray(knownModels))
         if (extra.length() > 0) put("extra", extra)
@@ -250,7 +250,7 @@ data class Account(
             riskFlagged = o.optBoolean("risk_active", false),
             riskClearAt = o.optLong("risk_clear_at", 0L),
             rateLimitedUntilMs = o.optLong("rate_limited_until", 0L),
-            checkinInfo = o.optJSONObject("checkin_info") ?: JSONObject(),
+            checkinInfo = o.optJSONObject("checkin_info")?.let { CheckinStatus.fromJson(it) },
             modelCooldown = o.optJSONObject("model_cooldown") ?: JSONObject(),
             lastKnownPageUrl = o.optString("last_known_page_url"),
             enterpriseId = o.optString("enterprise_id"),

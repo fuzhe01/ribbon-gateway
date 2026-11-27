@@ -432,7 +432,7 @@ internal fun infoLineOf(acc: Account, now: Long): String {
         }
         if (streak.isNotEmpty()) {
             parts.add(
-                if (ci != null && ci.weekCheckinDays >= 0) {
+                if (ci?.hasWeekProgress == true) {
                     streak + " · " + ci.weekProgressTitle + " " + ci.weekCheckinDays + "/7"
                 } else {
                     streak
