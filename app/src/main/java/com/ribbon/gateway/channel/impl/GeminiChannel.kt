@@ -12,6 +12,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -61,8 +62,28 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "gemini-3-pro"
 
-    private const val BASE = "https://daily-cloudcode-pa.googleapis.com"
-    private const val EP_CHAT = "/v1internal:streamGenerateContent?alt=sse"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
+            "https://daily-cloudcode-pa.googleapis.com")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
+            "/v1internal:streamGenerateContent?alt=sse")
+
+    private val EP_QUOTA: String
+        get() = ChannelTuning.str(id, "epQuota", "/v1internal:retrieveUserQuotaSummary")
+
+    /**
+     * 配额查询域名。
+     *
+     * **与对话不同**：对话走 daily-cloudcode-pa.googleapis.com，
+     * 配额走 daily-cloudcode-pa.sandbox.googleapis.com。
+     * 混用会 404，所以走 authHost 键各改各的。
+     */
+    private val QUOTA_BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST,
+            "https://daily-cloudcode-pa.sandbox.googleapis.com")
     private const val PROJECT = "aicode-consumers"
 
     /** 身份头：对照 pack.js GEMINI_IDENTITY_HEADERS。 */
@@ -129,7 +150,7 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
      * - 每个窗口的 remainingFraction 是 0..1 的小数，转成百分比
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary"
+        val url = QUOTA_BASE + EP_QUOTA
         val project = account.extra.optString("project").ifEmpty { PROJECT }
         val body = JSONObject().put("project", project).toString()
 

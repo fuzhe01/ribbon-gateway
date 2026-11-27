@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -59,8 +60,16 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val brandColor = 0xFF22C55E
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://api.cline.bot"
-    private const val EP_CHAT = "/api/v1/chat/completions"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://api.cline.bot")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/api/v1/chat/completions")
+
+    private val EP_BALANCE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/api/v1/users/{accountId}/balance")
     private const val TOKEN_PREFIX = "cline_"
 
     private fun authValue(token: String): String =
@@ -124,7 +133,10 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         if (userId.isEmpty()) return@withContext null
         // 路径里带的是**账号 id**，不是 `me`：pack.js 是
         // `${apiBase}/api/v1/users/${encodeURIComponent(userId)}/balance`。
-        val url = "$BASE/api/v1/users/${java.net.URLEncoder.encode(userId.trim(), "UTF-8")}/balance"
+        val url = BASE + EP_BALANCE.replace(
+            "{accountId}",
+            java.net.URLEncoder.encode(userId.trim(), "UTF-8"),
+        )
         try {
             val req = Request.Builder()
                 .url(url)
