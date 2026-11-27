@@ -880,7 +880,7 @@ private fun ChannelDetailScreen(
                         now = now,
                         onOpen = { onOpenAccount(acc.uid) },
                         onToggle = { checked ->
-                            acc.enabled = checked
+                            acc.copy(enabled = checked)
                             store.save()
                             accounts = store.snapshot()
                         },

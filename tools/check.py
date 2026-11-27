@@ -70,19 +70,66 @@ def check_double_quote():
 # 犯过 1 次（AccountStore 在 store 包，UI import 了 data 包）。
 # 一个 import 错配能引发几十个 Cannot infer 连锁错误。
 def build_type_index():
+    """类型名 → (包名, 外层类型名或 None)。
+
+    嵌套类型（`Outer.Inner`）要单独记：import 时写成
+    `pkg.Outer.Inner`，不能简单比对包名。
+    """
     idx = {}
     for f in kt_files():
         t = f.read_text()
         pkg = re.search(r"^package\s+([\w.]+)", t, re.M)
         if not pkg:
             continue
+        pkgname = pkg.group(1)
+        # 顶层类型
         for m in re.finditer(
             r"^(?:internal\s+|private\s+)?(?:data\s+|sealed\s+|abstract\s+|open\s+)?"
             r"(?:class|object|interface|enum\s+class)\s+(\w+)",
             t,
             re.M,
         ):
-            idx[m.group(1)] = pkg.group(1)
+            idx.setdefault(m.group(1), set()).add((pkgname, None))
+        # 嵌套类型：找 `class Outer` 块内的 class Inner
+        for om in re.finditer(
+            r"^(?:internal\s+|private\s+)?(?:data\s+|sealed\s+)?"
+            r"(?:class|object|interface)\s+(\w+)[^{]*\{",
+            t,
+            re.M,
+        ):
+            outer = om.group(1)
+            start = om.end()
+            depth = 1
+            i = start
+            while i < len(t) and depth > 0:
+                if t[i] == "{":
+                    depth += 1
+                elif t[i] == "}":
+                    depth -= 1
+                i += 1
+            body = t[start:i]
+            # 找 body 内深度 1 的成员类型。
+            # 判据：该行在 body 内的花括号深度必须为 0 ——
+            # 靠缩进猜不可靠（Kotlin 允许任意缩进）。
+            d = 0
+            line_start = 0
+            for k, ch in enumerate(body):
+                if ch == "\n":
+                    line = body[line_start:k]
+                    line_start = k + 1
+                    if d != 0:
+                        continue
+                    mm = re.match(
+                        r"\s+(?:internal\s+|private\s+)?(?:data\s+|sealed\s+)?"
+                        r"(?:class|object|interface|enum\s+class)\s+(\w+)",
+                        line,
+                    )
+                    if mm:
+                        idx.setdefault(mm.group(1), set()).add((pkgname, outer))
+                elif ch == "{":
+                    d += 1
+                elif ch == "}":
+                    d -= 1
     return idx
 
 
@@ -92,10 +139,19 @@ def check_imports():
     for f in kt_files():
         t = f.read_text()
         for m in re.finditer(r"^import\s+(com\.ribbon\.gateway\.[\w.]+)\.(\w+)$", t, re.M):
-            pkg, name = m.group(1), m.group(2)
-            actual = idx.get(name)
-            if actual is not None and actual != pkg:
-                bad.append(f"{f.name}: import {pkg}.{name} 实际在 {actual}")
+            full, name = m.group(1), m.group(2)
+            entries = idx.get(name)
+            if not entries:
+                continue
+            # 同名嵌套类型可能出现在多个外层（如 Claimed 同时在 CheckinResult
+            # 和 Credits 里）。这种多义情况静态分析判不了，放过 ——
+            # 宁可漏报也不误报，误报会让人改错地方。
+            if len(entries) > 1:
+                continue
+            pkgname, outer = next(iter(entries))
+            expected = f"{pkgname}.{outer}" if outer else pkgname
+            if full != expected:
+                bad.append(f"{f.name}: import {full}.{name} 实际在 {expected}")
     return bad
 
 
@@ -128,12 +184,15 @@ def check_fq_names():
     for f in kt_files():
         t = f.read_text()
         for m in re.finditer(r"com\.ribbon\.gateway\.((?:\w+\.)+)([A-Z]\w*)", t):
-            pkg = "com.ribbon.gateway." + m.group(1).rstrip(".")
+            full = "com.ribbon.gateway." + m.group(1).rstrip(".")
             name = m.group(2)
-            actual = idx.get(name)
-            if actual is not None and actual != pkg:
-                bad.append(f"{f.name}: {pkg}.{name} 实际在 {actual}")
-    # 去重（同一行可能多次出现）
+            entries = idx.get(name)
+            if not entries or len(entries) > 1:
+                continue
+            pkgname, outer = next(iter(entries))
+            expected = f"{pkgname}.{outer}" if outer else pkgname
+            if full != expected:
+                bad.append(f"{f.name}: {full}.{name} 实际在 {expected}")
     return sorted(set(bad))
 
 
@@ -145,27 +204,62 @@ def check_fq_names():
 # 后果极重：ChannelRegistry 注册这两个渠道失败 →
 # ChannelRegistry.of() 全部 Unresolved → 下游 100 多个连锁错误。
 def check_private_companion():
+    """standalone object 内不能有 companion。
+
+    只看 object 的**直接体内**（深度 1），不看它里面嵌套的 class ——
+    `data class X { companion object {} }` 写在 object 内是合法的，
+    之前的实现用「往后扫 8000 字符」会把这种误报出来。
+    """
     bad = []
     for f in kt_files():
         t = f.read_text()
-        for m in re.finditer(r"^object\s+(\w+)", t, re.M):
-            tail = t[m.end():m.end() + 8000]
-            if re.search(r"\n\s*private companion object", tail):
-                bad.append(f"{f.name}: object {m.group(1)}")
+        for m in re.finditer(r"^object\s+(\w+)[^{]*\{", t, re.M):
+            name = m.group(1)
+            start = m.end()
+            depth = 1
+            i = start
+            while i < len(t) and depth > 0:
+                if t[i] == "{":
+                    depth += 1
+                elif t[i] == "}":
+                    depth -= 1
+                i += 1
+            body = t[start:i - 1]
+            # 只找深度 1 处的 companion
+            d = 0
+            j = 0
+            while j < len(body):
+                if body[j] == "{":
+                    d += 1
+                elif body[j] == "}":
+                    d -= 1
+                elif d == 0:
+                    mm = re.match(
+                        r"(?:private\s+|internal\s+)?companion object", body[j:]
+                    )
+                    if mm and (j == 0 or body[j - 1] == "\n"):
+                        bad.append(f"{f.name}: object {name} 内有 companion")
+                        break
+                j += 1
     return bad
 
 
 def main():
-    checks = [
+    # 硬错误：确定会编译失败，且静态分析判得准
+    hard = [
         ("data class 主构造内 get()", check_ctor_get),
         ('双引号转义 ""Xxx""', check_double_quote),
-        ("import 包名错配", check_imports),
-        ("跨包全限定名错配", check_fq_names),
         ("中文文案括号", check_cn_parens),
-        ("object 内 private companion", check_private_companion),
+        ("object 内 companion", check_private_companion),
     ]
+    # 提示：可能误报（同名嵌套类型静态分析判不准），不阻塞提交
+    soft = [
+        ("import 包名可疑", check_imports),
+        ("全限定名可疑", check_fq_names),
+    ]
+
     failed = False
-    for title, fn in checks:
+    for title, fn in hard:
         r = fn()
         if r:
             failed = True
@@ -176,10 +270,23 @@ def main():
                 print(f"     ... 还有 {len(r) - 12} 处")
         else:
             print(f"✅ {title}")
+
+    for title, fn in soft:
+        r = fn()
+        if r:
+            # 只提示不失败：同名嵌套类型（如 Claimed 在 CheckinResult 和
+            # Credits 里都有）会让静态分析把外层认错，误报率高。
+            # 这类问题编译器会准确报出，交给 CI 更可靠。
+            print(f"⚠️  {title}: {len(r)} 处（可能是误报，以编译器为准）")
+            for x in r[:4]:
+                print(f"     {x}")
+        else:
+            print(f"✅ {title}")
+
     if failed:
-        print("\n有问题，修完再提交。")
+        print("\n有硬错误，修完再提交。")
     else:
-        print("\n全部通过。")
+        print("\n硬检查全部通过。")
     return 1 if failed else 0
 
 

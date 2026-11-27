@@ -69,7 +69,7 @@ internal fun channelStats(
         val mine = grouped[ch.id].orEmpty()
         ch.id to ChannelStats(
             total = mine.size,
-            usable = mine.count { it.isAvailable(now) && pool.isCredentialUsable(it) },
+            usable = mine.count { it.isAvailable && pool.isCredentialUsable(it) },
             broken = mine.count { isCredentialDead(it, now) },
             creditSum = mine.filter { it.credits >= 0 }.sumOf { it.credits },
             creditKnown = mine.count { it.credits >= 0 },

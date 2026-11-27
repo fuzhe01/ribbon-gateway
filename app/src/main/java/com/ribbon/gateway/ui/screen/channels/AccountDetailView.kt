@@ -372,8 +372,16 @@ internal fun identityRows(acc: Account, ch: Channel?): List<Pair<String, String>
 internal fun creditRows(acc: Account): List<Pair<String, String>> {
     val d = acc.creditDetail ?: return emptyList()
     val rows = mutableListOf<Pair<String, String>>()
-    if (d.cycleTotal != 0.0) rows.add("本周期" to chNumExact(d.cycleTotal))
-    if (d.permanentTotal != 0.0) rows.add("永久" to chNumExact(d.permanentTotal))
+    // CreditSummary 只有 total 和 packages 两类额度信息。
+    // 旧项目的 cycleTotal / permanentTotal 是双轨命名，已随 d15f55c 统一 ——
+    // 现在按 packages 逐项列，比只给两个合计数字清楚：
+    // 用户能看到「每日积分 4543 / 永久积分 11288」而不是「本周期 4543 / 永久 11288」。
+    d.packages.forEach { p ->
+        if (p.remaining != 0.0) {
+            val unit = p.unit.takeIf { it.isNotEmpty() }?.let { " " + it } ?: ""
+            rows.add(p.name.ifEmpty { "额度" } to chNumExact(p.remaining) + unit)
+        }
+    }
     if (d.total != 0.0) rows.add("合计" to chNumExact(d.total))
     return rows
 }

@@ -56,6 +56,9 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val loginKind = Channel.LoginKind.BROWSER
 
     private const val BASE = "https://loomyad.xunfei.cn/api/v1"
+
+    /** 业务成功码。注意是**字符串**，不是数字 0。 */
+    private const val OK_CODE = "000000"
     private const val EP_CHAT = "/chat/completions"
 
     private fun headers(account: Account): Map<String, String> = mapOf(
@@ -108,23 +111,79 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /**
      * 额度查询。
      *
-     * ⚠️ **pack.js 里没有 Loomy 的积分实现** —— loomy.ts 只有对话/模型/登录，
-     * 没有 points/balance/credit 相关函数（已全模块检索确认：points 4 次命中全是
-     * 路径前缀常量，balance/credit 0 次）。
+     * 端点：`GET https://loomyad.xunfei.cn/api/v1/points/balance`
      *
-     * roster 标了 `credits: {'claim': true}`，说明**业务上存在**每日领取，
-     * 但参考实现没给出端点。这里返回 null 而不是编一个端点：
-     * 编造的端点会发出真实请求、拿到 404，比「不显示额度」更糟。
+     * ## 实测确认（2026-11-27，用真实账号）
      *
-     * 需要实测抓包补端点后再实现。
+     * 响应：
+     * ```json
+     * {"code":"000000","desc":"成功",
+     *  "data":{"balance":11288,"dailyBalance":4543,"availableBalance":15831}}
+     * ```
+     *
+     * 三个字段的含义：
+     * - `balance`：永久积分（充值/邀请/新手任务获得，不过期）
+     * - `dailyBalance`：每日积分（当天额度，隔天重置）
+     * - `availableBalance`：可用总额 = balance + dailyBalance
+     *
+     * 业务码是**字符串** `"000000"`，不是数字 0 —— 这点与多数渠道不同。
      */
-    override suspend fun credits(account: Account): Credits? = null
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/points/balance"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(tokenHeaders(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            // 业务码是字符串 "000000"，不是数字
+            if (o.optString("code") != OK_CODE) return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+
+            val permanent = data.optDouble("balance", 0.0)
+            val daily = data.optDouble("dailyBalance", 0.0)
+            val available = data.optDouble("availableBalance", permanent + daily)
+
+            Credits(
+                total = available,
+                unit = "积分",
+                packages = buildList {
+                    if (permanent > 0) add(CreditPackage("永久积分", permanent, permanent, 0.0, "积分"))
+                    if (daily > 0) add(CreditPackage("每日积分", daily, daily, 0.0, "积分"))
+                },
+            )
+        } catch (e: Exception) {
+            RLog.e("Loomy", "查询积分失败", e)
+            null
+        }
+    }
 
     /**
-     * 每日签到。
+     * 签到：**该渠道没有每日签到**。
      *
-     * 同上：roster 有 `claim: true` 但 pack.js 无实现，端点待实测。
-     * 返回 null 表示「当前不知道怎么做」，不是「该渠道无签到」。
+     * ## 实测依据（2026-11-27）
+     *
+     * 翻了 623 条积分流水，credit 方向的记录全部是一次性奖励：
+     * - 注册奖励 5000
+     * - 填写邀请码奖励 5000
+     * - 邀请好友奖励 5000
+     * - 新手任务 9 项，各 500~2000
+     *
+     * **没有任何一条是每日/周期性发放**。所以 roster 里的
+     * `credits: {'claim': true}` 指的是「新手任务可领」，
+     * 不是每日签到。
+     *
+     * 每日额度是 `dailyBalance` 字段，由服务端按天自动重置，
+     * 不需要手动领取 —— 这与 Gemini 的窗口配额同理。
+     *
+     * 返回 null 表示「该渠道无签到」。
      */
     override suspend fun checkin(account: Account): CheckinResult? = null
 }

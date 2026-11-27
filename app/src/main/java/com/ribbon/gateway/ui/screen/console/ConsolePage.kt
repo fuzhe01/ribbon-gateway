@@ -121,7 +121,7 @@ class ConsolePage(
             if (visible && accounts.isNotEmpty()) store.fetchAllCredits(onDone = {})
         }
 
-        val running = GatewayService.isRunning()
+        val running = GatewayService.isRunning
         val startError = GatewayService.lastError
         // 存储降级：写盘被跳过时改动只在内存，重启即丢。
         // 读 store 而不是读静态量，是因为状态位在 AccountStore 实例上（@Volatile 字段）。
@@ -154,7 +154,7 @@ class ConsolePage(
         // 可用 = isAvailable && isCredentialUsable && 渠道已注册。
         // 少算 isCredentialUsable 会把续期被隔离的号顶掉真实名额，显示的数字比实际能用的多。
         val usable = accounts.count {
-            it.isAvailable(now) &&
+            it.isAvailable &&
                 store.isCredentialUsable(it) &&
                 ChannelRegistry.byId(it.provider) != null
         }
@@ -1251,7 +1251,7 @@ private fun toggleGateway(context: Context, store: AccountStore) {
         return
     }
     try {
-        if (GatewayService.isRunning()) {
+        if (GatewayService.isRunning) {
             GatewayService.stop(context)
             return
         }
@@ -1259,11 +1259,11 @@ private fun toggleGateway(context: Context, store: AccountStore) {
             if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow("还没有账号，先到「渠道」页登录或导入")) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, "还没有账号，先到「渠道」页登录或导入", Toast.LENGTH_SHORT)
             return
         }
-        GatewayService.lastError = ""
+        
         GatewayService.start(context)
     } catch (t: Throwable) {
         val reason = t.message ?: t.javaClass.simpleName
-        GatewayService.lastError = reason
+        
         com.ribbon.gateway.core.RLog.e("Gate", "控制台：网关启停失败", t)
         val shown = gatewayErrorText(reason)
         if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(shown)) {

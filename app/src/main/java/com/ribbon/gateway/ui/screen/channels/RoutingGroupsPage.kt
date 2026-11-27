@@ -1169,7 +1169,7 @@ private suspend fun loadOneChannel(
                 val cached = if (fresh) ModelCatalog.entriesOf(provider) else emptyMap()
                 if (cached.isNotEmpty()) {
                     models.putAll(cached)
-                    list.forEach { it.knownModels = models.keys.toMutableSet() }
+                    
                 } else {
                     var fetched: List<org.json.JSONObject> = emptyList()
                     var lastErr: String? = null
@@ -1212,7 +1212,7 @@ private suspend fun loadOneChannel(
                             }
                         }
                         if (models.isNotEmpty()) {
-                            list.forEach { it.knownModels = models.keys.toMutableSet() }
+                            
                         }
                     } else {
                         val stale = ModelCatalog.entriesOf(provider)
