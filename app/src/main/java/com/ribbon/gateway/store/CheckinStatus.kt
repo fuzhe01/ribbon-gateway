@@ -39,9 +39,37 @@ data class CheckinStatus(
 
     /** 状态快照的时间戳。0 表示未知。 */
     val atMs: Long = 0L,
+
+    /**
+     * 本次查询是否失败。
+     *
+     * 失败时 [todayCheckedIn] 保留上次的值，不跟着变 ——
+     * 一次网络抖动不该让界面从「已签」跳回「未签」，用户会以为签到丢了、
+     * 跑去重签，可能被上游拒或重复消耗。
+     *
+     * 但也不能撒谎：这个字段让 UI 能显示「已签 · 查询失败」，
+     * 用户知道要去确认一下。
+     */
+    val stale: Boolean = false,
 ) {
     /** 是否应该显示周进度。 */
     val hasWeekProgress: Boolean get() = weekCheckinDays >= 0
+
+    /**
+     * 界面显示用的状态文案。
+     *
+     * 三种状态分开说，不让用户猜：
+     * - 已签且新鲜 → 「已签」
+     * - 已签但查询失败 → 「已签 · 待确认」
+     * - 未签 → 「未签」
+     */
+    fun displayText(): String = when {
+        stale && todayCheckedIn -> "已签 · 待确认"
+        stale -> "状态未知"
+        todayCheckedIn -> if (streakDays > 0) "已签 " + streakDays + " 天" else "已签"
+        !active -> "未开通"
+        else -> "未签"
+    }
 
     fun toJson(): JSONObject = JSONObject().apply {
         put("active", active)
@@ -50,6 +78,7 @@ data class CheckinStatus(
         put("week_checkin_days", weekCheckinDays)
         put("week_progress_title", weekProgressTitle)
         put("at", atMs)
+        put("stale", stale)
     }
 
     companion object {
@@ -75,6 +104,7 @@ data class CheckinStatus(
                 o.optString("weekProgressTitle", ""),
             ),
             atMs = o.optLong("at", 0L),
+            stale = o.optBoolean("stale", false),
         )
     }
 }

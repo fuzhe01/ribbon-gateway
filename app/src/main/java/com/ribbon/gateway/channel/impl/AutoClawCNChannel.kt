@@ -24,6 +24,7 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.security.MessageDigest
+import com.ribbon.gateway.channel.CreditPackage
 
 /**
  * AutoClaw 国内（智谱 OpenClaw 国内站）。

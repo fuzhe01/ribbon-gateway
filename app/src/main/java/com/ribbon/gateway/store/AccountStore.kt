@@ -3,6 +3,8 @@ package com.ribbon.gateway.store
 import android.content.Context
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
+import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.Credits
 
 /**
  * 账号存储（UI 兼容层）。
@@ -333,17 +335,28 @@ class AccountStore(private val pool: AccountPool) {
                     }
                     is com.ribbon.gateway.channel.CheckinResult.Failed -> {
                         failed++
-                        // 失败不动 todayCheckedIn —— 保留上次已知状态，
-                        // 否则一次网络抖动会让界面从「已签」跳回「未签」
+                        // 失败时保留上次的 active/todayCheckedIn，只标 stale ——
+                        // 一次网络抖动不该让界面从「已签」跳回「未签」，
+                        // 用户会以为签到丢了、跑去重签，可能被上游拒或重复消耗。
+                        // 但也不能撒谎：stale=true 让界面显示「已签 · 待确认」。
                         CheckinStatus(
                             active = acc.checkinInfo?.active ?: true,
                             todayCheckedIn = acc.checkinInfo?.todayCheckedIn ?: false,
+                            streakDays = acc.checkinInfo?.streakDays ?: 0,
+                            weekCheckinDays = acc.checkinInfo?.weekCheckinDays ?: -1,
+                            weekProgressTitle = acc.checkinInfo?.weekProgressTitle ?: "",
                             atMs = now,
+                            stale = true,
                         )
                     }
                     null -> {
                         failed++
-                        CheckinStatus(atMs = now)
+                        CheckinStatus(
+                            active = acc.checkinInfo?.active ?: true,
+                            todayCheckedIn = acc.checkinInfo?.todayCheckedIn ?: false,
+                            atMs = now,
+                            stale = true,
+                        )
                     }
                 }
                 pool.put(acc.copy(checkinInfo = newStatus))
