@@ -40,11 +40,27 @@ class Forwarder {
         when (val result = channel.chat(account, body)) {
             is ChatResult.Streaming -> {
                 // 上游可能回非流式 JSON（contentType 不是 event-stream）。
-                // 那种情况不能当 SSE 拆帧，要原样读出来包成一条 data: 事件。
+                // 那种情况不能当 SSE 拆帧，要原样读出来按普通 JSON 转发。
                 val isSse = result.contentType?.contains("event-stream", ignoreCase = true) == true
                 if (!isSse) {
-                    val text = runCatching { result.stream.readBytes().toString(Charsets.UTF_8) }
-                        .getOrDefault("")
+                    // 上游回的是整段 JSON（stream:false 的客户端本来就要这个），原样转发。
+                    // 读失败不能吞成 200 空 JSON —— 客户端拿到 {} 比拿到 502 更难排查。
+                    val text = try {
+                        result.stream.readBytes().toString(Charsets.UTF_8)
+                    } catch (e: Exception) {
+                        runCatching { result.stream.close() }
+                        RLog.e("Forwarder", "读取非流式响应失败", e)
+                        val err = JSONObject().put("error", JSONObject()
+                            .put("message", "读取上游响应失败: ${e.message}")
+                            .put("type", "upstream_error").put("code", 502))
+                            .toString().toByteArray(Charsets.UTF_8)
+                        val h = ("HTTP/1.1 502 Bad Gateway\r\n" +
+                            "Content-Type: application/json; charset=utf-8\r\n" +
+                            "Content-Length: ${err.size}\r\nConnection: close\r\n\r\n")
+                            .toByteArray(Charsets.US_ASCII)
+                        out.write(h); out.write(err); out.flush()
+                        return
+                    }
                     runCatching { result.stream.close() }
                     val payload = text.toByteArray(Charsets.UTF_8)
                     val head = ("HTTP/1.1 200 OK\r\n" +

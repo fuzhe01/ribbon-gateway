@@ -124,22 +124,31 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             .headers(headers.toHeaders())
             .post("{}".toRequestBody("application/json".toMediaType()))
             .build()
-        try {
-            val resp = Http.client.newCall(req).execute()
-            val text = resp.body?.string().orEmpty()
-            resp.close()
-            val o = JSONObject(text)
-            val data = o.optJSONObject("data") ?: return@withContext null
-            account.copy(
-                accessToken = data.optString("access_token", account.accessToken),
-                refreshToken = data.optString("refresh_token", account.refreshToken),
-                expiresAtMs = jwtExpiresAt(data.optString("access_token")) ?: account.expiresAtMs,
-                issuedAtMs = TimeSource.millis(),
-            )
-        } catch (e: Exception) {
-            RLog.e("WorkBuddy", "续期失败", e)
-            null
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
         }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        if (code == 401 || code == 403) {
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("HTTP $code")
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+        val data = o.optJSONObject("data")
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
+        val newToken = data.optString("access_token")
+        if (newToken.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
+        }
+        account.copy(
+            accessToken = newToken,
+            refreshToken = data.optString("refresh_token", account.refreshToken),
+            expiresAtMs = jwtExpiresAt(newToken) ?: account.expiresAtMs,
+            issuedAtMs = TimeSource.millis(),
+        )
     }
 
     /** 从 JWT 的 payload.exp 读过期时间（毫秒）。 */

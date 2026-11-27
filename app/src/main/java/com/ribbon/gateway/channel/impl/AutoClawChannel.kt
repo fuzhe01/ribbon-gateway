@@ -115,22 +115,27 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         val url = "$BASE$EP_CHAT"
         val payload = JSONObject(body.toString())
 
-        // 身份前缀：首条 system 必须以 IDENTITY_PREFIX 开头
+        // 身份前缀：上游要求首条 system 以 IDENTITY_PREFIX 开头，否则 406。
+        // 但 content 可能是数组（OpenAI 多模态格式），直接 put 会覆盖整个数组丢内容。
+        // 策略：只在「完全没有 system」时插入一条；已有 system 时不动它的内容。
         val msgs = payload.optJSONArray("messages") ?: org.json.JSONArray()
-        if (msgs.length() == 0 || msgs.getJSONObject(0).optString("role") != "system") {
+        val hasSystem = (0 until msgs.length()).any {
+            msgs.optJSONObject(it)?.optString("role") == "system"
+        }
+        if (!hasSystem) {
             msgs.put(0, JSONObject().put("role", "system").put("content", IDENTITY_PREFIX))
-        } else {
-            val first = msgs.getJSONObject(0)
-            val content = first.optString("content")
-            if (!content.startsWith(IDENTITY_PREFIX)) {
-                first.put("content", IDENTITY_PREFIX + content)
-            }
         }
         payload.put("messages", msgs)
 
-        // max_tokens 下限兜底：< 10000 上游回 406
-        val mt = payload.opt("max_tokens")
-        if (mt is Number && mt.toLong() in 1L until 10_000L) {
+        // max_tokens 下限兜底：< 10000 上游回 406。
+        // 归一化：Number / 字符串数字都处理；0 和负数也抬（上游同样拒）。
+        val mtRaw = payload.opt("max_tokens")
+        val mtVal = when (mtRaw) {
+            is Number -> mtRaw.toLong()
+            is String -> mtRaw.toLongOrNull()
+            else -> null
+        }
+        if (mtVal != null && mtVal < 10_000L) {
             payload.put("max_tokens", 10_000)
         }
 
@@ -195,23 +200,36 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             .headers(headers.toHeaders())
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
-        try {
-            val resp = Http.client.newCall(req).execute()
-            val text = resp.body?.string().orEmpty()
-            resp.close()
-            val o = JSONObject(text)
-            if (o.optInt("code") != 0) return@withContext null
-            val data = o.optJSONObject("data") ?: return@withContext null
-            account.copy(
-                accessToken = data.optString("access_token", account.accessToken),
-                refreshToken = data.optString("refresh_token", account.refreshToken),
-                expiresAtMs = data.optLong("expires_at", account.expiresAtMs),
-                issuedAtMs = TimeSource.millis(),
-            )
-        } catch (e: Exception) {
-            RLog.e("AutoClaw", "续期失败", e)
-            null
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            // 网络层失败 → 快速重试（60s）
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
         }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        // 凭据彻底失效 → 不重试，需用户重新登录
+        if (code == 401 || code == 403) {
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("HTTP $code")
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+        if (o.optInt("code") != 0) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("业务码 ${o.optInt("code")}: ${o.optString("message")}")
+        }
+        val data = o.optJSONObject("data")
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
+        val newToken = data.optString("access_token")
+        if (newToken.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
+        }
+        account.copy(
+            accessToken = newToken,
+            refreshToken = data.optString("refresh_token", account.refreshToken),
+            expiresAtMs = data.optLong("expires_at", account.expiresAtMs),
+            issuedAtMs = TimeSource.millis(),
+        )
     }
 
     override suspend fun credits(account: Account): Credits? = null  // TODO: 钱包接口

@@ -85,6 +85,10 @@ interface ChatChannel : Channel {
      * @param account 用哪个账号的凭据。
      * @param body OpenAI 格式的请求体，**已经是上游能接受的内容**（模型名、参数都已归一）。
      *             实现者不应再改写其中任何字段 —— 用户的参数就是用户的参数。
+     *
+     *             **例外**：渠道可因上游硬约束做最小改写（如 AutoClaw 要求 max_tokens≥10000、
+     *             首条 system 必须带身份前缀），但必须在代码里注释注明实测依据，
+     *             且只改「不改就必然失败」的字段，不改用户显式设置的值。
      * @return 成功时给出响应流；失败时给出结构化的错误。
      */
     suspend fun chat(account: Account, body: JSONObject): ChatResult
