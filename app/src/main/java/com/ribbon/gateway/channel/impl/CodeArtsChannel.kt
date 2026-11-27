@@ -77,12 +77,41 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     )
 
     /** 从 Account.extra 读出华为云三元组。所有请求共用这一个入口。 */
-    private fun credentialOf(account: Account): HuaweiSigner.Credential =
-        HuaweiSigner.Credential(
-            accessKey = account.extra.optString("ak"),
-            secretKey = account.extra.optString("sk"),
-            securityToken = account.extra.optString("st"),
-        )
+    /**
+     * 从账号里取出华为云三元组。
+     *
+     * ## 两个来源都要看
+     * 实测导入的账号把三元组存在 **accessToken 的 JSON 字符串里**：
+     * ```json
+     * {"nick":"CodeArts(G9MP3B)","st":"...","uid":"...","rt":"...",
+     *  "cv":"...","sk":"...","ak":"...","exp":"...","jwk":"...","cid":"..."}
+     * ```
+     * 而登录流程写的是 `extra` 里的 ak/sk/st。
+     *
+     * 只读 extra 会让导入的账号签名失败（全空 → 401），
+     * 所以两个地方都要查，extra 优先（那是新格式）。
+     */
+    private fun credentialOf(account: Account): HuaweiSigner.Credential {
+        val fromExtra = account.extra
+        if (fromExtra.optString("ak").isNotEmpty()) {
+            return HuaweiSigner.Credential(
+                accessKey = fromExtra.optString("ak"),
+                secretKey = fromExtra.optString("sk"),
+                securityToken = fromExtra.optString("st"),
+            )
+        }
+        // 回退：accessToken 是 JSON 时从中取
+        val tokenJson = runCatching { JSONObject(account.accessToken) }.getOrNull()
+        if (tokenJson != null) {
+            return HuaweiSigner.Credential(
+                accessKey = tokenJson.optString("ak"),
+                secretKey = tokenJson.optString("sk"),
+                securityToken = tokenJson.optString("st"),
+            )
+        }
+        // 都取不到：返回空三元组，调用方会拿到 401 并标失效
+        return HuaweiSigner.Credential("", "", "")
+    }
 
     override val id = "codearts"
     override val displayName = "CodeArts"
@@ -96,6 +125,9 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     private const val EP_ACTIVITIES = "/v1/ops/delivery"
     private const val EP_CLAIM = "/v1/ops/claim"
     private const val EP_CONFIRM = "/v1/ops/confirm"
+
+    /** 已领取/已到账/已消耗 —— 都算「今天领过了」。 */
+    private val CLAIMED_STATUSES = listOf("CLAIMED", "CONFIRMED", "CONSUMED")
 
     /** 总额指标名。其余三类是它的分项拆解，不重复计入总额。 */
     private const val TOTAL_CREDIT_METRIC = "usageTotalPackageCredit"
@@ -199,13 +231,33 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
      * - `code_verifier`：登录时的 PKCE 原值
      * - `dpop_private_key_jwk`：登录时生成的 P-256 私钥
      *
+     * ## 实测验证（2026-11-27）
+     *
+     * 手工构造 ES256 DPoP JWT 后请求 STS，服务端**接受签名**，
+     * 返回 `STS5.1806 invalid refresh token: 'the refresh token has been used'`。
+     *
+     * 这说明：
+     * 1. DPoP 签名协议实现正确（否则会报签名验证失败，不是 token 问题）
+     * 2. refresh_token 确实是一次性的 —— 已用过的立即作废
+     * 3. `STS5.1806` 这个错误码必须判为终态，不能重试
+     *
+     * 导入的账号里三元组的键名是 rt / cv / jwk（不是 extra 里的全名），
+     * 所以两个来源都要查。
+     *
      * 缺任何一个都返回 null（表示「无法续期」而非「失败」），
      * 让调度器跳过而不是反复重试。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        val refreshToken = account.extra.optString("refresh_token").ifEmpty { account.refreshToken }
+        // 三件套可能在两处：extra（登录时写的）或 accessToken 的 JSON（导入的账号）。
+        // 实测导入格式的键名不同：rt / cv / jwk。
+        val tokenJson = runCatching { JSONObject(account.accessToken) }.getOrNull()
+        val refreshToken = account.extra.optString("refresh_token")
+            .ifEmpty { tokenJson?.optString("rt").orEmpty() }
+            .ifEmpty { account.refreshToken }
         val codeVerifier = account.extra.optString("code_verifier")
+            .ifEmpty { tokenJson?.optString("cv").orEmpty() }
         val dpopJwk = account.extra.optString("dpop_private_key_jwk")
+            .ifEmpty { tokenJson?.optString("jwk").orEmpty() }
 
         if (refreshToken.isEmpty() || codeVerifier.isEmpty() || dpopJwk.isEmpty()) {
             RLog.w("CodeArts", "缺少续期三件套 refresh_token/code_verifier/dpop_jwk，跳过续期")
@@ -384,17 +436,36 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             ).execute()
             val actText = actResp.body?.string().orEmpty()
             actResp.close()
-            val items = JSONObject(actText).optJSONArray("items") ?: return@withContext null
+            // 实测：items 在 **data.items**，不在顶层。
+            // 响应：{"code":0,"message":"ok","data":{"channel":"IDE",
+            //        "serverTime":...,"items":[{"campaignId":34,
+            //        "type":"USER_LOGIN","title":"每日签到领100积分",
+            //        "claimable":false,"status":"CONFIRMED"}]}}
+            val actRoot = JSONObject(actText)
+            val items = actRoot.optJSONObject("data")?.optJSONArray("items")
+                ?: actRoot.optJSONArray("items")
+                ?: return@withContext CheckinResult.Failed("活动列表缺少 items")
 
             var activity: JSONObject? = null
             for (i in 0 until items.length()) {
-                val item = items.getJSONObject(i)
+                val item = items.optJSONObject(i) ?: continue
                 if (item.optString("type") == "USER_LOGIN") {
                     activity = item
                     break
                 }
             }
             if (activity == null) return@withContext CheckinResult.NotEligible("未找到每日签到活动")
+
+            // 实测字段：claimable 布尔 + status 字符串
+            // status: ELIGIBLE / CLAIMED / CONFIRMED / CONSUMED
+            if (!activity.optBoolean("claimable", false)) {
+                val status = activity.optString("status")
+                return@withContext if (status in CLAIMED_STATUSES) {
+                    CheckinResult.AlreadyClaimed
+                } else {
+                    CheckinResult.NotEligible("当前不可领取 status=" + status)
+                }
+            }
             if (!activity.optBoolean("claimable", false)) {
                 val status = activity.optString("status")
                 return@withContext if (status in listOf("CLAIMED", "CONFIRMED", "CONSUMED")) {
