@@ -1,0 +1,104 @@
+package com.ribbon.gateway.channel.impl
+
+import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ChatChannel
+import com.ribbon.gateway.channel.ChatResult
+import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.Credits
+import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.ErrorClassifier
+import com.ribbon.gateway.channel.ErrorKind
+import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.ChannelWithCapabilities
+import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.store.Account
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * WorkBuddy 国际版（腾讯）。
+ *
+ * 与 [WorkBuddyChannel]（国内版）同构，端点和账号体系独立。
+ * 国际版没有每日签到接口。
+ */
+object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+
+    override val capabilities = ChannelCapabilities(
+        checkin = CheckinCapability(daily = false),  // 国际版无签到
+        refresh = RefreshCapability(
+            supported = true, oneShot = false,
+            lifespanMs = 86400_000L, renewAtPercent = 50,
+            mode = RefreshCapability.RefreshMode.TOKEN,
+        ),
+        supportsCredits = true,
+        supportsStreaming = true,
+        stickySession = true,
+    )
+
+    override val id = "workbuddy"
+    override val displayName = "WorkBuddy 国际版"
+    override val vendor = "腾讯"
+    override val brandColor = 0xFF0B63CE
+    override val loginKind = Channel.LoginKind.BROWSER
+
+    private const val BASE = "https://www.workbuddy.ai"
+    private const val EP_CHAT = "/v2/plugin/chat/completions"
+
+    private fun headers(account: Account): Map<String, String> = mapOf(
+        "Content-Type" to "application/json",
+        "Accept" to "text/event-stream",
+        "Authorization" to "Bearer ${account.accessToken}",
+        "X-Domain" to "www.workbuddy.ai",
+    )
+
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
+        val url = "$BASE$EP_CHAT"
+        val raw = body.toString().toByteArray(Charsets.UTF_8)
+        val req = Request.Builder()
+            .url(url)
+            .headers(headers(account).toHeaders())
+            .post(raw.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val resp = Http.client.newCall(req).execute()
+                if (!resp.isSuccessful) {
+                    val text = resp.body?.string().orEmpty()
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code,
+                        kind = ErrorClassifier.classify(resp.code, text),
+                        message = "HTTP ${resp.code}: ${text.take(200)}",
+                        raw = text,
+                    )
+                }
+                val respBody = resp.body
+                if (respBody == null) {
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
+                }
+                ChatResult.Streaming(
+                    stream = respBody.byteStream(),
+                    contentType = resp.header("Content-Type"),
+                    headers = resp.headers.toMap(),
+                )
+            } catch (e: Exception) {
+                RLog.e("WorkBuddyIntl", "请求失败", e)
+                ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
+            }
+        }
+    }
+
+    override suspend fun credits(account: Account): Credits? = null
+    override suspend fun checkin(account: Account): CheckinResult? = null
+}

@@ -37,6 +37,7 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.MonkeyCodeIntlChannel)
         register(com.ribbon.gateway.channel.impl.QoderCNChannel)
         register(com.ribbon.gateway.channel.impl.MonkeyCodeChannel)
+        register(com.ribbon.gateway.channel.impl.WorkBuddyIntlChannel)
         register(com.ribbon.gateway.channel.impl.ZCodeChannel)
         register(com.ribbon.gateway.channel.impl.LobsteraiChannel)
         register(com.ribbon.gateway.channel.impl.QoderChannel)
