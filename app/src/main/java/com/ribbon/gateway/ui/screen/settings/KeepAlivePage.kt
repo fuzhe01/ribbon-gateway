@@ -479,7 +479,7 @@ private fun KaStatusCard(snap: KaSnapshot) {
             fontWeight = FontWeight.SemiBold,
         )
         Spacer(Modifier.height(StSpace.md))
-        checks.forEach { check -> KaCheckRow(check) }
+        for (check in checks) KaCheckRow(check)
     }
     Spacer(Modifier.height(StSpace.sm))
 }

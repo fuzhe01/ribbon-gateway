@@ -457,7 +457,7 @@ private fun DrawScope.drawFlow(
     }
 
     val columns: List<Int> = if (topo.hasGroups) listOf(0, 1, 2, 3) else listOf(1, 2, 3)
-    columns.forEach { col ->
+    for (col in columns) {
         val list = when (col) {
             0 -> topo.groups
             1 -> topo.providers

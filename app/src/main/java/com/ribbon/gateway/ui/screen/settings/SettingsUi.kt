@@ -218,7 +218,7 @@ internal fun StMetricRow(vararg pairs: Pair<String, String>) {
             .padding(top = StSpace.sm),
         horizontalArrangement = Arrangement.spacedBy(StSpace.md),
     ) {
-        pairs.forEach { (label, value) ->
+        for ((label, value) in pairs) {
             Column(
                 Modifier
                     .weight(1f)

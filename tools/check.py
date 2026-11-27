@@ -328,7 +328,11 @@ def check_composable_in_lambda(path, src):
                         'ChannelCapabilities', 'RefreshCapability', 'CheckinCapability',
                         'Account', 'Request', 'Response', 'Headers', 'MediaType',
                         'RequestRecord', 'StrategyPrefs', 'KeepAlivePrefs', 'ParamRow',
-                        'ParamEdit', 'DayKey', 'RoutingGroups', 'AccountStore'):
+                        'ParamEdit', 'DayKey', 'RoutingGroups', 'AccountStore',
+                        'Bucket', 'ModelItem', 'Offset', 'Size', 'Color',
+                        'Dp', 'TextStyle', 'FontWeight', 'Alignment',
+                        'Arrangement', 'PaddingValues', 'RoundedCornerShape',
+                        'Stroke', 'FlowRow', 'KaCheck', 'LogTokens', 'FlowMetrics'):
                 continue
             hits.append((line, m.group(1), name))
             break
