@@ -86,7 +86,8 @@ android {
 
     kotlin {
         compilerOptions {
-            jvmTarget = "17"
+            // Gradle 9 的 Property.assign 只收 JvmTarget，不收字符串
+            jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
         }
     }
 
