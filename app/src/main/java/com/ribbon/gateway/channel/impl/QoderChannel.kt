@@ -4,6 +4,7 @@ import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
