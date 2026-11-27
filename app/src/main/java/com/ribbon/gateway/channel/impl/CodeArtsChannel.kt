@@ -97,6 +97,18 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     private const val EP_CLAIM = "/v1/ops/claim"
     private const val EP_CONFIRM = "/v1/ops/confirm"
 
+    /** 总额指标名。其余三类是它的分项拆解，不重复计入总额。 */
+    private const val TOTAL_CREDIT_METRIC = "usageTotalPackageCredit"
+
+    /** 积分指标名 → 中文标签。 */
+    private fun creditMetricLabel(name: String): String = when (name) {
+        TOTAL_CREDIT_METRIC -> "总额度"
+        "usageBasicPackageCredit" -> "基础套餐"
+        "usageOnDemandPackageCredit" -> "按需付费"
+        "usageBonusPackageCredit" -> "赠送额度"
+        else -> name
+    }
+
     /**
      * SNAP 网关要求的额外头。
      *
@@ -290,35 +302,51 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             val text = resp.body?.string().orEmpty()
             resp.close()
 
-            val data = JSONObject(text).optJSONObject("data") ?: return@withContext null
-            val pkg = data.optJSONObject("package") ?: return@withContext null
+            // **实测：metrics 和 package 都在顶层，没有 data 包裹**。
+            // 顶层 keys: metrics / model_metrics / start_date / end_date /
+            //            package / show / is_teadmin / is_white_list
+            val root = JSONObject(text)
+            val pkg = root.optJSONObject("package") ?: return@withContext null
 
             val isCredit = pkg.optBoolean("is_credit_package", false)
             if (!isCredit) return@withContext null
 
-            // 解析积分包
-            val metrics = data.optJSONArray("metrics") ?: return@withContext null
+            // 实测四类积分包（全部是 usage*PackageCredit）：
+            //   usageTotalPackageCredit      总额   600.00 / 剩 599.98 / 用 0.02
+            //   usageBasicPackageCredit      基础   500.00 / 剩 500.00
+            //   usageOnDemandPackageCredit   按需     0
+            //   usageBonusPackageCredit      赠送   100.00 / 剩  99.98
+            //
+            // ⚠️ 只报 usageTotalPackageCredit 的 remain 作为总额 ——
+            // 其余三类是它的**分项拆解**，加起来会重复计算。
+            val metrics = root.optJSONArray("metrics") ?: return@withContext null
             var total = 0.0
             val packages = mutableListOf<CreditPackage>()
             for (i in 0 until metrics.length()) {
-                val m = metrics.getJSONObject(i)
+                val m = metrics.optJSONObject(i) ?: continue
                 val name = m.optString("name")
-                if (name.startsWith("usage") && name.contains("PackageCredit")) {
-                    val amount = m.optDouble("package_credit_amount", 0.0)
-                    val remain = m.optDouble("package_credit_remain", 0.0)
-                    if (amount > 0 || remain > 0) {
-                        total += remain
-                        packages.add(
-                            CreditPackage(
-                                name = name,
-                                remaining = remain,
-                                total = amount,
-                                used = m.optDouble("package_credit_used", 0.0),
-                                unit = "credit",
-                            )
-                        )
-                    }
-                }
+                if (!name.startsWith("usage") || !name.contains("PackageCredit")) continue
+
+                val amount = m.optDouble("package_credit_amount", 0.0)
+                val remain = m.optDouble("package_credit_remain", 0.0)
+                if (amount <= 0 && remain <= 0) continue
+
+                // 只有 Total 计入总额，其余是分项
+                if (name == TOTAL_CREDIT_METRIC) total = remain
+
+                packages.add(
+                    CreditPackage(
+                        name = creditMetricLabel(name),
+                        remaining = remain,
+                        total = amount,
+                        used = m.optDouble("package_credit_used", 0.0),
+                        unit = "credit",
+                    )
+                )
+            }
+            if (total <= 0 && packages.isNotEmpty()) {
+                // 兜底：没有 Total 条目时用分项之和
+                total = packages.sumOf { it.remaining }
             }
             Credits(total = total, unit = "credit", packages = packages)
         } catch (e: Exception) {
