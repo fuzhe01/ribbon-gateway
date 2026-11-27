@@ -1,5 +1,6 @@
 package com.ribbon.gateway.ui
 
+import org.json.JSONObject
 import kotlinx.coroutines.launch
 import android.app.Activity
 import androidx.compose.runtime.Composable
@@ -130,11 +131,29 @@ private fun parseBrowserLogin(channel: Channel, callbackUrl: String): Account? {
         RLog.w("Login", "${channel.id} 登录回调里没拿到凭据")
         return null
     }
+    val extra = JSONObject()
+
+    // CodeArts 续期需要 DPoP 三件套：refresh_token + code_verifier + 私钥 JWK。
+    // 登录时就要生成并持久化，否则 refresh() 拿不到材料会跳过续期，
+    // 凭据 2 小时后静默过期。
+    if (channel.id == "codearts") {
+        runCatching {
+            val dpop = com.ribbon.gateway.channel.auth.DPop.generateKeyPair()
+            val pkce = com.ribbon.gateway.channel.auth.DeviceCodeFlow.createPkce()
+            extra.put("dpop_private_key_jwk", dpop.privateKeyJwk)
+            extra.put("code_verifier", pkce.verifier)
+            RLog.i("Login", "CodeArts DPoP 密钥对已生成")
+        }.onFailure {
+            RLog.e("Login", "CodeArts DPoP 生成失败，续期将不可用", it)
+        }
+    }
+
     return Account(
         uid = "login-${System.currentTimeMillis()}",
         provider = channel.id,
         nickname = channel.displayName,
         accessToken = token,
+        extra = extra,
     )
 }
 
