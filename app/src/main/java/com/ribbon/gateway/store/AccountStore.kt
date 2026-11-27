@@ -130,7 +130,6 @@ class AccountStore(private val pool: AccountPool) {
                     acc.copy(
                         credits = info.total,
                         creditsCheckedAtMs = now,
-                        creditFailed = false,
                         // 同时写结构化快照，界面读它展示分项
                         creditDetail = CreditSummary(
                             total = info.total,
@@ -152,7 +151,6 @@ class AccountStore(private val pool: AccountPool) {
             } else {
                 pool.put(
                     acc.copy(
-                        creditFailed = true,
                         creditDetail = CreditSummary(failed = true, atMs = now),
                     )
                 )

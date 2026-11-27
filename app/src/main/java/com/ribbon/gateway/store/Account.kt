@@ -91,8 +91,13 @@ data class Account(
     /** 额度汇总快照。null 表示从未查询过。 */
     val creditDetail: CreditSummary? = null,
 
-    /** 上次额度查询是否失败。 */
-    val creditFailed: Boolean = false,
+    /**
+     * 上次额度查询是否失败。
+     *
+     * **派生自 [creditDetail]**，不是独立存储 —— 两个地方存同一件事
+     * 迟早会不一致。持久化时也不再写 `credit_failed` 键。
+     */
+    val creditFailed: Boolean get() = creditDetail?.failed == true,
 
     /** 刷新令牌到期时间（毫秒）。0 = 无刷新令牌。 */
     val refreshExpiresAtMs: Long = 0L,
@@ -215,7 +220,6 @@ data class Account(
         put("label", label)
         put("last_error_msg", lastErrorMsg)
         put("last_error_kind", lastErrorKind)
-        put("credit_failed", creditFailed)
         put("refresh_expires_at", refreshExpiresAtMs)
         put("risk_active", riskFlagged)
         put("risk_clear_at", riskClearAt)
@@ -254,7 +258,6 @@ data class Account(
             lastErrorMsg = o.optString("last_error_msg"),
             lastErrorKind = o.optString("last_error_kind"),
             creditDetail = o.optJSONObject("credit_detail")?.let { CreditSummary.fromJson(it) },
-            creditFailed = o.optBoolean("credit_failed", false),
             refreshExpiresAtMs = o.optLong("refresh_expires_at", 0L),
             riskFlagged = o.optBoolean("risk_active", false),
             riskClearAt = o.optLong("risk_clear_at", 0L),
