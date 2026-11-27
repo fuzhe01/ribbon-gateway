@@ -13,6 +13,7 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -59,11 +60,41 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override val brandColor = 0xFF0A7AFF
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://copilot.tencent.com"
-    private const val EP_CHAT = "/v2/plugin/chat/completions"
-    private const val EP_REFRESH = "/v2/plugin/auth/token/refresh"
-    private const val UA = "CodeBuddyIDE/1.106.1"
-    private const val DOMAIN = "copilot.tencent.com"
+    /** 主域名。可调参：上游换域名时改 `host` 即可。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://copilot.tencent.com")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v2/plugin/chat/completions")
+
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
+            "/v2/plugin/auth/token/refresh")
+
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "CodeBuddyIDE/1.106.1")
+
+    /**
+     * `X-Domain` 头的值。
+     *
+     * **从 [BASE] 派生而不是独立常量**：这两处必须是同一个域名，
+     * 分开写会出现「改了 BASE 忘了改 DOMAIN」→ 上游 403
+     * （实测缺这个头或值不对都返回 403）。
+     */
+    private val DOMAIN: String
+        get() = BASE.removePrefix("https://").removePrefix("http://").trimEnd('/')
+
+    private val EP_USER_RESOURCE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/v2/billing/meter/get-user-resource")
+
+    private val EP_CHECKIN_STATUS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
+            "/v2/billing/meter/checkin-activity-status")
+
+    private val EP_CHECKIN_CLAIM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/v2/billing/meter/daily-checkin")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
@@ -185,7 +216,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
      * 总积分 = 所有 active 包的剩余量之和。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/v2/billing/meter/get-user-resource"
+        val url = BASE + EP_USER_RESOURCE
         val headers = billingHeaders(account)
         val req = Request.Builder()
             .url(url)
@@ -264,7 +295,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
             // ① 查活动状态
-            val statusUrl = "$BASE/v2/billing/meter/checkin-activity-status"
+            val statusUrl = BASE + EP_CHECKIN_STATUS
             val statusReq = Request.Builder()
                 .url(statusUrl)
                 .headers(billingHeaders(account).toHeaders())
@@ -293,7 +324,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             }
 
             // ② 领取
-            val claimUrl = "$BASE/v2/billing/meter/daily-checkin"
+            val claimUrl = BASE + EP_CHECKIN_CLAIM
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(billingHeaders(account).toHeaders())
