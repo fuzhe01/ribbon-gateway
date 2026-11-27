@@ -512,7 +512,7 @@ private fun subtitle(id: String, items: List<ModelItem>?, loading: Boolean): Str
     if (items == null) return "渠道：" + name
     // 2026-11-26 用户裁决：副标题统一「渠道：X · N 个模型」。
     // 「由「模型设置」决定（N 个在使用）」与 buddy 的缓存说明长句全删 —— 解释性文字不占展示位。
-    return "渠道：" + name + " · " + items.size + " 个模型"
+    return "渠道：" + name + " · " + items.size + " 个模型 · 长按同步可校验"
 }
 
 @Composable
