@@ -129,9 +129,12 @@ internal fun KeepAliveScreen(onBack: () -> Unit) {
         StNote("忽略电池优化、自启动两项都放行后，锁屏也能持续接收请求。")
         // 国产 ROM 的第二层权限：AOSP 的 SYSTEM_ALERT_WINDOW 只是门槛，
         // 厂商还有自己的开关，API 查不到，只能提示用户手动确认。
-        if (snap.overlay && !snap.floatingRunning) {
-            StNote("本机型可能还需在系统设置里额外允许「后台弹出界面」或" +
-                "「应用启动管理」—— 各厂商名称不同，AOSP 权限已授予时仍可能被拦。")
+        // 服务在跑但窗没挂上 = 系统层面授权了、addView 却失败，
+        // 这正是国产 ROM 第二层权限在拦的典型症状。
+        if (snap.floatingRunning && !snap.overlayAttached) {
+            StNote("悬浮窗未能挂上：系统已授权但被拦截。请到系统设置的" +
+                "「后台弹出界面」或「应用启动管理」里允许本应用 —— " +
+                "各厂商名称不同。当前已降级为纯前台服务，网关照常运行。")
         }
         StNote("「当前保活状态」只算上面这 5 项基础检查；CPU 唤醒锁、熄屏 WiFi、" +
             "定时唤醒、自启动管理属于增强项，不影响那个分数。")
@@ -387,6 +390,8 @@ private class KaSnapshot(
     val battery: Boolean,
     val notif: Boolean,
     val floatingRunning: Boolean,
+    /** 悬浮窗是否真的挂上了（有权限且 addView 成功）。 */
+    val overlayAttached: Boolean,
     val overlay: Boolean,
     val floatingIntent: Boolean,
 
@@ -434,7 +439,8 @@ private fun KaStatusCard(snap: KaSnapshot) {
         KaCheck(
             label = "隐形保活",
             state = when {
-                snap.floatingRunning -> "已开"
+                snap.floatingRunning && snap.overlayAttached -> "已开"
+                snap.floatingRunning -> "降级"
                 snap.floatingIntent -> "启动中"
                 else -> "未开"
             },
@@ -512,6 +518,7 @@ private fun readSnapshot(context: Context): KaSnapshot = KaSnapshot(
     battery = kaIgnoringBattery(context),
     notif = kaHasNotificationPermission(context),
     floatingRunning = FloatingService.isRunning,
+    overlayAttached = FloatingService.overlayAttached,
     floatingIntent = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_FLOATING, false),
     gatewayRunning = GatewayService.isRunning(),
     wakelock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WAKELOCK, true),
