@@ -180,7 +180,7 @@ object MagicrewIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWit
                 }
                 val list = buildList {
                     for (i in 0 until arr.length()) {
-                        val v = arr.optJSONObject(i)?.optString("value")
+                        val v = arr.optJSONObject(i)?.optString("value").orEmpty()
                         if (v.isNotEmpty()) add(v)
                     }
                 }
@@ -222,7 +222,7 @@ object MagicrewIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWit
     /** 把上游的积分字段读成数字；读不到返回 null。 */
     private fun parsePoints(v: Any?): Double? {
         val s = when (v) {
-            is Number -> return if (v.isFinite()) v.toDouble() else null
+            is Number -> return if (Double.isFinite(v.toDouble())) v.toDouble() else null
             is String -> v
             else -> return null
         }

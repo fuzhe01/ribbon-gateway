@@ -36,6 +36,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
+import java.security.MessageDigest
 
 /**
  * MiniMax Code。
@@ -183,7 +184,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val fromClient = body?.optString("prompt_cache_key").orEmpty().trim()
         if (fromClient.isNotEmpty()) return fromClient
         val seed = account.uid.ifEmpty { account.extra.optString("uid") }
-            .ifEmpty { "magpie-" + Long.toHexString(TimeSource.millis()) }
+            .ifEmpty { "magpie-" + java.lang.Long.toHexString(TimeSource.millis()) }
         val d = MessageDigest.getInstance("MD5").digest("mavis-session|$seed".toByteArray(Charsets.UTF_8))
         return "magpie-" + d.joinToString("") { "%02x".format(it) }
     }

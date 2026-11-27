@@ -488,7 +488,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             while (true) {
                 val req = Request.Builder()
                     .url(url)
-                    .headers(llmHeaders(creds, slot, ids).toHeaders())
+                    .headers(llmHeaders(creds, slot, ids))
                     .post(body.toString().toRequestBody(JSON))
                     .build()
                 val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->
@@ -749,7 +749,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         val payload = "{}"
         val req = Request.Builder()
             .url(BASE + EP_CREDITS)
-            .headers(businessHeaders(creds, payload).toHeaders())
+            .headers(businessHeaders(creds, payload))
             .post(payload.toRequestBody(JSON))
             .build()
         val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->

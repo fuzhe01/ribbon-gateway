@@ -722,7 +722,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private suspend fun exchangeSessionForKey(cookie: String): Pair<String, String>? {
         val res = platformCall(cookie, EP_EXCHANGE_KEY, "POST", JSONObject())
         if (!res.ok) {
-            RLog.e("MonkeyCode", "换网关 Key 失败", res.error)
+            RLog.e("MonkeyCode", "换网关 Key 失败：${res.error}")
             return null
         }
         val apiKey = res.data?.optString("api_key").orEmpty().trim()
@@ -748,7 +748,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private suspend fun captchaToken(): String? {
         val res = platformCall("", EP_CHALLENGE, "POST", JSONObject())
         if (!res.ok) {
-            RLog.e("MonkeyCode", "获取验证题失败", res.error)
+            RLog.e("MonkeyCode", "获取验证题失败：${res.error}")
             return null
         }
         val token = res.data?.optString("token").trim()
@@ -769,7 +769,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             JSONObject().put("token", token).put("solutions", JSONArray(solutions)),
         )
         if (!redeem.ok) {
-            RLog.e("MonkeyCode", "提交验证答案失败", redeem.error)
+            RLog.e("MonkeyCode", "提交验证答案失败：${redeem.error}")
             return null
         }
         val captchaToken = redeem.data?.optString("token").trim()
@@ -792,7 +792,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             return null
         }
         if (!res.ok) {
-            RLog.e("MonkeyCode", "登录失败", res.error)
+            RLog.e("MonkeyCode", "登录失败：${res.error}")
             return null
         }
         val wanted = SESSION_COOKIE

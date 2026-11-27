@@ -230,7 +230,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val callbackPrefix: String,
         val port: Int,
         val pkce: Pkce.Pair,
-        val dpop: DPoP.KeyPairJwk,
+        val dpop: DPop.KeyPairJwk,
         val ticketId: String,
     )
 
