@@ -258,7 +258,8 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             ecSpec,
         )
         val kf = java.security.KeyFactory.getInstance("EC")
-        val keyPair = KeyPair(kf.generatePrivate(privSpec), kf.generatePublic(pubSpec))
+        // java.security.KeyPair 的构造器是 (PublicKey, PrivateKey)，公钥在前。
+        val keyPair = KeyPair(kf.generatePublic(pubSpec), kf.generatePrivate(privSpec))
         return com.ribbon.gateway.channel.auth.DPop.KeyPairJwk(
             keyPair = keyPair,
             privateKeyJwk = jwkJson,

@@ -232,7 +232,7 @@ class FloatingService : Service() {
     }
 
     private fun buildNotification(): Notification {
-        val openIntent = Intent(this, ui.MainActivity::class.java)
+        val openIntent = Intent(this, com.ribbon.gateway.ui.MainActivity::class.java)
         val pi = PendingIntent.getActivity(
             this, 0, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,

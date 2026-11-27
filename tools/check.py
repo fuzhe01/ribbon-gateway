@@ -137,6 +137,24 @@ def check_fq_names():
     return sorted(set(bad))
 
 
+# ── 检查 6：object 内不能有 private companion object ────────────────
+#
+# 犯过 1 次（ClineChannel / GeminiChannel）。Kotlin 里 object 的成员访问
+# 会经过 Companion，companion 私有化后**外部访问该 object 本身也连带失败**。
+#
+# 后果极重：ChannelRegistry 注册这两个渠道失败 →
+# ChannelRegistry.of() 全部 Unresolved → 下游 100 多个连锁错误。
+def check_private_companion():
+    bad = []
+    for f in kt_files():
+        t = f.read_text()
+        for m in re.finditer(r"^object\s+(\w+)", t, re.M):
+            tail = t[m.end():m.end() + 8000]
+            if re.search(r"\n\s*private companion object", tail):
+                bad.append(f"{f.name}: object {m.group(1)}")
+    return bad
+
+
 def main():
     checks = [
         ("data class 主构造内 get()", check_ctor_get),
@@ -144,6 +162,7 @@ def main():
         ("import 包名错配", check_imports),
         ("跨包全限定名错配", check_fq_names),
         ("中文文案括号", check_cn_parens),
+        ("object 内 private companion", check_private_companion),
     ]
     failed = False
     for title, fn in checks:

@@ -169,14 +169,12 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
-    companion object {
-        /**
-         * 上游余额的缩放因子。对照 pack.js 的 `CLINE_BALANCE_SCALE = 1e5`
-         * （cline-credits.ts：`rawBalance / CLINE_BALANCE_SCALE`）。
-         *
-         * ⚠️ 不是 1：上游返回的是**十万分之一美元**的整数计数，
-         * 除以 1e5 才是 USD。写成 1 会让 $12.34 显示成 $1,234,000。
-         */
-        const val BALANCE_SCALE = 1e5
-    }
+    /**
+     * 上游余额的缩放因子。对照 pack.js 的 `CLINE_BALANCE_SCALE = 1e5`
+     * （cline-credits.ts：`rawBalance / CLINE_BALANCE_SCALE`）。
+     *
+     * ⚠️ 不是 1：上游返回的是**十万分之一美元**的整数计数，
+     * 除以 1e5 才是 USD。写成 1 会让 $12.34 显示成 $1,234,000。
+     */
+    const val BALANCE_SCALE = 1e5
 }

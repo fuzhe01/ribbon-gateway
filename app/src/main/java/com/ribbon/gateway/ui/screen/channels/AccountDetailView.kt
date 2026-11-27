@@ -383,63 +383,36 @@ internal fun packageRows(
     nowMs: Long,
 ): List<Pair<String, String>> {
     val rows = mutableListOf<Pair<String, String>>()
-    val unit = p.unitType?.takeIf { it.isNotEmpty() }?.let { " " + it } ?: ""
+    val unit = p.unit.takeIf { it.isNotEmpty() }?.let { " " + it } ?: ""
     fun num(v: Double) = chNumExact(v) + unit
 
-    val remain = when {
-        p.totalRemain != 0.0 -> p.totalRemain
-        p.cycleRemain != 0.0 -> p.cycleRemain
-        else -> null
+    // CreditSummary.Package 只有 5 个字段：name / remaining / total / used / unit。
+    // 旧项目的双轨命名（totalRemain/cycleRemain/poolRemain）已随 d15f55c 统一，
+    // 这里不再保留别名 —— 双轨迟早不一致。
+    rows.add("剩余" to num(p.remaining))
+    if (p.total > 0) {
+        rows.add("已用" to (num(p.used) + " / " + num(p.total)))
     }
-    if (remain != null) rows.add("剩余" to num(remain))
-
-    val used = p.usedAmount
-    val total = p.totalAmount
-    if (used != null && total != null) {
-        rows.add("已用" to (num(used) + " / " + num(total)))
-    }
-
-    val exp = p.expiredTimeMs
-    if (exp != null) {
-        rows.add("到期" to chDate(exp))
-        val remainMs = exp - nowMs
-        val days = remainMs / 86_400_000L
-        rows.add(
-            "剩余天数" to when {
-                remainMs <= 0 -> "已过期"
-                days >= 1 -> days.toString() + " 天"
-                else -> (remainMs / 3_600_000L).coerceAtLeast(0).toString() + " 小时"
-            }
-        )
-    }
-    p.cycleStartMs?.let { rows.add("周期开始" to chDate(it)) }
-    p.cycleEndMs?.let { rows.add("周期结束" to chDate(it)) }
-    p.packageStatus?.takeIf { it.isNotEmpty() }?.let { rows.add("状态" to it) }
-    if (p.poolRemain != 0.0) rows.add("额度池剩余" to num(p.poolRemain))
-    if (p.permanent) rows.add("类型" to "永久额度")
-    if (!p.active) rows.add("提示" to "该额度未生效")
+    if (p.name.isNotEmpty()) rows.add("名称" to p.name)
     return rows
 }
 
 internal fun packageProgress(p: Channel.CreditPackage): Pair<Float, String>? {
-    val used = p.usedAmount ?: return null
-    val total = p.totalAmount ?: return null
-    if (total <= 0) return null
-    val ratio = (used / total).toFloat()
-    val pct = (ratio * 100).toInt().coerceIn(0, 100)
+    if (p.total <= 0) return null
+    val ratio = (p.used / p.total).toFloat().coerceIn(0f, 1f)
+    val pct = (ratio * 100).toInt()
     return ratio to ("已用 " + pct + "%")
 }
 
-internal fun isDeadPackage(p: Channel.CreditPackage, nowMs: Long): Boolean {
-    val exp = p.expiredTimeMs
-    if (exp != null && exp > 0 && nowMs >= exp) return true
-    val noRemain = p.totalRemain <= 0.0 && p.cycleRemain <= 0.0
-    val ce = p.cycleEndMs
-    if (ce != null && ce > 0 && nowMs >= ce && noRemain) return true
-    if (noRemain && (p.totalAmount ?: 0.0) > 0.0) return true
-    if (!p.active && noRemain) return true
-    return false
-}
+/**
+ * 该额度包是否已耗尽。
+ *
+ * 判据：剩余 <= 0，且有总量记录（total > 0）。
+ * 没有总量记录的包（上游只给剩余不给总量）不判死 ——
+ * 那种情况下 remaining=0 可能只是没查到，不代表用完了。
+ */
+internal fun isDeadPackage(p: Channel.CreditPackage, nowMs: Long): Boolean =
+    p.total > 0 && p.remaining <= 0.0
 
 private fun copyToClipboard(context: Context, text: String) {
     runCatching {
