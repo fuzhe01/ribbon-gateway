@@ -26,6 +26,7 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.LoomyChannel)
         register(com.ribbon.gateway.channel.impl.MiniMaxChannel)
         register(com.ribbon.gateway.channel.impl.ClineChannel)
+        register(com.ribbon.gateway.channel.impl.GeminiChannel)
         register(com.ribbon.gateway.channel.impl.LobsteraiChannel)
         register(com.ribbon.gateway.channel.impl.QoderChannel)
         register(com.ribbon.gateway.channel.impl.RaccoonChannel)
