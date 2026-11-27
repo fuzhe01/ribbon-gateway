@@ -13,6 +13,7 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -112,8 +113,9 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val loginKind = Channel.LoginKind.DEVICE_CODE
     override val defaultModel = "qoder-default"
 
-    /** 对话网关。 */
-    private const val BASE = "https://gateway.qoder.com.cn"
+    /** 对话网关。可调参：上游换域名时改 `host` 即可。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://gateway.qoder.com.cn")
 
     /**
      * SASH 接口域名。
@@ -124,20 +126,59 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      * - `gateway.qoder.com.cn` → 404（那是对话网关）
      * - `qoder.com.cn` → 401 `missing cookie header`（要阿里系签名）
      * - `openapi.qoder.com.cn` → **200，可用**
+     *
+     * 走 `authHost` 键：同渠道两个域名，必须能各改各的。
      */
-    private const val SASH = "https://openapi.qoder.com.cn"
+    private val SASH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://openapi.qoder.com.cn")
 
     /** 移动端 UA。实测续期和 SASH 接口都认这个。 */
-    private const val UA = "okhttp/4.12.0 QoderCNMobile/0.11.0"
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "okhttp/4.12.0 QoderCNMobile/0.11.0")
 
-    /** 登录用的 client_id。实测抓包值，所有 Qoder 客户端共用。 */
-    private const val LOGIN_CLIENT_ID = "c23680aa-aa43-4e55-9a1e-146c6d752cdd"
+    /**
+     * 登录用的 client_id。实测抓包值，所有 Qoder 客户端共用。
+     *
+     * 上游换注册应用时改这里，不必发版。
+     */
+    private val LOGIN_CLIENT_ID: String
+        get() = ChannelTuning.str(id, "loginClientId", "c23680aa-aa43-4e55-9a1e-146c6d752cdd")
 
     /** 登录页面域名。注意这里用 qoder.com.cn 而不是 openapi。 */
-    private const val WEB = "https://qoder.com.cn"
+    private val WEB: String
+        get() = ChannelTuning.str(id, "webHost", "https://qoder.com.cn")
 
     /** 移动端 SSO 回调 scheme。 */
-    private const val REDIRECT_URI = "qoder-mobile://sso/callback"
+    private val REDIRECT_URI: String
+        get() = ChannelTuning.str(id, "redirectUri", "qoder-mobile://sso/callback")
+
+    // ── 端点路径（可调参）──────────────────────────────────────────
+
+    private val EP_CHAT_PATH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+
+    private val EP_USAGE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/sash/api/v2/me/usage")
+
+    private val EP_CAMPAIGNS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
+            "/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT")
+
+    private val EP_CAMPAIGN_CLAIM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/sash/api/v1/me/campaigns/{id}/claim")
+
+    private val EP_NOTIFICATION_READ: String
+        get() = ChannelTuning.str(id, "epNotifRead", "/sash/api/v1/me/notifications/{id}/read")
+
+    private val EP_REFRESH_PATH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/api/v1/deviceToken/refresh")
+
+    private val EP_LOGIN_INIT: String
+        get() = ChannelTuning.str(id, "epLoginInit", "/app/auth/aliyun/init")
+
+    private val EP_LOGIN_CALLBACK: String
+        get() = ChannelTuning.str(id, "epLoginCallback", "/app/auth/aliyun/callback")
 
     /**
      * 发起登录：拿 state / nonce，并拼出 SSO 授权 URL。
@@ -159,7 +200,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             .put("redirect_uri", REDIRECT_URI)
             .toString()
         val req = Request.Builder()
-            .url("$WEB/app/auth/aliyun/init")
+            .url(WEB + EP_LOGIN_INIT)
             .headers(
                 mapOf(
                     "Content-Type" to "application/json; charset=utf-8",
@@ -214,7 +255,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     fun exchangeLoginCode(code: String, state: String, nickname: String): Account? {
         val body = JSONObject().put("code", code).put("state", state).toString()
         val req = Request.Builder()
-            .url("$WEB/app/auth/aliyun/callback?client_id=" + LOGIN_CLIENT_ID)
+            .url(WEB + EP_LOGIN_CALLBACK + "?client_id=" + LOGIN_CLIENT_ID)
             .headers(
                 mapOf(
                     "Content-Type" to "application/json; charset=utf-8",
@@ -260,17 +301,33 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     /** 活动/签到用的 cosy-clienttype。实测与额度查询不同。 */
     private const val CLIENT_TYPE_CAMPAIGN = 12
-    private const val EP_CHAT = "/v1/chat/completions"
+
+    /**
+     * 对话请求的 UA。
+     *
+     * 与 [UA]（移动端 `okhttp/...`）不同：对话网关认裸 `qoder`，
+     * 换成移动端 UA 会被判客户端类型不符。所以单独一个键。
+     */
+    private val CHAT_UA: String
+        get() = ChannelTuning.str(id, "ua.chat", "qoder")
+
+    /** cosy 协议版本。上游按它决定字段集，改错会被判协议不兼容。 */
+    private val COSY_VERSION: String
+        get() = ChannelTuning.str(id, "cosyVersion", "0.11.0")
+
+    /** 声明自己是什么机器。上游据此决定下发哪套能力。 */
+    private val COSY_MACHINE_OS: String
+        get() = ChannelTuning.str(id, "cosyMachineOs", "android")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
         "Accept" to "text/event-stream",
         "Authorization" to "Bearer ${account.accessToken}",
-        "User-Agent" to "qoder",
+        "User-Agent" to CHAT_UA,
     )
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$BASE$EP_CHAT"
+        val url = BASE + EP_CHAT_PATH
         val raw = body.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
@@ -323,7 +380,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      * 每个 quota 字段含 total / used / remaining / unit。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$SASH/sash/api/v2/me/usage"
+        val url = SASH + EP_USAGE
         try {
             val req = Request.Builder()
                 .url(url)
@@ -390,7 +447,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
-            val listUrl = "$SASH/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT"
+            val listUrl = SASH + EP_CAMPAIGNS
             val listReq = Request.Builder()
                 .url(listUrl)
                 .headers(sashHeaders(account, CLIENT_TYPE_CAMPAIGN).toHeaders())
@@ -428,7 +485,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             // 领取
             val campaignId = target.optString("campaignId").ifEmpty { target.optString("id") }
             if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 campaignId")
-            val claimUrl = "$SASH/sash/api/v1/me/campaigns/$campaignId/claim"
+            val claimUrl = SASH + EP_CAMPAIGN_CLAIM.replace("{id}", campaignId)
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(sashHeaders(account, CLIENT_TYPE_CAMPAIGN).toHeaders())
@@ -464,7 +521,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             // **失败不影响签到结果** —— 这只是消红点，
             // 拿它把「签到成功」变成「签到失败」是错的。
             runCatching {
-                val readUrl = "$SASH/sash/api/v1/me/notifications/" + campaignId + "/read"
+                val readUrl = SASH + EP_NOTIFICATION_READ.replace("{id}", campaignId)
                 val readReq = Request.Builder()
                     .url(readUrl)
                     .headers(sashHeaders(account, CLIENT_TYPE_CAMPAIGN).toHeaders())
@@ -513,7 +570,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             RLog.w("Qoder", "无 refresh_token，跳过续期")
             return@withContext null
         }
-        val url = "$SASH/api/v1/deviceToken/refresh"
+        val url = SASH + EP_REFRESH_PATH
         val body = JSONObject().put("refresh_token", rt).toString()
 
         val req = Request.Builder()
@@ -589,8 +646,8 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     private fun sashHeaders(account: Account, clientType: Int): Map<String, String> = mapOf(
         "Authorization" to "Bearer ${account.accessToken}",
         "cosy-clienttype" to clientType.toString(),
-        "cosy-version" to "0.11.0",
-        "cosy-machineos" to "android",
-        "User-Agent" to "okhttp/4.12.0 QoderCNMobile/0.11.0",
+        "cosy-version" to COSY_VERSION,
+        "cosy-machineos" to COSY_MACHINE_OS,
+        "User-Agent" to UA,
     )
 }
