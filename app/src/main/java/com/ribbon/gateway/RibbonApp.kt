@@ -28,6 +28,7 @@ class RibbonApp : Application() {
         // 数据层初始化
         com.ribbon.gateway.data.DailyLogStore.attach(File(filesDir, "stats").also { it.mkdirs() })
         com.ribbon.gateway.data.RoutingGroups.attach(groups)
+        com.ribbon.gateway.data.ModelProbe.attach(File(filesDir, "stats"))
         val router = com.ribbon.gateway.server.Router(pool)
         val forwarder = com.ribbon.gateway.server.Forwarder()
         gateway = com.ribbon.gateway.server.GatewayServer(pool, router, forwarder)
