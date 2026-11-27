@@ -47,7 +47,11 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log || true
+          # 把错误写到步骤摘要，这样即使日志下载失败也能看到
+          echo "## 编译输出（错误行）" >> $GITHUB_STEP_SUMMARY
+          grep -E '^e:|FAILURE|error:|Unresolved' build.log | head -50 >> $GITHUB_STEP_SUMMARY || true
+          grep -q 'BUILD SUCCESSFUL' build.log || exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
