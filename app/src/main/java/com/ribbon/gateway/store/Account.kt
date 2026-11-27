@@ -88,8 +88,8 @@ data class Account(
     /** 上次错误类型（[com.ribbon.gateway.channel.ErrorKind] 的名字）。空 = 未判定。 */
     val lastErrorKind: String = "",
 
-    /** 额度详情的 JSON（各渠道格式不同，UI 自己解释）。 */
-    val creditDetail: JSONObject = JSONObject(),
+    /** 额度汇总快照。null 表示从未查询过。 */
+    val creditDetail: CreditSummary? = null,
 
     /** 上次额度查询是否失败。 */
     val creditFailed: Boolean = false,
@@ -217,7 +217,7 @@ data class Account(
         put("rate_limited_until", rateLimitedUntilMs)
         put("last_known_page_url", lastKnownPageUrl)
         put("enterprise_id", enterpriseId)
-        if (creditDetail.length() > 0) put("credit_detail", creditDetail)
+        creditDetail?.let { put("credit_detail", it.toJson()) }
         checkinInfo?.let { put("checkin_info", it.toJson()) }
         if (modelCooldown.length() > 0) put("model_cooldown", modelCooldown)
         if (knownModels.isNotEmpty()) put("known_models", org.json.JSONArray(knownModels))
@@ -244,7 +244,7 @@ data class Account(
             label = o.optString("label"),
             lastErrorMsg = o.optString("last_error_msg"),
             lastErrorKind = o.optString("last_error_kind"),
-            creditDetail = o.optJSONObject("credit_detail") ?: JSONObject(),
+            creditDetail = o.optJSONObject("credit_detail")?.let { CreditSummary.fromJson(it) },
             creditFailed = o.optBoolean("credit_failed", false),
             refreshExpiresAtMs = o.optLong("refresh_expires_at", 0L),
             riskFlagged = o.optBoolean("risk_active", false),

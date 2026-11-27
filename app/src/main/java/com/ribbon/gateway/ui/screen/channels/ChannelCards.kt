@@ -348,8 +348,8 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
     // 且本地扣减入口（deductTokensOnSuccess）也已一并删除 —— 现在所有渠道的 credits
     // 都只在上游实测时更新，直接展示 creditDetail 即可，不存在「估算值」这种状态。
     if (d != null) {
-        val usable = d.packages.filter { it.active && it.totalRemain > 0 }
-        val poolLeft = d.packages.filter { it.active }.sumOf { it.poolRemain }
+        val usable = d.packages.filter { it.remaining > 0 }
+        val poolLeft = d.packages.sumOf { it.remaining }
         val note = when {
             usable.size == 1 -> usable[0].name
             usable.isNotEmpty() -> usable.size.toString() + " 个可用套餐"
