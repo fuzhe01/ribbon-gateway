@@ -17,6 +17,7 @@ import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.RefreshFailure
 import com.ribbon.gateway.channel.auth.BuddyLogin
 import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -35,7 +36,8 @@ import org.json.JSONObject
  * 与 [WorkBuddyChannel]（国内版）同构，端点 `www.workbuddy.ai`、账号体系独立。
  * 国际版没有每日签到接口。
  */
-object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false),  // 国际版无签到
@@ -65,6 +67,12 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
     /** 授权登录协议，端点由 [BuddyLogin] 按 provider 取。 */
     val loginProtocol: OAuthProtocol
         get() = BuddyLogin.oauthProtocol(id)
+
+    /** OAuth 入口：打开授权页，流程交给 [loginProtocol]。 */
+    override suspend fun start(): OAuthStart = loginProtocol.start()
+
+    /** OAuth 完成：用回调内容换账号。 */
+    override suspend fun complete(payload: String?): Account? = loginProtocol.complete(payload)
 
     /** 主域名。可调参。 */
     private val BASE: String

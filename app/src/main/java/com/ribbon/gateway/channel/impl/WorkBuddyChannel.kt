@@ -16,6 +16,7 @@ import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.BuddyLogin
 import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -42,7 +43,8 @@ import org.json.JSONObject
  * 3. **JWT 过期时间**：从 access_token 的 payload.exp 读
  * 4. **国内/国际共用端点**，但账号体系独立
  */
-object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
@@ -96,6 +98,12 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
      */
     val loginProtocol: OAuthProtocol
         get() = BuddyLogin.oauthProtocol(id)
+
+    /** OAuth 入口：打开授权页，流程交给 [loginProtocol]。 */
+    override suspend fun start(): OAuthStart = loginProtocol.start()
+
+    /** OAuth 完成：用回调内容换账号。 */
+    override suspend fun complete(payload: String?): Account? = loginProtocol.complete(payload)
 
     /**
      * `X-Domain` 头的值。

@@ -30,11 +30,14 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 27 个，按登录方式分组：
 
 - **短信登录**：AutoClaw、AutoClawCN、Loomy、Raccoon
-- **OAuth 授权**：CodeArts、Trae、Qoder、QoderCN、Dumate、MiniMax、QwenOffice、
+- **OAuth 授权**：Accio、CodeArts、Trae、Qoder、QoderCN、Dumate、MiniMax、QwenOffice、
   Gemini、Lobsterai、ZCode、Marvis、WorkBuddy、WorkBuddyIntl
 - **设备码**：Cline
-- **Cookie 登录**：Astudio、Xfyun、Doubao、Meoo
-- **网页登录**：Accio、Magicrew、MagicrewIntl、MonkeyCode、MonkeyCodeIntl
+- **Cookie 登录**：Astudio、Xfyun、Doubao、Meoo、Magicrew、MagicrewIntl、
+  MonkeyCode、MonkeyCodeIntl
+
+**27 个渠道全部是真实登录**，没有网页兜底 —— 每个渠道的 `loginKind`
+与对应协议实现都已对齐，出处行号写在渠道文件注释里。
 
 具体每个渠道的额度 / 签到 / 续期支持情况见 [PROJECT_STATUS.md](./PROJECT_STATUS.md)。
 
@@ -45,8 +48,10 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 - **控制台** —— 对话测试
 - **渠道** —— 账号列表、额度、登录、渠道调参、活动任务
 - **模型** —— 模型列表、同步、校验
-- **日志** —— 请求日志、原始日志、统计、实时流向图
+- **日志** —— 请求日志、原始日志、统计
 - **设置** —— 网关、网络、策略、保活、韧性、访问控制
+
+实时流向图在**控制台** tab（在途请求的实时走向），不在日志 tab。
 
 ## 开发
 

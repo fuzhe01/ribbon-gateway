@@ -17,6 +17,8 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.RefreshFailure
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
+import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -37,7 +39,7 @@ import org.json.JSONObject
  * 鉴权用整串 Cookie，Bearer 由 `/api/dumate/app/token/get` 换出来。
  */
 object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
-    CookieLoginChannel {
+    CookieLoginChannel, OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(
@@ -606,6 +608,17 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     }
 
     // ── 网页登录 ────────────────────────────────────────────────────
+
+    /** OAuth 入口：打开 dumate 登录页，上游不回调本机，登录靠用户关闭授权页后完成。 */
+    override suspend fun start(): OAuthStart = OAuthStart(
+        authUrl = WEB,
+        callbackPrefix = "",
+        waitForCallback = false,
+    )
+
+    /** OAuth 完成：用捕获的 cookie 串换账号。 */
+    override suspend fun complete(payload: String?): Account? =
+        loginFromCookie(payload.orEmpty(), displayName)
 
     /**
      * 网页登录捕获体 → 账号。
