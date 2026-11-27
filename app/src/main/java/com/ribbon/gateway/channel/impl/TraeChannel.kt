@@ -13,6 +13,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -67,27 +68,91 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "DeepSeek-V4-Flash-Official"
 
-    /** 对话网关。 */
-    private const val BASE = "https://trae-api-cn.mchost.guru"
-    private const val EP_CHAT = "/api/agent/v3/llm_utils_chat"
+    /**
+     * 对话网关。
+     *
+     * 可调参：上游换域名时用户改 `host` 即可，不必等 App 更新。
+     * 默认值来自实测。
+     */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://trae-api-cn.mchost.guru")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/api/agent/v3/llm_utils_chat")
 
     /**
      * 用户成长接口域名。
      *
      * **与对话网关不同**：签到和额度都在 `api.trae.cn` 上，
      * 拿对话域名去请求会 404（实测三个端点全 404）。
+     *
+     * 这个走 `authHost` 而不是 `host` —— 同一个渠道两个域名，
+     * 只有分开的键才能各改各的。
      */
-    private const val UG_HOST = "https://api.trae.cn"
+    private val UG_HOST: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://api.trae.cn")
 
-    /** OAuth 域名。续期在 api.trae.com.cn，与 UG_HOST 不同。 */
-    private const val OAUTH_HOST = "https://api.trae.com.cn"
+    /**
+     * OAuth 域名。续期在 api.trae.com.cn，与 UG_HOST 也不同。
+     *
+     * 走 `stsHost`：命名沿用的是「凭证域名」语义，与 CodeArts 的 STS 同键。
+     */
+    private val OAUTH_HOST: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_STS, "https://api.trae.com.cn")
 
-    /** 续期用的固定 client_id。 */
-    private const val CLIENT_ID = "en1oxy7wnw8j9n"
+    /** 续期用的固定 client_id。上游换注册应用时改这里。 */
+    private val CLIENT_ID: String
+        get() = ChannelTuning.str(id, "clientId", "en1oxy7wnw8j9n")
 
     /** 续期请求的 UA，与对话不同。 */
-    private const val OAUTH_UA = "Trae/0.1.52"
+    private val OAUTH_UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "Trae/0.1.52")
+
+    /**
+     * 对话请求的 UA。
+     *
+     * 用独立键 `ua.solo` 而不是共用 [ChannelTuning.K_UA]：
+     * 对话认 SOLO 客户端、续期认 IDE 客户端，两个 UA 改一个不该影响另一个。
+     */
+    private val SOLO_UA: String
+        get() = ChannelTuning.str(id, "ua.solo", "TRAE-SOLO/1.0")
+
+    /** 市场端 UA（签到/额度那套头用它）。 */
+    private val MARKET_UA: String
+        get() = ChannelTuning.str(id, "ua.market", "VSCode 1.107.1 (TRAE SOLO CN)")
+
+    /**
+     * IDE 版本号。上游在三处校验它：X-Ide-Version / X-Market-Client-Id / App-Version。
+     *
+     * 三处必须是同一个值，所以共用一个键 —— 分开设会出现
+     * 「X-Ide-Version 改了但 App-Version 没改」导致上游判定客户端伪造。
+     */
+    private val IDE_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "1.107.1")
+
+    /** IDE 版本构建号。与 [IDE_VERSION] 配套，上游按它判新旧。 */
+    private val IDE_VERSION_CODE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION_CODE, "110701")
+
     private const val FUNCTION = "solo_work_lite"
+
+    // ── 各端点路径（可调参，上游改版时用户不必等 App 更新）──────────
+
+    private val EP_OAUTH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
+            "/cloudide/api/v3/trae/oauth/ExchangeToken")
+
+    private val EP_CREDITS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/trae/api/v2/pay/ide_user_ent_usage")
+
+    private val EP_CHECKIN_INFO: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
+            "/trae/api/v2/ug/checkin_credits/status")
+
+    private val EP_CHECKIN_CLAIM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/trae/api/v2/ug/checkin_credits/claim")
 
     /** SOLO 头：Cloud-IDE-JWT 而非 Bearer，加一整套设备指纹。 */
     private fun soloHeaders(account: Account): Map<String, String> {
@@ -97,16 +162,16 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return buildMap {
             put("Content-Type", "application/json")
             put("Accept", "text/event-stream")
-            put("User-Agent", "TRAE-SOLO/1.0")
+            put("User-Agent", SOLO_UA)
             put("Authorization", "Cloud-IDE-JWT ${account.accessToken}")
             put("X-Cloudide-Token", account.accessToken)
             put("X-Ide-Token", account.accessToken)
             put("X-Uid", uid)
             put("X-App-Id", "trae")
             put("X-App-Version", "default")
-            put("X-Ide-Version", "1.107.1")
-            put("X-Ide-Version-Code", "110701")
-            put("X-App-Version-Code", "110701")
+            put("X-Ide-Version", IDE_VERSION)
+            put("X-Ide-Version-Code", IDE_VERSION_CODE)
+            put("X-App-Version-Code", IDE_VERSION_CODE)
             put("X-Ide-Version-Type", "stable")
             put("X-Device-Type", "macos")
             put("X-OS-Version", "15.0")
@@ -299,7 +364,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             .toString()
 
         val req = Request.Builder()
-            .url("$OAUTH_HOST/cloudide/api/v3/trae/oauth/ExchangeToken")
+            .url(OAUTH_HOST + EP_OAUTH)
             .headers(
                 mapOf(
                     "Content-Type" to "application/json",
@@ -358,7 +423,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * 用 SOLO 头（Cloud-IDE-JWT）认证。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$UG_HOST/trae/api/v2/pay/ide_user_ent_usage"
+        val url = UG_HOST + EP_CREDITS
         val uid = account.extra.optString("uid").ifEmpty { account.uid }
         val headers = checkinHeaders(uid, account.accessToken)
         // **POST 且必须带 body**：GET 会 404。实测确认。
@@ -456,7 +521,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             // 实测响应：
             // {"checked_in":true,"code":0,"credits":100,"did_checked_in":true,
             //  "enable":true,"extra_credits":100,"message":"success"}
-            val statusUrl = "$UG_HOST/trae/api/v2/ug/checkin_credits/status"
+            val statusUrl = UG_HOST + EP_CHECKIN_INFO
             val statusReq = Request.Builder()
                 .url(statusUrl)
                 .headers(headers.toHeaders())
@@ -488,7 +553,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
 
             // ② 领取
-            val claimUrl = "$UG_HOST/trae/api/v2/ug/checkin_credits/claim"
+            val claimUrl = UG_HOST + EP_CHECKIN_CLAIM
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(headers.toHeaders())
@@ -537,9 +602,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("Accept", "*/*")
             put("Accept-Encoding", "gzip, deflate")
             put("Accept-Language", "zh-CN")
-            put("User-Agent", "VSCode 1.107.1 (TRAE SOLO CN)")
+            put("User-Agent", MARKET_UA)
             put("Authorization", "Cloud-IDE-JWT $token")
-            put("X-Market-Client-Id", "VSCode 1.107.1")
+            put("X-Market-Client-Id", "VSCode $IDE_VERSION")
             put("X-Market-User-Id", deriveMarketUserId(uid))
             put("X-User-Region", "CN")
             put("X-Device-Id", deriveDeviceId15(uid))
@@ -547,7 +612,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("Package-Type", "stable_cn")
             put("X-Lscbd-Aid", "787976")
             put("X-Lscbd-Platform", "windows")
-            put("App-Version", "1.107.1")
+            put("App-Version", IDE_VERSION)
             put("X-Tt-Trace-Id", "00-${randomHex(16)}-01")
             put("Vscode-Sessionid", deriveSessionId(uid))
             put("X-Request-Id", uuidV4())
