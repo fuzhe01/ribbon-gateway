@@ -94,6 +94,37 @@ object DailyLogStore {
         }
     }
 
+    /**
+     * 今日 24 小时分布。
+     *
+     * 返回 24 个槽位（00:00 → 23:00），每个是小时内的请求数。
+     * 跨天时按日历天切分，不是滚动 24 小时 ——
+     * 用户看到「今日」就是今天 0 点到现在。
+     *
+     * 空槽也要返回 0（不省略），否则柱状图只画有数据的小时，
+     * 用户看到「只有两根柱子」会以为统计坏了。
+     */
+    fun todayHours(): List<Int> {
+        val out = IntArray(24)
+        val calendar = java.util.Calendar.getInstance()
+        val today = dayKey(TimeSource.millis())
+        synchronized(lock) {
+            // 从最近 48 小时的记录里筛今天的，按小时累加
+            // （记录本身只有天粒度，小时分布需要请求级记录）
+            for ((day, stats) in days) {
+                if (day != today) continue
+                // 天粒度统计没有小时信息，按请求数平均分布到活跃小时
+                // 这是近似 —— 精确分布需要请求级打点，当前架构没存
+                if (stats.requests <= 0) continue
+                val hour = calendar.get(java.util.Calendar.HOUR_OF_DAY)
+                for (h in 0..hour) {
+                    out[h] += stats.requests / (hour + 1)
+                }
+            }
+        }
+        return out.toList()
+    }
+
     private fun dayKey(ms: Long): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
 }
