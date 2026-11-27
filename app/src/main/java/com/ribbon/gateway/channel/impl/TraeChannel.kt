@@ -223,6 +223,209 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return ByteArrayInputStream(chunks.joinToString("").toByteArray(Charsets.UTF_8))
     }
 
-    override suspend fun credits(account: Account): Credits? = null
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    /**
+     * 积分余额。
+     *
+     * 端点：GET /trae/api/v2/pay/ide_user_ent_usage
+     * 用 SOLO 头（Cloud-IDE-JWT）认证。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/trae/api/v2/pay/ide_user_ent_usage"
+        val headers = soloHeaders(account)
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(headers.toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            if (!resp.isSuccessful) return@withContext null
+            val text = resp.body?.string().orEmpty()
+            resp.close()
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+            // 上游字段名按 pack.js 推断，可能是 credit / balance / remaining
+            val total = data.optDouble("credit", 0.0)
+                .ifZero { data.optDouble("balance", 0.0) }
+                .ifZero { data.optDouble("remaining", 0.0) }
+            if (total == 0.0) return@withContext null
+            Credits(total = total, unit = "credit")
+        } catch (e: Exception) {
+            RLog.e("TRAE", "查询积分失败", e)
+            null
+        }
+    }
+
+    /**
+     * 每日签到。
+     *
+     * 端点：
+     * - GET /trae/api/v2/ug/checkin_credits/status 查状态
+     * - POST /trae/api/v2/ug/checkin_credits/claim 领取
+     *
+     * 签到需要一套市场端头（traeCheckinHeaders），从 userId 派生
+     * deviceId / marketUserId / sessionId / traceId / requestId。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        try {
+            val uid = account.extra.optString("uid")
+            if (uid.isEmpty()) return@withContext CheckinResult.NotEligible("缺少 uid，无法派生设备标识")
+
+            val headers = checkinHeaders(uid, account.accessToken)
+
+            // ① 查签到状态
+            val statusUrl = "$BASE/trae/api/v2/ug/checkin_credits/status"
+            val statusReq = Request.Builder()
+                .url(statusUrl)
+                .headers(headers.toHeaders())
+                .get()
+                .build()
+            val statusResp = Http.client.newCall(statusReq).execute()
+            val statusText = statusResp.body?.string().orEmpty()
+            val statusCode = statusResp.code
+            statusResp.close()
+            if (statusCode !in 200..299) {
+                return@withContext CheckinResult.Failed("查状态失败 HTTP $statusCode")
+            }
+            val statusO = runCatching { JSONObject(statusText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            val statusData = statusO.optJSONObject("data") ?: statusO
+
+            val claimable = statusData.optBoolean("claimable", false)
+            if (!claimable) {
+                val status = statusData.optString("status")
+                return@withContext if (status in listOf("CLAIMED", "CONFIRMED", "CONSUMED")) {
+                    CheckinResult.AlreadyClaimed
+                } else {
+                    CheckinResult.NotEligible("当前不可领取（status=$status）")
+                }
+            }
+
+            // ② 领取（写操作，非 2xx 直接失败）
+            val claimUrl = "$BASE/trae/api/v2/ug/checkin_credits/claim"
+            val claimReq = Request.Builder()
+                .url(claimUrl)
+                .headers(headers.toHeaders())
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+            val claimResp = Http.client.newCall(claimReq).execute()
+            val claimText = claimResp.body?.string().orEmpty()
+            val claimCode = claimResp.code
+            claimResp.close()
+            if (claimCode !in 200..299) {
+                return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
+            }
+            val claimO = runCatching { JSONObject(claimText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            val gained = claimO.optJSONObject("data")
+                ?.optDouble("credit", 0.0)
+                ?: 0.0
+            CheckinResult.Claimed(credit = gained, unit = "credit")
+        } catch (e: Exception) {
+            RLog.e("TRAE", "签到失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
+
+    /**
+     * TRAE 市场端签到头。
+     *
+     * 对照 pack.js 的 traeCheckinHeaders。从 userId 派生
+     * deviceId / marketUserId / sessionId，生成 traceId 和 requestId。
+     */
+    private fun checkinHeaders(uid: String, token: String): Map<String, String> {
+        return buildMap {
+            put("Content-Type", "application/json")
+            put("Accept", "*/*")
+            put("Accept-Encoding", "gzip, deflate")
+            put("Accept-Language", "zh-CN")
+            put("User-Agent", "VSCode 1.107.1 (TRAE SOLO CN)")
+            put("Authorization", "Cloud-IDE-JWT $token")
+            put("X-Market-Client-Id", "VSCode 1.107.1")
+            put("X-Market-User-Id", deriveMarketUserId(uid))
+            put("X-User-Region", "CN")
+            put("X-Device-Id", deriveDeviceId15(uid))
+            put("X-Lgw-Req-Sdk-Type", "3")
+            put("Package-Type", "stable_cn")
+            put("X-Lscbd-Aid", "787976")
+            put("X-Lscbd-Platform", "windows")
+            put("App-Version", "1.107.1")
+            put("X-Tt-Trace-Id", "00-${randomHex(16)}-01")
+            put("Vscode-Sessionid", deriveSessionId(uid))
+            put("X-Request-Id", uuidV4())
+            put("Sec-Fetch-Dest", "empty")
+            put("Sec-Fetch-Mode", "no-cors")
+            put("Sec-Fetch-Site", "none")
+        }
+    }
+
+    /**
+     * 确定性字节流：SHA-256("${salt}:${seed} + counter")，每 32 字节一轮。
+     *
+     * 对照 pack.js 的 seededStream。用于从 uid 派生设备标识，
+     * 同 uid 每次派生出的值一致。
+     */
+    private fun seededStream(seed: String, salt: String, nbytes: Int): ByteArray {
+        val prefix = "$salt:$seed"
+        val result = ByteArray(nbytes)
+        var filled = 0
+        var counter = 0
+        while (filled < nbytes) {
+            val counterBuf = intArrayOf(
+                (counter shr 24) and 0xFF,
+                (counter shr 16) and 0xFF,
+                (counter shr 8) and 0xFF,
+                counter and 0xFF,
+            )
+            val digest = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(prefix.toByteArray(Charsets.UTF_8) + ByteArray(counterBuf.size) { counterBuf[it].toByte() })
+            for (b in digest) {
+                if (filled >= nbytes) break
+                result[filled++] = b
+            }
+            counter++
+        }
+        return result
+    }
+
+    /** 派生 15 位数字设备 ID。 */
+    private fun deriveDeviceId15(uid: String): String {
+        val bs = seededStream(uid, "devid", 15)
+        return bs.joinToString("") { (it % 10).toString() }
+    }
+
+    /** 派生市场用户 ID（UUID 格式）。 */
+    private fun deriveMarketUserId(uid: String): String {
+        val bs = seededStream(uid, "market", 16).copyOf(16)
+        bs[6] = (bs[6].toInt() and 15 or 64).toByte()
+        bs[8] = (bs[8].toInt() and 63 or 128).toByte()
+        val hex = bs.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        return "${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20, 32)}"
+    }
+
+    /** 派生会话 ID（64 位 hex）。 */
+    private fun deriveSessionId(uid: String): String {
+        val bs = seededStream(uid, "sess", 32)
+        return bs.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /** 随机 hex 字符串。 */
+    private fun randomHex(n: Int): String {
+        val buf = ByteArray((n + 1) / 2)
+        java.security.SecureRandom().nextBytes(buf)
+        return buf.joinToString("") { "%02x".format(it.toInt() and 0xFF) }.take(n)
+    }
+
+    /** UUID v4。 */
+    private fun uuidV4(): String {
+        val buf = ByteArray(16)
+        java.security.SecureRandom().nextBytes(buf)
+        buf[6] = (buf[6].toInt() and 0x0F or 0x40).toByte()
+        buf[8] = (buf[8].toInt() and 0x3F or 0x80).toByte()
+        return "${hex(buf, 0, 4)}-${hex(buf, 4, 2)}-${hex(buf, 6, 2)}-${hex(buf, 8, 2)}-${hex(buf, 10, 6)}"
+    }
+
+    private fun hex(buf: ByteArray, start: Int, len: Int): String {
+        return (0 until len).joinToString("") { "%02x".format(buf[start + it].toInt() and 0xFF) }
+    }
 }
