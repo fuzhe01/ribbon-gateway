@@ -1,6 +1,5 @@
 package com.ribbon.gateway.channel
 
-import com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability
 import com.ribbon.gateway.store.Account
 import org.json.JSONObject
 

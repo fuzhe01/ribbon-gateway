@@ -127,6 +127,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             resp.close()
             if (code !in 200..299) return@withContext null
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            // 业务码是数字 code:0 + 字符串 biz_code:"OK"，两个都要看 ——
+            // 实测 HTTP 200 也可能是业务失败。
+            if (o.optInt("code", -1) != 0) return@withContext null
+            if (o.optString("biz_code") != "OK") return@withContext null
             val data = o.optJSONObject("data") ?: return@withContext null
             val available = data.optDouble("available_points", -1.0)
             if (available < 0) return@withContext null
@@ -176,6 +180,9 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             }
             val o = runCatching { JSONObject(text) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            if (o.optInt("code", -1) != 0) {
+                return@withContext CheckinResult.Failed("业务码 " + o.optInt("code"))
+            }
             val data = o.optJSONObject("data")
             if (data?.optBoolean("granted", false) != true) {
                 return@withContext CheckinResult.AlreadyClaimed
