@@ -226,7 +226,7 @@ class GatewayServer(
                 }
                 // 策略和计数器 key 都来自路由组：组内共用一个轮询计数器，
                 // 不同组互不干扰。没有组时传 null，pick 内按 FAILOVER 处理。
-                val account = router.pick(
+                var account = router.pick(
                     candidates = resolution.candidates,
                     sessionKey = sessionKey,
                     strategy = resolution.group?.strategy,
@@ -235,25 +235,66 @@ class GatewayServer(
                     writeJson(out, 503, errorJson("no_available_account", "所有账号均不可用"))
                     return
                 }
-                // 找渠道实现
-                val channel = com.ribbon.gateway.channel.ChannelRegistry.byId(account.provider)
-                    as? com.ribbon.gateway.channel.ChatChannel
-                if (channel == null) {
-                    writeJson(out, 501, errorJson("not_implemented",
-                        "渠道「${account.provider}」不支持对话"))
+
+                // 并发限流：占槽位。
+                //
+                // 三条限制来自 StrategyPrefs（全局并发 / 单账号并发 / 最小间隔）。
+                // 全为 0 时 tryAcquire 立即返回 true，开销只是一次 CAS。
+                //
+                // 占不到就换下一个候选账号 —— 硬等会让客户端超时，换号更快。
+                val gate = com.ribbon.gateway.data.Gate.gate
+                var gateKey = com.ribbon.gateway.data.Gate.key(account.provider, account.uid)
+                var acquired = gate.tryAcquire(gateKey)
+                if (!acquired) {
+                    for (alt in resolution.candidates) {
+                        if (alt.uid == account.uid && alt.provider == account.provider) continue
+                        if (!alt.isUsable()) continue
+                        val altKey = com.ribbon.gateway.data.Gate.key(alt.provider, alt.uid)
+                        if (gate.tryAcquire(altKey)) {
+                            account = alt
+                            gateKey = altKey
+                            acquired = true
+                            break
+                        }
+                    }
+                }
+                if (!acquired) {
+                    // 所有候选都占不到槽位 → 429。
+                    // 不用 503：那会让客户端以为服务坏了；429 才表示「稍后重试」。
+                    writeJson(out, 429, errorJson("rate_limited", "并发已满，请稍后重试"))
                     return
                 }
-                // 模型名写回：用户可能写 provider/model 或友好名，
-                // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
-                json.put("model", resolution.model)
-                // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
-                runBlocking {
-                    forwarder.forward(channel, account, json, out)
+                // 槽位必须释放，用 finally 保证上游异常/客户端断开都不漏 ——
+                // 漏一次就永久占死一个槽位，跑久了并发上限会归零。
+                try {
+                    // 找渠道实现
+                    val channel = com.ribbon.gateway.channel.ChannelRegistry.byId(account.provider)
+                        as? com.ribbon.gateway.channel.ChatChannel
+                    if (channel == null) {
+                        writeJson(out, 501, errorJson("not_implemented",
+                            "渠道「${account.provider}」不支持对话"))
+                        return
+                    }
+                    // 模型名写回：用户可能写 provider/model 或友好名，
+                    // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
+                    json.put("model", resolution.model)
+                    // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
+                    runBlocking {
+                        forwarder.forward(channel, account, json, out)
+                    }
+                } finally {
+                    gate.release(gateKey)
                 }
             }
             path == "/v1/models" && method == "GET" -> {
-                // TODO: 交给 ModelCatalog
-                writeJson(out, 200, JSONObject().put("data", org.json.JSONArray()))
+                // 从 ModelCatalog 汇总所有已知模型。
+                // 这里给的是 OpenAI 兼容的 /v1/models 形状，
+                // 客户端（如各种 IDE 插件）靠它列模型。
+                val arr = org.json.JSONArray()
+                for (key in com.ribbon.gateway.data.ModelCatalog.allKeys()) {
+                    arr.put(JSONObject().put("id", key).put("object", "model"))
+                }
+                writeJson(out, 200, JSONObject().put("object", "list").put("data", arr))
             }
             path == "/healthz" || path == "/" || path == "/health" -> {
                 writeJson(out, 200, JSONObject().put("status", if (running) "ok" else "degraded"))
