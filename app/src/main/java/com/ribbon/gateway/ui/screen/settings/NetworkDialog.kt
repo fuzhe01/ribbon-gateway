@@ -31,7 +31,7 @@ internal fun StNetworkDialog(
     val parsedPort = portText.trim().toIntOrNull()
     val portOk = parsedPort != null &&
         parsedPort >= NetworkPrefs.PORT_MIN && parsedPort <= NetworkPrefs.PORT_MAX
-    val running = remember { GatewayService.isRunning() }
+    val running = remember { GatewayService.isRunning }
 
     StDialogFrame(onDismiss = onDismiss, title = "局域网与端口") {
         StDialogMessage("端口被占用时会自动往后找空位 · 最多试 10 个。")
@@ -70,7 +70,7 @@ internal fun StNetworkDialog(
         Spacer(Modifier.height(StSpace.md))
         Text(
             text = if (running) {
-                "当前生效：" + NetworkPrefs.displayHost(context, GatewayService.port) + "/v1\n如有改动需重启"
+                "当前生效：" + NetworkPrefs.displayHost(context) + "/v1\n如有改动需重启"
             } else {
                 "网关未运行，下次启动时生效"
             },

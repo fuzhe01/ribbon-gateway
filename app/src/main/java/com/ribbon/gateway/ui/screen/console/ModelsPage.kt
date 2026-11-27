@@ -606,7 +606,7 @@ private fun ModelCard(
     item: ModelItem,
     providerId: String,
     context: android.content.Context,
-    probe: ModelProbe.Result,
+    probe: ModelProbe.Result?,
     onToggle: (Boolean) -> Unit,
 ) {
     val modelKey = providerId + "/" + item.id
@@ -625,8 +625,9 @@ private fun ModelCard(
     //   ① 卡片上的徽章（未开通/欠费/限流）
     //   ② 名字压暗
     // 用户看到徽章后可以自己决定关不关；关了就一直是关的，不会被探测结果覆盖。
-    val flagged = probe.state == ModelProbe.State.NO_ACCESS ||
-        probe.state == ModelProbe.State.QUOTA
+    // probe 可空：从没探测过的模型是 null（ModelProbe.get 返回 Result?）。
+    val flagged = probe?.state == ModelProbe.State.NO_ACCESS ||
+        probe?.state == ModelProbe.State.QUOTA
     // remember 的 key 不再包含 flagged：否则探测结论一变就重置用户的开关状态。
     var checked by remember(modelKey) {
         mutableStateOf(ModelPrefs.isVisible(context, modelKey))
@@ -657,7 +658,7 @@ private fun ModelCard(
                         )
                     }
                     // 探测结论徽章：只在有明确结论时显示，UNKNOWN/UNCLASSIFIED 不占位
-                    val badge = when (probe.state) {
+                    val badge = when (probe?.state) {
                         ModelProbe.State.NO_ACCESS -> "未开通" to WbBadgeTone.Bad
                         ModelProbe.State.QUOTA -> "欠费" to WbBadgeTone.Bad
                         ModelProbe.State.RATE_LIMITED -> "限流" to WbBadgeTone.Warn

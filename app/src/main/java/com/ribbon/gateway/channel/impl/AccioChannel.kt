@@ -11,7 +11,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -37,11 +36,13 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
-        refresh = RefreshCapability(
-            supported = true, oneShot = false,
-            lifespanMs = 86400_000L, renewAtPercent = 50,
-            mode = RefreshCapability.RefreshMode.TOKEN,
-        ),
+        // 续期：**未实现**。
+        // 这里原本有一段 supported = true 的占位声明（lifespanMs 与其他
+        // 12 个渠道一模一样，是复制粘贴留下的），但渠道类里没有
+        // override refresh。声明支持却不实现会让续期调度器为它排队、
+        // 每轮到点就失败一次，白占定时器槽位且日志里看不出原因。
+        // 真要做时：先拿到官方续期端点与实测响应，再一起改这两处。
+        refresh = null,
         supportsCredits = true,
         supportsStreaming = true,
         stickySession = false,

@@ -125,13 +125,22 @@ internal fun StatsView(
             tokens = tokens,
             days = days,
             hours = if (range <= 1) {
-                com.ribbon.gateway.data.DailyLogStore.todayHours()
+                com.ribbon.gateway.data.DailyLogStore.todayHourTriples()
             } else null,
             rangeLabel = rangeLabel(range),
         )
 
         Spacer(Modifier.height(tokens.gapLg))
-        ChannelBreakdown(tokens = tokens, channels = stats.channels, rangeLabel = rangeLabel(range))
+        ChannelBreakdown(
+            tokens = tokens,
+            // DayStats.channels 只有调用次数（Map<String,Int>），
+            // ChannelBreakdown 要完整的 ChannelDay（含成败/耗时/token）。
+            // 这里按次数构造最小 ChannelDay，其余字段留 0 —— 不伪造数据。
+            channels = stats.channels.mapValues { (_, calls) ->
+                com.ribbon.gateway.data.ChannelDay(calls = calls)
+            },
+            rangeLabel = rangeLabel(range),
+        )
 
         val reasons = stats.failReasons.entries.sortedByDescending { it.value }.take(5)
         if (reasons.isNotEmpty()) {

@@ -200,6 +200,31 @@ object DailyLogStore {
         }
     }
 
+    /**
+     * 今日按小时的三元组：`(小时起始时间戳, 请求数, 成功数)`。
+     *
+     * 给 [com.ribbon.gateway.ui.screen.logs.StatsView] 的 TrendCard 用 ——
+     * 它要的是 `List<Triple<Long, Int, Int>>`，而 [todayHours] 只给请求数。
+     *
+     * ⚠️ **成功数当前恒为 0**：小时桶只累计请求数（`hourBuckets` 是
+     * `Map<Int,Int>`），历史数据里没有按小时的成败拆分。
+     * 要显示真实成功数，得把桶结构升级成 `Map<Int, Pair<Int,Int>>` 并
+     * 迁移旧数据（旧数据无法反推，只能从升级当天开始准）。
+     * 这里先如实返回 0，不拿请求数冒充成功数。
+     */
+    fun todayHourTriples(nowMs: Long = TimeSource.millis()): List<Triple<Long, Int, Int>> {
+        val today = dayKey(nowMs)
+        val startOfDay = runCatching {
+            SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(today)?.time ?: 0L
+        }.getOrDefault(0L)
+        synchronized(lock) {
+            val buckets = hourBuckets[today]
+            return (0 until 24).map { h ->
+                Triple(startOfDay + h * 3_600_000L, buckets?.get(h) ?: 0, 0)
+            }
+        }
+    }
+
     private fun dayKey(ms: Long): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
 }

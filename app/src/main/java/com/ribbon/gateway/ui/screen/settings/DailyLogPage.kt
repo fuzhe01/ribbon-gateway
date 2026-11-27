@@ -198,7 +198,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
                 val ok = DailyLogStore.cleanDetail()
                 if (ok) {
                     GatewayService.clearDetailViews()
-                    DailyLogPrefs.setLastCleanDay(DayKey.today())
+                    DailyLogPrefs.setLastCleanDay(ctx, DayKey.today())
                     stToast(ctx, "汇总已落盘，日志已清空")
                 } else {
                     stToast(ctx, "汇总落盘失败，本次未执行")

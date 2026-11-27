@@ -46,7 +46,14 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false, autoDailyGrant = true),
-        refresh = null,
+        // 实测续期成功：TokenExpireDuration = 1209600000ms = 14 天。
+        // refresh_token 一次性，用掉即废。
+        refresh = com.ribbon.gateway.channel.RefreshCapability(
+            supported = true,
+            oneShot = true,
+            lifespanMs = 14L * 24 * 60 * 60 * 1000,
+            renewAtPercent = 50,
+        ),
         supportsCredits = true,
         supportsStreaming = true,
         stickySession = false,
@@ -241,6 +248,106 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
         }
         return ByteArrayInputStream(chunks.joinToString("").toByteArray(Charsets.UTF_8))
+    }
+
+    /**
+     * 续期。
+     *
+     * 端点：`POST https://api.trae.com.cn/cloudide/api/v3/trae/oauth/ExchangeToken`
+     *
+     * **域名是 api.trae.com.cn** —— 与额度/签到的 api.trae.cn、
+     * 对话的 trae-api-cn.mchost.guru 都不同。三个域名三套用途，拿错就 404。
+     *
+     * 请求：
+     * ```json
+     * {"ClientID":"en1oxy7wnw8j9n","RefreshToken":"xxx",
+     *  "ClientSecret":"-","UserID":""}
+     * ```
+     *
+     * 实测响应（2026-11-27）：
+     * ```json
+     * {"Result":{"ClientID":"...","RefreshExpireAt":...,
+     *   "RefreshToken":"VphZblT4...","Token":"eyJhbGciOiJSUzI1...",
+     *   "TokenExpireAt":1797005024172,
+     *   "TokenExpireDuration":1209600000,"UserJwt":"..."}}
+     * ```
+     * [TokenExpireDuration] = 1209600000 毫秒 = 14 天。
+     *
+     * ## 时间字段三种形态
+     * - `TokenExpireAt` > 1e12 → 已经是毫秒
+     * - `TokenExpireAt` > 0 → 秒，要乘 1000
+     * - `TokenExpireDuration` → 剩余毫秒数，加到当前时间
+     *
+     * 三种都要处理，否则算出的过期时间可能差 1000 倍。
+     *
+     * ## refresh_token 一次性
+     * 提交即作废。但**不能在发请求前标记已消耗** ——
+     * 连接都没建立就抛异常时票没发出去，此时标记会让用户被误报要求重登。
+     */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val rt = account.refreshToken
+        if (rt.isEmpty()) {
+            RLog.w("TRAE", "无 refresh_token，跳过续期")
+            return@withContext null
+        }
+        val body = JSONObject()
+            .put("ClientID", CLIENT_ID)
+            .put("RefreshToken", rt)
+            .put("ClientSecret", "-")
+            .put("UserID", "")
+            .toString()
+
+        val req = Request.Builder()
+            .url("$OAUTH_HOST/cloudide/api/v3/trae/oauth/ExchangeToken")
+            .headers(
+                mapOf(
+                    "Content-Type" to "application/json",
+                    "Accept" to "application/json",
+                    "User-Agent" to OAUTH_UA,
+                ).toHeaders()
+            )
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+
+        if (code == 401 || code == 403) {
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("续期被拒 HTTP " + code)
+        }
+        if (code !in 200..299) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+        val r = o.optJSONObject("Result") ?: o.optJSONObject("result")
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 Result")
+        val newToken = r.optString("Token")
+        if (newToken.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 Token")
+        }
+        val now = TimeSource.millis()
+        val expireAt = r.optLong("TokenExpireAt", 0L)
+        val expireDur = r.optLong("TokenExpireDuration", 0L)
+        val expMs = when {
+            expireAt > 1_000_000_000_000L -> expireAt
+            expireAt > 0 -> expireAt * 1000
+            expireDur > 0 -> now + expireDur
+            else -> account.expiresAtMs
+        }
+        account.copy(
+            accessToken = newToken,
+            refreshToken = r.optString("RefreshToken").ifEmpty { rt },
+            expiresAtMs = expMs,
+            issuedAtMs = now,
+            authInvalid = false,
+        )
     }
 
     /**

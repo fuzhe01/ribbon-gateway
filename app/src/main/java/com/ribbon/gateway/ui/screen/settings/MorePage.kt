@@ -78,7 +78,7 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
         onDispose { GatewayService.stateListeners.remove(listener) }
     }
 
-    val running = remember(refresh) { GatewayService.isRunning() }
+    val running = remember(refresh) { GatewayService.isRunning }
     val port = remember(refresh) { NetworkPrefs.port(context) }
     val actualPort = remember(refresh) {
         if (running && GatewayService.port > 0) GatewayService.port else port
