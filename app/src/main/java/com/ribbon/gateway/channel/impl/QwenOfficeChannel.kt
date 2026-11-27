@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.QwenworkCosy
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
@@ -72,11 +73,22 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "flash"
 
-    private const val GATEWAY = "https://gateway.qwenwork.cn"
-    private const val WEB_HOST = "https://qwenwork.cn"
+    /** 对话网关。可调参。 */
+    private val GATEWAY: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://gateway.qwenwork.cn")
 
-    private const val EP_CHAT = "/algo/api/v2/service/pro/sse/agent_chat_generation" +
-        "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
+    /**
+     * 网页端域名。`/user/info` 在这，与 GATEWAY 不同。
+     *
+     * 走 authHost 键：两个域名必须能各改各的。
+     */
+    private val WEB_HOST: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://qwenwork.cn")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
+            "/algo/api/v2/service/pro/sse/agent_chat_generation" +
+                "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1")
 
     /**
      * 模型列表。**GET 且 body 为空**。
@@ -84,7 +96,9 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
      * 实测用 POST 会 `405 Method Not Allowed`。
      * 签名串里的 body 部分传空串（不是 "{}"），传错签名就不匹配。
      */
-    private const val EP_MODELS = "/algo/api/v2/model/list?Encode=1"
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
+            "/algo/api/v2/model/list?Encode=1")
 
     private val JSON_TYPE = "application/json".toMediaType()
 

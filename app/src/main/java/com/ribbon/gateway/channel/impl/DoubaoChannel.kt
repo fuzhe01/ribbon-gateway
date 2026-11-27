@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -55,8 +56,12 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val brandColor = 0xFF325AB4
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://www.doubao.com"
-    private const val EP_CHAT = "/v1/chat/completions"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://www.doubao.com")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",

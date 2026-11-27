@@ -12,6 +12,7 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -58,8 +59,17 @@ object ZCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val loginKind = Channel.LoginKind.NONE
     override val defaultModel = "GLM-5.3-Flash"
 
-    private const val BASE = "http://127.0.0.1:8848"  // 本机端口，待确认
-    private const val EP_CHAT = "/chat/completions"
+    /**
+     * 本机服务地址。
+     *
+     * 端口是 ZCode 客户端自己启的，可能变（默认 8848）。
+     * 用户可在这里改成实际端口 —— 这是本渠道唯一必须可调的东西。
+     */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "http://127.0.0.1:8848")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/chat/completions")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",

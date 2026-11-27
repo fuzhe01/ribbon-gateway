@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -54,8 +55,12 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val brandColor = 0xFF1E6FFF
     override val loginKind = Channel.LoginKind.SMS
 
-    private const val BASE = "https://agent.xfyun.cn"
-    private const val EP_CHAT = "/v1/chat/completions"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://agent.xfyun.cn")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
