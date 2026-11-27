@@ -103,6 +103,20 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    /**
+     * 额度查询。
+     *
+     * 国内版与国际版端点相同（gateway.qoder.com.cn/sash/...），
+     * 直接复用 [QoderChannel] 的逻辑，避免复制粘贴。
+     */
+    override suspend fun credits(account: Account): Credits? =
+        QoderChannel.credits(account)
+
+    /**
+     * 每日签到（每日 100 Credits）。
+     *
+     * 活动端点与国际版一致，复用 [QoderChannel.checkin]。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? =
+        QoderChannel.checkin(account)
 }
