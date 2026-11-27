@@ -40,5 +40,20 @@ class RibbonApp : Application() {
         gateway = com.ribbon.gateway.server.GatewayServer(pool, router, forwarder, runtime)
         com.ribbon.gateway.GatewayService.attach(runtime, gateway)
         gateway.start()
+
+        // 恢复保活：上次开着的，这次启动也要开着。
+        // 不恢复的话用户会以为「明明开了保活，重启又没了」。
+        runCatching {
+            val wantKeepAlive = com.ribbon.gateway.data.KeepAlivePrefs
+                .getBool(this, com.ribbon.gateway.data.KeepAlivePrefs.KEY_FLOATING, false)
+            if (wantKeepAlive) {
+                FloatingService.start(this)
+                if (com.ribbon.gateway.data.KeepAlivePrefs
+                        .getBool(this, com.ribbon.gateway.data.KeepAlivePrefs.KEY_ALARM_TASK, false)
+                ) {
+                    ReviveAlarm.ensureScheduled(this)
+                }
+            }
+        }.onFailure { RLog.e("App", "恢复保活失败", it) }
     }
 }

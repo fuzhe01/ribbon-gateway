@@ -58,6 +58,17 @@
             android:name=".ReviveReceiver"
             android:exported="false" />
 
+        <!-- 开机自启：重启后恢复网关与保活 -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true"
+            android:directBootAware="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+            </intent-filter>
+        </receiver>
+
     </application>
 
 </manifest>
