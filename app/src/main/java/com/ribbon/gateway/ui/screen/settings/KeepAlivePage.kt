@@ -39,7 +39,7 @@ import androidx.core.net.toUri
 import com.ribbon.gateway.FloatingService
 import com.ribbon.gateway.GatewayService
 import com.ribbon.gateway.ReviveAlarm
-import com.ribbon.gateway.data.AccountStore
+import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.KeepAlivePrefs
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbShapes

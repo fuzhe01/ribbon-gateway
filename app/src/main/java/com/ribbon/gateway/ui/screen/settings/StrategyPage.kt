@@ -7,7 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
-import com.ribbon.gateway.data.AccountStore
+import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.StickySession
 import com.ribbon.gateway.data.StrategyPrefs
 import com.ribbon.gateway.server.GatewayServer

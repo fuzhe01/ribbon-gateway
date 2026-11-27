@@ -12,11 +12,40 @@ object UiPrefs {
     private const val FILE = "ui"
 
     const val KEY_LOG_RAW_TAB = "log_raw_tab"
-    const val KEY_LOG_FILTER = "log_filter"
+    /** 日志筛选档位（Int：0=全部 1=成功 2=失败）。 */
+    const val KEY_LOG_FILTER = "log_filter_level"
+    /** 日志搜索文本（String）。 */
+    const val KEY_LOG_SEARCH = "log_search_text"
     const val KEY_LOG_STATS_RANGE = "log_stats_range"
 
     private fun sp(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    // ── 通用存取 ────────────────────────────────────────────────────
+    //
+    // UI 有些偏好是临时的（哪个 tab、筛选档位），不值得各开一个具名方法。
+    // 这些通用方法按 key 直接读写，类型由调用方保证。
+
+    fun getBool(ctx: Context, key: String, def: Boolean = false): Boolean =
+        sp(ctx).getBoolean(key, def)
+
+    fun setBool(ctx: Context, key: String, value: Boolean) {
+        sp(ctx).edit().putBoolean(key, value).apply()
+    }
+
+    fun getInt(ctx: Context, key: String, def: Int = 0): Int =
+        sp(ctx).getInt(key, def)
+
+    fun setInt(ctx: Context, key: String, value: Int) {
+        sp(ctx).edit().putInt(key, value).apply()
+    }
+
+    fun getString(ctx: Context, key: String, def: String = ""): String =
+        sp(ctx).getString(key, def) ?: def
+
+    fun setString(ctx: Context, key: String, value: String) {
+        sp(ctx).edit().putString(key, value).apply()
+    }
 
     fun logRawTab(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_LOG_RAW_TAB, false)
 
@@ -24,10 +53,11 @@ object UiPrefs {
         sp(ctx).edit().putBoolean(KEY_LOG_RAW_TAB, raw).apply()
     }
 
-    fun logFilter(ctx: Context): String = sp(ctx).getString(KEY_LOG_FILTER, "") ?: ""
+    /** 日志搜索文本。 */
+    fun logSearch(ctx: Context): String = sp(ctx).getString(KEY_LOG_SEARCH, "") ?: ""
 
-    fun setLogFilter(ctx: Context, filter: String) {
-        sp(ctx).edit().putString(KEY_LOG_FILTER, filter).apply()
+    fun setLogSearch(ctx: Context, text: String) {
+        sp(ctx).edit().putString(KEY_LOG_SEARCH, text).apply()
     }
 
     fun logStatsRange(ctx: Context): Int = sp(ctx).getInt(KEY_LOG_STATS_RANGE, 1)
@@ -43,6 +73,9 @@ object UiPrefs {
  * 对照旧项目 ModelPrefs，只保留 UI 用到的成员。
  */
 object ModelPrefs {
+    /** 免费额度的缓存有效期（毫秒）。过期后重新确认。 */
+    const val FREE_TTL_MS = 6 * 60 * 60 * 1000L
+
     private const val FILE = "model_prefs"
     private const val K_VISIBLE = "visible"
     private const val K_GONE = "gone"

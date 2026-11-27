@@ -23,7 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.GatewayService
-import com.ribbon.gateway.data.AccountStore
+import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.NetworkPrefs
 import com.ribbon.gateway.data.StrategyPrefs
 import com.ribbon.gateway.server.GatewayServer

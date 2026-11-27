@@ -29,7 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.ChannelRegistry
-import com.ribbon.gateway.data.AccountStore
+import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.AutoTaskPrefs
 import com.ribbon.gateway.data.KeepAlivePrefs
 import com.ribbon.gateway.ui.core.WbPage

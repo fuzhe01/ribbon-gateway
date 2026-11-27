@@ -198,6 +198,48 @@ object KeepAlivePrefs {
     fun setBool(ctx: Context, key: String, value: Boolean) {
         sp(ctx).edit().putBoolean(key, value).apply()
     }
+
+    // ── 按渠道的保活开关 ────────────────────────────────────────────
+    //
+    // 为什么按渠道而不是全局：不同渠道的续期成本差很多 ——
+    // 有的要跑 OAuth 全流程，有的只读本地有效期。
+    // 用户可能想保 A 渠道但让 B 渠道自然过期。
+
+    private fun channelKey(channelId: String, kind: String) = "ch/$channelId/$kind"
+
+    /** 该渠道是否开启了「续期保活」。 */
+    fun isChannelReviveOn(ctx: Context, channelId: String): Boolean =
+        getBool(ctx, channelKey(channelId, "revive"), false)
+
+    fun setChannelRevive(ctx: Context, channelId: String, on: Boolean) {
+        setBool(ctx, channelKey(channelId, "revive"), on)
+    }
+
+    /**
+     * 该渠道是否开启了「唤醒时续期」。
+     *
+     * 与 [isChannelReviveOn] 的区别：
+     * - revive：后台定时续期（闹钟触发）
+     * - wakeRenew：只在用户打开 App / 屏幕亮起时补一次
+     */
+    fun channelWakeRenewOn(ctx: Context, channelId: String): Boolean =
+        getBool(ctx, channelKey(channelId, "wake_renew"), false)
+
+    fun setChannelWakeRenew(ctx: Context, channelId: String, on: Boolean) {
+        setBool(ctx, channelKey(channelId, "wake_renew"), on)
+    }
+
+    /** 是否有任何渠道开着唤醒续期（避免每次唤醒都遍历全部 prefs）。 */
+    fun anyChannelWakeRenewOn(ctx: Context): Boolean =
+        sp(ctx).all.any { (k, v) -> k.startsWith("ch/") && k.endsWith("/wake_renew") && v == true }
+
+    /**
+     * 该渠道是否需要现在续期。
+     *
+     * 判据：开了续期保活 且 账号快过期了。
+     */
+    fun needsWakeRenew(ctx: Context, channelId: String, anyExpiringSoon: Boolean): Boolean =
+        isChannelReviveOn(ctx, channelId) && anyExpiringSoon
 }
 
 /**

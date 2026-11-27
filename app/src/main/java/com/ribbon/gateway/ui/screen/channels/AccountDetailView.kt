@@ -33,8 +33,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelRegistry
-import com.ribbon.gateway.data.Account
-import com.ribbon.gateway.data.AccountStore
+import com.ribbon.gateway.store.Account
+import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.StLoginDialog
 
