@@ -130,6 +130,131 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /** 移动端 UA。实测续期和 SASH 接口都认这个。 */
     private const val UA = "okhttp/4.12.0 QoderCNMobile/0.11.0"
 
+    /** 登录用的 client_id。实测抓包值，所有 Qoder 客户端共用。 */
+    private const val LOGIN_CLIENT_ID = "c23680aa-aa43-4e55-9a1e-146c6d752cdd"
+
+    /** 登录页面域名。注意这里用 qoder.com.cn 而不是 openapi。 */
+    private const val WEB = "https://qoder.com.cn"
+
+    /** 移动端 SSO 回调 scheme。 */
+    private const val REDIRECT_URI = "qoder-mobile://sso/callback"
+
+    /**
+     * 发起登录：拿 state / nonce，并拼出 SSO 授权 URL。
+     *
+     * ## 实测流程
+     * 1. `POST /app/auth/aliyun/init` body `{client_id, redirect_uri}`
+     *    → `{state, nonce, expires_in: 600}`
+     * 2. 浏览器打开 SSO URL，用户完成阿里云短信登录
+     * 3. 回调 `qoder-mobile://sso/callback?code=xxx&state=xxx`
+     * 4. [exchangeLoginCode] 用 code + state 换 token
+     *
+     * state 只有 10 分钟有效期，过期要重新发起。
+     *
+     * @return (state, 授权 URL)。失败返回 null。
+     */
+    fun startLogin(): Pair<String, String>? {
+        val body = JSONObject()
+            .put("client_id", LOGIN_CLIENT_ID)
+            .put("redirect_uri", REDIRECT_URI)
+            .toString()
+        val req = Request.Builder()
+            .url("$WEB/app/auth/aliyun/init")
+            .headers(
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "User-Agent" to UA,
+                ).toHeaders()
+            )
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val resp = runCatching { Http.client.newCall(req).execute() }.getOrNull() ?: return null
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        if (code !in 200..299) {
+            RLog.e("Qoder", "登录初始化失败 HTTP " + code + " " + text.take(150))
+            return null
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val state = o.optString("state")
+        if (state.isEmpty()) {
+            RLog.e("Qoder", "登录初始化响应缺少 state")
+            return null
+        }
+        val nonce = o.optString("nonce")
+
+        // 阿里云 SSO 授权页。redirect 指向 qoder 的回调，
+        // 由 WebLoginActivity 拦截 qoder-mobile://sso/callback
+        val ssoUrl = buildString {
+            append("https://account.aliyun.com/login/login_aliyun.htm")
+            append("?ft=sso_app_sms_login")
+            append("&log_channel=indep")
+            append("&log_platform=app")
+            append("&login_log_entrance=official_new")
+            append("&redirect_uri=").append(java.net.URLEncoder.encode(REDIRECT_URI, "UTF-8"))
+            append("&state=").append(java.net.URLEncoder.encode(state, "UTF-8"))
+            if (nonce.isNotEmpty()) {
+                append("&nonce=").append(java.net.URLEncoder.encode(nonce, "UTF-8"))
+            }
+            append("&client_id=").append(LOGIN_CLIENT_ID)
+        }
+        return state to ssoUrl
+    }
+
+    /**
+     * 用回调里的 code + state 换 token。
+     *
+     * `POST /app/auth/aliyun/callback?client_id=xxx` body `{code, state}`
+     * → `{device_token, refresh_token, expires_at, refresh_token_expires_at}`
+     *
+     * @return 成功返回 Account，失败 null。
+     */
+    fun exchangeLoginCode(code: String, state: String, nickname: String): Account? {
+        val body = JSONObject().put("code", code).put("state", state).toString()
+        val req = Request.Builder()
+            .url("$WEB/app/auth/aliyun/callback?client_id=" + LOGIN_CLIENT_ID)
+            .headers(
+                mapOf(
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "User-Agent" to UA,
+                ).toHeaders()
+            )
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val resp = runCatching { Http.client.newCall(req).execute() }.getOrNull() ?: return null
+        val text = resp.body?.string().orEmpty()
+        val httpCode = resp.code
+        resp.close()
+        if (httpCode !in 200..299) {
+            RLog.e("Qoder", "换取 token 失败 HTTP " + httpCode + " " + text.take(150))
+            return null
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val access = o.optString("device_token")
+        if (access.isEmpty()) {
+            RLog.e("Qoder", "换取 token 响应缺少 device_token")
+            return null
+        }
+        val expires = parseIsoTime(o.optString("expires_at"))
+        val refreshExpires = parseIsoTime(o.optString("refresh_token_expires_at"))
+
+        // uid 用 token 前 16 位，登录时还拿不到 userinfo
+        return Account(
+            uid = "qoder-" + access.take(16),
+            provider = id,
+            nickname = nickname,
+            accessToken = access,
+            refreshToken = o.optString("refresh_token"),
+            expiresAtMs = expires,
+            refreshExpiresAtMs = refreshExpires,
+            issuedAtMs = TimeSource.millis(),
+            enabled = true,
+        )
+    }
+
     /** 额度查询用的 cosy-clienttype。 */
     private const val CLIENT_TYPE_USAGE = 10
 

@@ -5,6 +5,7 @@ import org.json.JSONObject
 import kotlinx.coroutines.launch
 import android.app.Activity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.ribbon.gateway.channel.Channel
@@ -36,12 +37,47 @@ fun StLoginDialog(
     when (channel.loginKind) {
         Channel.LoginKind.BROWSER -> {
             val context = LocalContext.current
-            BrowserLoginPanel(
+            // Qoder 系需要先调 init 拿 state，再拼 SSO URL ——
+            // 直接打开官网拿不到能换 token 的 code。
+            val qoderLogin = if (channel.id == "qoder" || channel.id == "qodercn") {
+                remember(channel.id) { com.ribbon.gateway.channel.impl.QoderChannel.startLogin() }
+            } else {
+                null
+            }
+            // init 失败时不渲染登录面板，直接提示后关闭。
+            // 不用 early return —— 那会让 Composable 提前退出，
+            // 以后这里加别的 UI 就会踩坑。
+            if (qoderLogin == null && (channel.id == "qoder" || channel.id == "qodercn")) {
+                LaunchedEffect(Unit) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "登录初始化失败，请检查网络后重试",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    onDismiss()
+                }
+            } else BrowserLoginPanel(
                 channel = channel,
-                url = loginUrlOf(channel),
+                url = qoderLogin?.second ?: loginUrlOf(channel),
                 onResult = { result ->
                     if (result != null) {
-                        val account = parseBrowserLogin(channel, result)
+                        val account = if (qoderLogin != null) {
+                            // Qoder: 从回调 URL 取 code + state，再换 token
+                            val cbCode = queryParam(result, "code")
+                            val cbState = queryParam(result, "state").ifEmpty { qoderLogin.first }
+                            if (cbCode.isEmpty()) {
+                                RLog.w("Login", "Qoder 回调缺少 code")
+                                null
+                            } else {
+                                com.ribbon.gateway.channel.impl.QoderChannel.exchangeLoginCode(
+                                    code = cbCode,
+                                    state = cbState,
+                                    nickname = channel.displayName,
+                                )
+                            }
+                        } else {
+                            parseBrowserLogin(channel, result)
+                        }
                         if (account != null) {
                             saveAccount(context, account)
                             onDone()
@@ -156,6 +192,23 @@ private fun parseBrowserLogin(channel: Channel, callbackUrl: String): Account? {
         accessToken = token,
         extra = extra,
     )
+}
+
+/** 从 URL 或 URI 里取查询参数。取不到返回空串。 */
+private fun queryParam(url: String, key: String): String {
+    val q = url.indexOf("?")
+    if (q < 0) return ""
+    val query = url.substring(q + 1).substringBefore("#")
+    for (pair in query.split("&")) {
+        val eq = pair.indexOf("=")
+        if (eq < 0) continue
+        if (pair.substring(0, eq) == key) {
+            return runCatching {
+                java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8")
+            }.getOrDefault(pair.substring(eq + 1))
+        }
+    }
+    return ""
 }
 
 /** 从 URL 里提取凭据字段。 */
