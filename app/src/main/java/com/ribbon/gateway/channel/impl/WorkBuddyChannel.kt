@@ -14,6 +14,8 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.auth.BuddyLogin
+import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -46,7 +48,8 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         checkin = CheckinCapability(daily = true, repeatable = false),
         refresh = RefreshCapability(
             supported = true, oneShot = false,
-            lifespanMs = 86400_000L, renewAtPercent = 50,
+            // 上游续期响应 expiresIn=2419200 秒 = 28 天。
+            lifespanMs = 2_419_200_000L, renewAtPercent = 50,
             mode = RefreshCapability.RefreshMode.TOKEN,
         ),
         supportsCredits = true,
@@ -58,7 +61,12 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override val displayName = "WorkBuddy 国内版"
     override val vendor = "腾讯"
     override val brandColor = 0xFF0A7AFF
-    override val loginKind = Channel.LoginKind.BROWSER
+
+    /** 登录走 [BuddyLogin] 的授权 state + 轮询换票流程。 */
+    override val loginKind = Channel.LoginKind.OAUTH
+
+    /** 默认模型。 */
+    override val defaultModel = "hy4flash-free"
 
     /** 主域名。可调参：上游换域名时改 `host` 即可。 */
     private val BASE: String
@@ -73,6 +81,21 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
 
     private val UA: String
         get() = ChannelTuning.str(id, ChannelTuning.K_UA, "CodeBuddyIDE/1.106.1")
+
+    /** IDE 版本号，进 X-IDE-Version 头。 */
+    private val IDE_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "1.106.1")
+
+    /**
+     * 授权登录协议。
+     *
+     * 上游不回调本机：`POST /v2/plugin/auth/state?platform=ide` 拿 state + authUrl，
+     * 用户在浏览器里授权，`GET /v2/plugin/auth/token` 轮询换票（未就绪 code=11217），
+     * `GET /v2/plugin/login/account` 轮询账号（未就绪 code=12151）。
+     * 实现在 [BuddyLogin]，这里只把实例交出去。
+     */
+    val loginProtocol: OAuthProtocol
+        get() = BuddyLogin.oauthProtocol(id)
 
     /**
      * `X-Domain` 头的值。
@@ -96,12 +119,64 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
             "/v2/billing/meter/daily-checkin")
 
-    private fun headers(account: Account): Map<String, String> = mapOf(
-        "Content-Type" to "application/json",
-        "User-Agent" to UA,
-        "X-Domain" to DOMAIN,
-        "Authorization" to "Bearer ${account.accessToken}",
-    )
+    /** 上游「今日已签到」。 */
+    private const val CODE_ALREADY_CLAIMED = 10001
+    private const val CODE_ALREADY_CLAIMED_ALT = 1001
+
+    /** 上游「无领取资格」。 */
+    private const val CODE_NO_QUALIFICATION = 1002
+
+    /** 上游「活动已结束」。 */
+    private const val CODE_ACTIVITY_ENDED = 1003
+
+    /** 进程内盐，参与请求 ID，重启后不会与上一次登录撞。 */
+    private val convSalt: String = java.util.UUID.randomUUID().toString().substring(0, 8)
+
+    private val convSeq = java.util.concurrent.atomic.AtomicLong(0)
+
+    /** 把种子散列成 UUID 形状的字符串。 */
+    private fun convUuid(seed: String): String {
+        val d = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+        val sb = StringBuilder(36)
+        for (i in 0 until 16) {
+            if (i == 4 || i == 6 || i == 8 || i == 10) sb.append('-')
+            sb.append(Character.forDigit((d[i].toInt() and 0xFF) shr 4, 16))
+            sb.append(Character.forDigit(d[i].toInt() and 0x0F, 16))
+        }
+        return sb.toString()
+    }
+
+    /** 会话 ID：同账号固定，作为上游的提示缓存键。 */
+    private fun convId(account: Account): String =
+        convUuid("buddy-conv|" + account.uid.ifEmpty { "acc" })
+
+    /**
+     * 对话请求头。
+     *
+     * 官方客户端每个请求都带全套 IDE 标识与三个会话 ID，缺任何一个
+     * 上游按「请求不合法」拒绝（旧项目同样全带，CodeBuddyClient.kt:142-162）。
+     */
+    private fun headers(account: Account): Map<String, String> {
+        val n = convSeq.incrementAndGet()
+        val seed = "buddy-req|" + account.uid + "|" + convSalt + "|" + n
+        return mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "text/event-stream",
+            "User-Agent" to UA,
+            "X-Domain" to DOMAIN,
+            "Authorization" to "Bearer ${account.accessToken}",
+            "X-Product-Code" to "codebuddy",
+            "X-Product" to "CodeBuddy",
+            "X-Agent-Purpose" to "conversation",
+            "X-IDE-Name" to "CodeBuddy",
+            "X-IDE-Type" to "CodeBuddy",
+            "X-IDE-Version" to IDE_VERSION,
+            "X-Conversation-ID" to convId(account),
+            "X-Conversation-Request-ID" to convUuid(seed),
+            "X-Conversation-Message-ID" to convUuid(seed + "|msg"),
+        )
+    }
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
@@ -340,8 +415,16 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             }
             val claimO = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
-            if (claimO.optInt("code") != 0) {
-                return@withContext CheckinResult.Failed("业务码 ${claimO.optInt("code")}")
+            val bizCode = claimO.optInt("code")
+            val bizMsg = claimO.optString("msg")
+            when (bizCode) {
+                0 -> Unit
+                CODE_ALREADY_CLAIMED, CODE_ALREADY_CLAIMED_ALT ->
+                    return@withContext CheckinResult.AlreadyClaimed
+                CODE_NO_QUALIFICATION, CODE_ACTIVITY_ENDED ->
+                    return@withContext CheckinResult.NotEligible(bizMsg.ifEmpty { "当前无领取资格" })
+                else -> return@withContext CheckinResult.Failed(
+                    bizMsg.ifEmpty { "业务码 $bizCode" })
             }
             val gained = claimO.optJSONObject("data")
                 ?.optDouble("credit", 0.0)
@@ -387,7 +470,6 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         val rewardMax: Int = 0,
     )
 
-    /** 旅行状态。 */
     /** 旅行状态。arriveAt / serverNow 单位是秒。 */
     data class TravelStatus(
         val state: String,
@@ -453,11 +535,15 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         if (state.isEmpty()) return null
         return TravelStatus(
             state = state,
-            locationName = d.optJSONObject("location")?.optString("name").orEmpty(),
+            locationName = d.optString("location_name").ifEmpty {
+                d.optJSONObject("location")?.optString("name").orEmpty()
+            },
             arriveAt = (d.opt("arrive_at") as? Number)?.toLong() ?: 0L,
             serverNow = (d.opt("server_now") as? Number)?.toLong() ?: 0L,
             rewardCredit = (d.opt("reward_credit") as? Number)?.toInt() ?: 0,
-            letter = d.optJSONObject("letter")?.optString("text").orEmpty(),
+            letter = d.optString("letter_text").ifEmpty {
+                d.optJSONObject("letter")?.optString("text").orEmpty()
+            },
             dailyLimitReached = d.optBoolean("daily_limit_reached", false),
         )
     }

@@ -13,6 +13,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -36,6 +37,8 @@ import com.ribbon.gateway.channel.CreditPackage
  * - 钱包：`GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw`
  * - 签到：`POST /autoclaw-proxy/proxy/autoclaw-task-complete`
  * - 续期：`POST /userapi/v1/refresh`
+ * - 发码：`POST /userapi/v1/agent-send-code`
+ * - 短信登录：`POST /userapi/v1/agent-login`
  *
  * ## 关键约束（实测）
  * 1. **两套签名**：chat 路径用 SHA-256 + 秒时间戳；/userapi/v1 用 MD5 + 毫秒时间戳
@@ -43,7 +46,7 @@ import com.ribbon.gateway.channel.CreditPackage
  * 3. **max_tokens ≥ 10000**：低于此值上游回 406 空 body
  * 4. **UA 固定**：`autoglm_app/1.0`
  */
-object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
@@ -61,9 +64,8 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val displayName = "AutoClaw 国际"
     override val vendor = "智谱 · OpenClaw"
     override val brandColor = 0xFFFC5D1E
-    // 实际是网页登录（roster 标 paste，粘贴被禁用）。
-    // 标 SMS 但无实现会让点登录直接报错。
-    override val loginKind = Channel.LoginKind.BROWSER
+    // 短信登录：旧项目 AutoClawClient.kt:46 声明 SMS，实现在 :713 / :739。
+    override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
     /** 主域名。可调参。 */
@@ -89,6 +91,14 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     private val EP_WALLETS: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
             "/agent-assetmgr/api/v2/wallets")
+
+    /** 发送短信验证码。 */
+    private val EP_SMS_SEND: String
+        get() = ChannelTuning.str(id, "epSmsSend", "/userapi/v1/agent-send-code")
+
+    /** 提交短信验证码换票。 */
+    private val EP_SMS_LOGIN: String
+        get() = ChannelTuning.str(id, "epSmsLogin", "/userapi/v1/agent-login")
 
     // dex 逆向实测：官方硬编码。这两个参与签名，改错会 400002。
     private val SOURCE_ID: String
@@ -116,6 +126,10 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     private val UA: String
         get() = ChannelTuning.str(id, ChannelTuning.K_UA, "autoglm_app/1.0")
 
+    /** chat 路径的客户端版本（旧项目 AutoClawClient.kt:61）。 */
+    private val CHAT_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "1.18.5")
+
     // 官方 system 身份前缀（逐字照抄，缺它 → 406）
     private const val IDENTITY_PREFIX =
         "You are a personal assistant running inside OpenClaw.\n\n" +
@@ -138,15 +152,16 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
-    private fun chatHeaders(): Map<String, String> {
+    /** 无账号接口（发码 / 提交验证码）的请求头：SHA-256 签名 + 秒时间戳。 */
+    private fun baseHeaders(): Map<String, String> {
         val ts = (TimeSource.millis() / 1000L).toString()
         return mapOf(
             "Content-Type" to "application/json",
-            "Accept" to "text/event-stream, application/json",
+            "Accept" to "application/json, text/plain, */*",
             "User-Agent" to UA,
-            "X-Version" to "1.18.5",
+            "X-Version" to CLIENT_VERSION,
             "X-Tm" to "mac",
-            "X-Product" to "autoclaw",
+            "X-Product" to SOURCE_ID,
             "X-Client-Type" to "pc",
             "X-Channel" to "official",
             "X-Lang" to "zh-CN",
@@ -156,26 +171,75 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         )
     }
 
+    private fun chatHeaders(): Map<String, String> {
+        val ts = (TimeSource.millis() / 1000L).toString()
+        return mapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "text/event-stream, application/json",
+            "User-Agent" to UA,
+            "X-Version" to CHAT_VERSION,
+            "X-Tm" to "mac",
+            "X-Product" to SOURCE_ID,
+            "X-Client-Type" to "pc",
+            "X-Channel" to "official",
+            "X-Lang" to "zh-CN",
+            "X-Auth-Appid" to APP_ID,
+            "X-Auth-TimeStamp" to ts,
+            "X-Auth-Sign" to chatSign(ts),
+        )
+    }
+
+    /** 模型目录名 → X-Request-Model 路由 ID（旧项目 AutoClawClient.kt:240-253）。 */
+    private fun resolveRouteId(model: String): String {
+        val m = model.trim()
+        if (m.isEmpty()) return defaultModel
+        if (m.startsWith("zai_") || m.startsWith("zaicoding_")) return m
+        return when {
+            m.equals("auto", true) || m.equals("main-auto", true) -> "zai_auto"
+            m.contains("glm-5.3-flashx-legal") -> "zai_glm-5.3-flashx-legal"
+            m.contains("glm-5.3-flash") -> "zai_glm-5.3-flash"
+            m.contains("glm-5.3") -> "zaicoding_glm-5.3"
+            m.contains("glm-x-preview") -> "zai_glm-x-preview"
+            m.contains("auto-fast") -> "zai_auto-fast"
+            else -> defaultModel
+        }
+    }
+
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = BASE + EP_CHAT
+        if (account.accessToken.isBlank()) {
+            return ChatResult.Failed(code = 401, kind = ErrorKind.AuthInvalid, message = "AutoClaw 未登录")
+        }
         val payload = JSONObject(body.toString())
+        // 旧项目 AutoClawClient.kt:272-275：model 缺省补默认值，user 字段上游不认。
+        val model = payload.optString("model").ifEmpty { defaultModel }
+        payload.put("model", model)
+        payload.remove("user")
 
         // 身份前缀：上游要求首条 system 以 IDENTITY_PREFIX 开头，否则 406。
-        // 但 content 可能是数组（OpenAI 多模态格式），直接 put 会覆盖整个数组丢内容。
-        // 策略：只在「完全没有 system」时插入一条；已有 system 时不动它的内容。
+        // 首条已是 system 但没带身份句 → 前置身份句、原内容保留在后（旧项目 :308-324）。
+        // 完全没有 system → 重建数组把身份句插最前。
+        // 注意：org.json 的 JSONArray.put(0, x) 是【覆盖第 0 条】不是插入，所以必须重建。
         val msgs = payload.optJSONArray("messages") ?: org.json.JSONArray()
-        val hasSystem = (0 until msgs.length()).any {
-            msgs.optJSONObject(it)?.optString("role") == "system"
-        }
-        if (!hasSystem) {
-            // 注意：org.json 的 JSONArray.put(0, x) 是【覆盖第 0 条】不是插入！
-            // 必须重建数组把 system 放最前，否则首条 user 消息会被吞掉。
+        val first = msgs.optJSONObject(0)
+        val firstIsSystem = first != null &&
+            first.optString("role").equals("system", ignoreCase = true)
+        if (firstIsSystem && first != null) {
+            val old = first.optString("content")
+            if (!old.startsWith("You are a personal assistant running inside OpenClaw.")) {
+                first.put("content", IDENTITY_PREFIX + old)
+            }
+            payload.put("messages", msgs)
+        } else {
             val withSystem = org.json.JSONArray()
             withSystem.put(JSONObject().put("role", "system").put("content", IDENTITY_PREFIX))
             for (i in 0 until msgs.length()) withSystem.put(msgs.get(i))
             payload.put("messages", withSystem)
-        } else {
-            payload.put("messages", msgs)
+        }
+
+        // 流式请求要带 include_usage，否则拿不到 usage（旧项目 :326-328）。
+        if (payload.optBoolean("stream", false) && !payload.has("stream_options")) {
+            payload.put("stream_options", JSONObject().put("include_usage", true))
         }
 
         // max_tokens 下限兜底：< 10000 上游回 406。
@@ -194,7 +258,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         val headers = chatHeaders() + mapOf(
             "Authorization" to account.accessToken,
             "X-Authorization" to account.accessToken,
-            "X-Request-Model" to payload.optString("model"),
+            "X-Request-Model" to resolveRouteId(model),
         )
 
         val req = Request.Builder()
@@ -232,6 +296,142 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
         }
+    }
+
+    // ── 短信登录（旧项目 AutoClawClient.kt:713 sendSmsCode / :739 smsLogin）────────
+
+    /** 发码时生成的 device_id，提交验证码时要原样带回。 */
+    @Volatile
+    private var pendingDeviceId: String = ""
+
+    /** 发码时的手机号。 */
+    @Volatile
+    private var pendingPhone: String = ""
+
+    /** 上游业务码。缺失返回 -1，与真正的 code=0 区分（旧项目 :809）。 */
+    private fun codeOf(root: JSONObject?): Int {
+        if (root == null || !root.has("code")) return -1
+        return when (val c = root.opt("code")) {
+            is Number -> c.toInt()
+            is String -> c.trim().toIntOrNull() ?: -1
+            else -> -1
+        }
+    }
+
+    /** expires_at 单位判定：>1e12 当毫秒，>0 当秒乘 1000，否则 0。 */
+    private fun expiresMsOf(v: Any?): Long {
+        val n = when (v) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
+        return when {
+            n > 1_000_000_000_000L -> n
+            n > 0L -> n * 1000L
+            else -> 0L
+        }
+    }
+
+    /** 发送短信验证码，成功后保存 device_id 供提交时使用。 */
+    override suspend fun sendCode(phone: String) = withContext(Dispatchers.IO) {
+        val deviceId = com.ribbon.gateway.net.Crypto.randomHex(16)   // 32 位 hex
+        val body = JSONObject()
+            .put("phone", phone)
+            .put("source_id", SOURCE_ID)
+            .put("device_id", deviceId)
+        val req = Request.Builder()
+            .url(BASE.trimEnd('/') + EP_SMS_SEND)
+            .headers(baseHeaders().toHeaders())
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: Exception) {
+            throw IllegalStateException(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        resp.close()
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw IllegalStateException("响应不是 JSON")
+        val code = codeOf(o)
+        if (code != 0) {
+            val msg = o.optString("msg").ifEmpty { o.optString("message") }
+                .ifEmpty { "code=$code" }
+            throw IllegalStateException(msg)
+        }
+        pendingDeviceId = deviceId
+        pendingPhone = phone
+    }
+
+    /** 提交验证码换票。 */
+    override suspend fun submit(phone: String, code: String): Account = withContext(Dispatchers.IO) {
+        val codeNum = code.trim().toIntOrNull()
+            ?: throw IllegalStateException("验证码要填 6 位数字")
+        val deviceId = pendingDeviceId.ifEmpty {
+            com.ribbon.gateway.net.Crypto.randomHex(16)
+        }
+        val usePhone = phone.ifEmpty { pendingPhone }
+        val body = JSONObject()
+            .put("phone", usePhone)
+            .put("code", codeNum)
+            .put("platform", "web")
+            .put("source_id", SOURCE_ID)
+            .put("device_id", deviceId)
+        val req = Request.Builder()
+            .url(BASE.trimEnd('/') + EP_SMS_LOGIN)
+            .headers(baseHeaders().toHeaders())
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: Exception) {
+            throw IllegalStateException(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val httpCode = resp.code
+        val loc = resp.header("Location").orEmpty()
+        resp.close()
+        if (httpCode !in 200..299) {
+            val hint = if (loc.isEmpty()) "" else "（被重定向到 $loc）"
+            throw IllegalStateException("HTTP $httpCode$hint ${text.take(120)}".trim())
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw IllegalStateException("响应不是 JSON")
+        val code2 = codeOf(o)
+        if (code2 != 0) {
+            val msg = o.optString("msg").ifEmpty { o.optString("message") }
+                .ifEmpty { "code=$code2" }
+            throw IllegalStateException(msg)
+        }
+        val data = o.optJSONObject("data")
+            ?: throw IllegalStateException("响应缺少 data")
+        val rawToken = data.optString("access_token").ifEmpty { data.optString("token") }
+        // 上游可能带 Bearer 前缀，存库前剥掉
+        val token = if (rawToken.startsWith("Bearer ", ignoreCase = true)) {
+            rawToken.substring(7).trim()
+        } else {
+            rawToken.trim()
+        }
+        if (token.isEmpty()) throw IllegalStateException("响应缺少 access_token")
+        val uid = data.optString("user_id")
+            .ifEmpty { data.optString("uid") }
+            .ifEmpty { usePhone }
+        val nick = data.optString("user_name")
+            .ifEmpty { data.optString("userName") }
+            .ifEmpty { usePhone }
+        val expiresMs = expiresMsOf(data.opt("expires_at"))
+        pendingDeviceId = ""
+        pendingPhone = ""
+        Account(
+            uid = uid,
+            provider = id,
+            nickname = nick,
+            accessToken = token,
+            refreshToken = data.optString("refresh_token"),
+            expiresAtMs = expiresMs,
+            issuedAtMs = TimeSource.millis(),
+            extra = JSONObject().put("device_id", deviceId),
+        )
     }
 
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
@@ -289,15 +489,36 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         val data = o.optJSONObject("data")
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
         val newToken = data.optString("access_token")
+            .ifEmpty { data.optString("token") }
         if (newToken.isEmpty()) {
             throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
         }
+        // 实测 refresh 的 data 没有 expires_at，回落到 JWT exp（旧项目 :689-694）
+        val expiresMs = expiresMsOf(data.opt("expires_at"))
+            .takeIf { it > 0L } ?: jwtExpMs(newToken)
         account.copy(
             accessToken = newToken,
             refreshToken = data.optString("refresh_token", account.refreshToken),
-            expiresAtMs = data.optLong("expires_at", account.expiresAtMs),
+            expiresAtMs = expiresMs,
             issuedAtMs = TimeSource.millis(),
         )
+    }
+
+    /** 从 JWT payload 取 exp（毫秒）。解不出返回 0。 */
+    private fun jwtExpMs(token: String): Long {
+        val parts = token.trim().removePrefix("Bearer ").split(".")
+        if (parts.size < 2) return 0L
+        return runCatching {
+            val p = parts[1]
+            val padded = p + "=".repeat((4 - p.length % 4) % 4)
+            val payload = String(
+                android.util.Base64.decode(
+                    padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP),
+                Charsets.UTF_8,
+            )
+            val sec = JSONObject(payload).optLong("exp", 0L)
+            if (sec > 0) sec * 1000L else 0L
+        }.getOrDefault(0L)
     }
 
     /**
@@ -363,7 +584,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
      * - GET /autoclaw-proxy/proxy/autoclaw-task-list 查任务
      * - POST /autoclaw-proxy/proxy/autoclaw-task-complete 完成任务
      *
-     * 签到是「完成任务」形态：列表里找 type=="daily" 且未完成的。
+     * 签到是「完成任务」形态：列表里认准 task_id == daily_signin。
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
@@ -437,12 +658,19 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             // {"data":{"already_completed":false,"reward_points":200,
             //           "success":true,"task_id":"daily_signin"}}
             val cdata = completeO.optJSONObject("data") ?: completeO
+            val cmsg = cdata.optString("msg")
+                .ifEmpty { completeO.optString("msg") }
+                .ifEmpty { cdata.optString("message") }
+                .ifEmpty { completeO.optString("message") }
+            // 上游拒绝客户端代触发（旧项目 :580-582）
+            if (cmsg.contains("不支持客户端触发")) {
+                return@withContext CheckinResult.Failed("这个任务要在客户端里操作，App 代不了")
+            }
             if (cdata.optBoolean("already_completed", false)) {
                 return@withContext CheckinResult.AlreadyClaimed
             }
             if (!cdata.optBoolean("success", false)) {
-                val msg = cdata.optString("msg").ifEmpty { cdata.optString("message") }
-                return@withContext CheckinResult.Failed(msg.ifEmpty { "领取未成功" })
+                return@withContext CheckinResult.Failed(cmsg.ifEmpty { "领取未成功" })
             }
             // 字段是 reward_points 不是 credit
             val gained = cdata.optDouble("reward_points", rewardPoints)
@@ -453,14 +681,10 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         }
     }
 
-    /**
-     * 带鉴权的请求头。
-     *
-     * 复用 [chatHeaders] 的签名头，额外加 Authorization。
-     * 钱包和任务端点走 /userapi 和 /autoclaw-proxy 两个前缀，
-     * 前者要 MD5 签名、后者要 SHA256 —— 这两个端点都在 /autoclaw-proxy 下，
-     * 所以用 chatHeaders 的 SHA256 签名即可。
-     */
+    /** 带鉴权的请求头：chatHeaders 的 SHA-256 签名 + Authorization / X-Authorization。 */
     private fun authHeaders(account: Account): Map<String, String> =
-        chatHeaders() + mapOf("Authorization" to account.accessToken)
+        chatHeaders() + mapOf(
+            "Authorization" to account.accessToken,
+            "X-Authorization" to account.accessToken,
+        )
 }

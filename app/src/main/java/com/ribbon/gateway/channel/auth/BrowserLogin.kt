@@ -138,27 +138,14 @@ object DeviceCodeFlow {
     /** PKCE 对。 */
     data class Pkce(val verifier: String, val challenge: String)
 
-    private const val ALPHABET =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-
     /**
      * 生成 PKCE S256 对。
      *
-     * verifier 长度 43–128（RFC 7636），challenge = BASE64URL(SHA256(verifier))。
+     * verifier = base64url(随机 48 字节)，challenge = base64url(SHA-256(verifier))。
      */
     fun createPkce(length: Int = 64): Pkce {
-        val bytes = ByteArray(length)
-        java.security.SecureRandom().nextBytes(bytes)
-        val verifier = buildString {
-            for (b in bytes) append(ALPHABET[(b.toInt() and 0xFF) % ALPHABET.length])
-        }
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-            .digest(verifier.toByteArray(Charsets.UTF_8))
-        val challenge = android.util.Base64.encodeToString(digest, android.util.Base64.URL_SAFE)
-            .trimEnd('=')
-            .replace('+', '-')
-            .replace('/', '_')
-        return Pkce(verifier, challenge)
+        val pair = com.ribbon.gateway.channel.auth.Pkce.generate()
+        return Pkce(pair.verifier, pair.challenge)
     }
 
     /** 设备码会话。 */
@@ -177,38 +164,4 @@ object DeviceCodeFlow {
     }
 }
 
-/**
- * 短信登录的通用部分。
- *
- * 发送验证码和提交验证的**端点各渠道不同**，但流程一样：
- * 发送 → 等用户输入 → 提交 → 拿凭据。
- * 渠道实现 [SmsProtocol] 提供两个端点。
- */
-interface SmsProtocol {
-    /** 发送验证码。失败抛异常。 */
-    suspend fun sendCode(phone: String)
-
-    /** 提交验证码，返回凭据。失败抛异常。 */
-    suspend fun submit(phone: String, code: String): String
-}
-
-/**
- * 设备码登录协议。
- *
- * 渠道实现 [start] 返回「用户码 + 轮询函数」：
- * - 用户码显示给用户，让他在别处输入
- * - 轮询函数被 UI 反复调用，拿到凭据时返回非 null
- *
- * 为什么用「返回闭包」而不是「一次性拿结果」：
- * 设备码登录是异步的，用户可能在任意时刻完成输入。
- * 轮询函数让 UI 自己控制节奏（Compose 的 LaunchedEffect 里跑）。
- */
-interface DeviceCodeProtocol {
-    /**
-     * 启动设备码流程。
-     *
-     * @return (用户码, 轮询函数)。轮询函数返回 null 表示还没好，
-     *         返回非 null 表示拿到凭据。
-     */
-    suspend fun start(): Pair<String, () -> Result<String?>>
-}
+/** 短信登录协议见 [SmsProtocol]，设备码协议见 [DeviceCodeProtocol]。 */

@@ -12,7 +12,8 @@ import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
-import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.auth.LoomyLogin
+import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -22,7 +23,10 @@ import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Loomy（科大讯飞星火）。
@@ -36,16 +40,11 @@ import org.json.JSONObject
  * 2. **双 token 头**：`Authorization: Bearer <token>` + `token: <token>`
  * 3. **模型名带倍率**：如 `GLM-5.3-Flash (x0.5)`，要拆出真实 id
  */
-object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
-        checkin = CheckinCapability(daily = true, repeatable = false),
-        // 续期：**未实现**。
-        // 这里原本有一段 supported = true 的占位声明（lifespanMs 与其他
-        // 12 个渠道一模一样，是复制粘贴留下的），但渠道类里没有
-        // override refresh。声明支持却不实现会让续期调度器为它排队、
-        // 每轮到点就失败一次，白占定时器槽位且日志里看不出原因。
-        // 真要做时：先拿到官方续期端点与实测响应，再一起改这两处。
+        // 无每日签到：checkin() 恒 null，623 条流水里没有周期性发放。
+        checkin = null,
         refresh = null,
         supportsCredits = true,
         supportsStreaming = true,
@@ -56,7 +55,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val displayName = "Loomy"
     override val vendor = "讯飞 · 免费积分"
     override val brandColor = 0xFF2F6BFF
-    override val loginKind = Channel.LoginKind.BROWSER
+    override val loginKind = Channel.LoginKind.SMS
 
     /** 主域名（含 /api/v1 前缀）。可调参。 */
     private val BASE: String
@@ -64,22 +63,61 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     /** 业务成功码。注意是**字符串**，不是数字 0。 */
     private const val OK_CODE = "000000"
+
+    /** 凭据失效的业务码（HTTP 仍是 200）。 */
+    private const val CODE_AUTH_FAIL = "100002"
+
     private val EP_CHAT: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/chat/completions")
 
     private val EP_BALANCE: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/points/balance")
 
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/models")
+
+    /** 客户端 UA。 */
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "Loomy|Desktop|Electron|macOS")
+
+    /** loomy-version 头的值。 */
+    private val CLIENT_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "0.9.38")
+
+    /** chatid / msgid 头：按 uid 做 MD5，同一账号稳定。 */
+    private fun sessionIdOf(acc: Account, prefix: String): String {
+        val h = java.security.MessageDigest.getInstance("MD5")
+            .digest(("$prefix|${acc.uid}").toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return "$prefix-$h"
+    }
+
+    /** W3C traceparent 头。 */
+    private fun traceParent(): String {
+        val traceId = UUID.randomUUID().toString().replace("-", "")
+        val spanId = UUID.randomUUID().toString().replace("-", "").take(16)
+        return "00-$traceId-$spanId-01"
+    }
+
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
         "Accept" to "text/event-stream",
         "Authorization" to "Bearer ${account.accessToken}",
         "token" to account.accessToken,
+        "User-Agent" to UA,
+        "loomy-version" to CLIENT_VERSION,
+        "invokeorigin" to "user",
+        "traceparent" to traceParent(),
+        "chatid" to sessionIdOf(account, "chat"),
+        "msgid" to sessionIdOf(account, "msg"),
     )
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
+        // 上游只支持流式，非流式请求体强制打开 stream。
+        val reqObj = if (body.optBoolean("stream", false)) body
+        else JSONObject(body.toString()).apply { put("stream", true) }
+        val raw = reqObj.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
             .headers(headers(account).toHeaders())
@@ -91,23 +129,39 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 val resp = Http.client.newCall(req).execute()
                 if (!resp.isSuccessful) {
                     val text = resp.body?.string().orEmpty()
+                    val code = resp.code
                     resp.close()
                     return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
-                        message = "HTTP ${resp.code}: ${text.take(200)}",
+                        code = code,
+                        kind = ErrorClassifier.classify(code, text),
+                        message = "HTTP $code: ${text.take(200)}",
                         raw = text,
                     )
                 }
-                val body = resp.body
-                if (body == null) {
+                // 200 也可能是业务错误 JSON（如 code=100002 凭据失效），不是 SSE 流。
+                val contentType = resp.header("Content-Type").orEmpty()
+                if (!contentType.contains("event-stream", ignoreCase = true)) {
+                    val text = resp.body?.string().orEmpty()
+                    resp.close()
+                    val bizCode = runCatching { JSONObject(text).optString("code") }
+                        .getOrDefault("")
+                    return@withContext ChatResult.Failed(
+                        code = 200,
+                        kind = if (bizCode == CODE_AUTH_FAIL) ErrorKind.AuthInvalid
+                        else ErrorClassifier.classify(200, text),
+                        message = "上游返回非 SSE 响应 code=$bizCode",
+                        raw = text,
+                    )
+                }
+                val streamBody = resp.body
+                if (streamBody == null) {
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
                 }
                 ChatResult.Streaming(
-                    stream = body.byteStream(),
-                    contentType = resp.header("Content-Type"),
+                    stream = streamBody.byteStream(),
+                    contentType = contentType,
                     headers = resp.headers.toMap(),
                 )
             } catch (e: Exception) {
@@ -174,25 +228,65 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    /**
-     * 签到：**该渠道没有每日签到**。
-     *
-     * ## 实测依据（2026-11-27）
-     *
-     * 翻了 623 条积分流水，credit 方向的记录全部是一次性奖励：
-     * - 注册奖励 5000
-     * - 填写邀请码奖励 5000
-     * - 邀请好友奖励 5000
-     * - 新手任务 9 项，各 500~2000
-     *
-     * **没有任何一条是每日/周期性发放**。所以 roster 里的
-     * `credits: {'claim': true}` 指的是「新手任务可领」，
-     * 不是每日签到。
-     *
-     * 每日额度是 `dailyBalance` 字段，由服务端按天自动重置，
-     * 不需要手动领取 —— 这与 Gemini 的窗口配额同理。
-     *
-     * 返回 null 表示「该渠道无签到」。
-     */
+    /** 无每日签到：623 条流水里没有周期性发放，dailyBalance 由服务端按天重置。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
+
+    /** 模型列表：GET /models，只取 type == chat 的条目。 */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url(BASE + EP_MODELS)
+                .headers(headers(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) {
+                RLog.w("Loomy", "模型列表失败 HTTP $code")
+                return@withContext emptyList()
+            }
+            val arr = runCatching { JSONArray(text) }.getOrNull()
+                ?: runCatching { JSONObject(text).optJSONArray("data") }.getOrNull()
+                ?: return@withContext emptyList()
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val type = m.optString("type")
+                    if (type.isNotEmpty() && type != "chat") continue
+                    val modelId = m.optString("id")
+                    if (modelId.isNotEmpty()) add(modelId)
+                }
+            }
+        } catch (e: Exception) {
+            RLog.e("Loomy", "模型列表异常", e)
+            emptyList()
+        }
+    }
+
+    // ── 短信登录（account.xfinfr.com）──────────────────────────────────
+
+    /** 发码返回的 msgid，按手机号暂存，提交时回传。 */
+    private val pendingMsgIds = ConcurrentHashMap<String, String>()
+
+    /** POST /login/phone/sendMsgCode，param = {ccode:"86", phone, expire:300}。 */
+    override suspend fun sendCode(phone: String): Unit = withContext(Dispatchers.IO) {
+        when (val r = LoomyLogin.sendCode(phone)) {
+            is LoomyLogin.SendResult.Ok -> {
+                pendingMsgIds[phone] = r.msgId
+                Unit
+            }
+            is LoomyLogin.SendResult.Fail -> error(r.message)
+        }
+    }
+
+    /** POST /login/phone/checkCode，param = {ccode:"86", phone, mcode, msgid, expire:1209600}。 */
+    override suspend fun submit(phone: String, code: String): Account = withContext(Dispatchers.IO) {
+        val msgId = pendingMsgIds.remove(phone) ?: error("请先获取短信验证码")
+        when (val r = LoomyLogin.loginByCode(phone, code, msgId)) {
+            is LoomyLogin.LoginResult.Ok -> r.account
+            is LoomyLogin.LoginResult.Fail -> error(r.message)
+        }
+    }
 }

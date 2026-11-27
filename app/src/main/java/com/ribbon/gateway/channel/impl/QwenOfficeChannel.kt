@@ -2,6 +2,7 @@ package com.ribbon.gateway.channel.impl
 
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.ChannelErrors
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -13,9 +14,13 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.QwenworkCosy
+import com.ribbon.gateway.channel.auth.CookieCredential
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
+import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -24,37 +29,26 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.security.MessageDigest
 import java.util.UUID
 
 /**
  * 千问办公（阿里 · qwenwork）。
  *
- * ## 端点
- *
+ * 端点：
  * | 用途 | 域名 | 路径 |
  * |---|---|---|
  * | 对话 | `gateway.qwenwork.cn` | `/algo/api/v2/service/pro/sse/agent_chat_generation` |
  * | 模型列表 | `gateway.qwenwork.cn` | `/algo/api/v2/model/list?Encode=1` |
  * | 用户信息 | `qwenwork.cn` | `/user/info` |
  *
- * ## 协议特殊之处
- *
- * 这是全项目最复杂的一套鉴权 —— 不是 Bearer token，而是 **cosy 协议**：
- * 1. 请求体用自定义 base64 变体编码，再三段重排
- * 2. 用户身份 AES 加密，密钥用内置 RSA 公钥包装
- * 3. 用 MD5 对「载荷+密钥+时间戳+body+路径」签名
- * 4. 塞进 `Authorization: Bearer COSY.<payload>.<sig>`
- *
- * 细节见 [QwenworkCosy]。这套逻辑不能简化，每一处都参与服务端校验。
- *
- * ## 续期
- *
- * **该渠道不支持续期**（旧项目 `refreshPolicy(supported = false)`）。
- * cookie 失效只能重新登录 —— `/user/info` 只能验证 cookie 是否有效，
- * 不会返回新的 JWT。
+ * 鉴权走 cosy 协议，细节见 [QwenworkCosy]。
+ * 该渠道不续期、不查额度、不签到。
  */
 object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
-    CookieLoginChannel {
+    CookieLoginChannel, OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = null,
@@ -62,6 +56,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         supportsCredits = false,
         supportsStreaming = true,
         supportsModelList = true,
+        supportsTools = true,
         stickySession = false,
     )
 
@@ -72,18 +67,16 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val displayName = "千问办公"
     override val vendor = "阿里 · 千问办公"
     override val brandColor = 0xFF008F3A
-    override val loginKind = Channel.LoginKind.BROWSER
+
+    /** 登录方式：网页授权捕获 JWT（旧项目 QianwenOfficeClient:28 声明 OAUTH）。 */
+    override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "flash"
 
-    /** 对话网关。可调参。 */
+    /** 对话网关。 */
     private val GATEWAY: String
         get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://gateway.qwenwork.cn")
 
-    /**
-     * 网页端域名。`/user/info` 在这，与 GATEWAY 不同。
-     *
-     * 走 authHost 键：两个域名必须能各改各的。
-     */
+    /** 网页端域名，`/user/info` 在这，与 GATEWAY 不同。 */
     private val WEB_HOST: String
         get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://qwenwork.cn")
 
@@ -92,104 +85,439 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             "/algo/api/v2/service/pro/sse/agent_chat_generation" +
                 "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1")
 
-    /**
-     * 模型列表。**GET 且 body 为空**。
-     *
-     * 实测用 POST 会 `405 Method Not Allowed`。
-     * 签名串里的 body 部分传空串（不是 "{}"），传错签名就不匹配。
-     */
+    /** 模型列表：GET 且 body 为空，签名串的 body 段传空串。 */
     private val EP_MODELS: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
             "/algo/api/v2/model/list?Encode=1")
 
     private val JSON_TYPE = "application/json".toMediaType()
 
+    /** 业务码 101：签名验不过，按凭据失效处理。 */
+    private const val BIZ_SIGNATURE_INVALID = 101
+
+    private val JWT = Regex("eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}")
+
+    // ── 对话 ────────────────────────────────────────────────────────
+
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         return withContext(Dispatchers.IO) {
-            val jwt = account.accessToken
+            val jwt = account.accessToken.trim()
+            if (jwt.isEmpty()) {
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.AuthInvalid,
+                    message = "千问办公账号没有登录态，请重新登录",
+                )
+            }
+
             val (uid, name, email) = QwenworkCosy.jwtClaims(jwt)
-            val machineId = account.extra.optString("machine_id")
-                .ifEmpty { UUID.randomUUID().toString() }
+            val mid = machineIdOf(account)
             val model = body.optString("model").ifEmpty { defaultModel }
 
-            // 上游要的请求体结构与 OpenAI 不同：包一层 agent 配置
+            val rid = UUID.randomUUID().toString()
+            val sessionSeed = sessionSeedOf(body)
+            val sessionId = stableUuid(sessionSeed)
+            val tid = stableUuid(taskSeedOf(sessionSeed, body))
+
+            val maxTokens = body.optInt(
+                "max_tokens",
+                body.optInt("max_completion_tokens", 32000),
+            )
+            val params = JSONObject()
+                .put("enable_thinking", true)
+                .put("max_tokens", maxTokens)
+            val temp = body.optDouble("temperature", -1.0)
+            if (temp >= 0) params.put("temperature", temp)
+            val ctxLen = pickContextWindow(body, maxTokens)
+            if (ctxLen > 0) params.put("context_length", ctxLen)
+
             val up = JSONObject()
-                .put("model", model)
-                .put("agent", JSONObject().put("name", "qwen-work"))
-                .put("messages", body.optJSONArray("messages") ?: JSONArray())
+                .put("request_id", rid)
+                .put("request_set_id", tid)
+                .put("chat_record_id", rid)
+                .put("session_id", sessionId)
+                .put("parameters", params)
+                .put("business", JSONObject()
+                    .put("product", "qoder_work")
+                    .put("version", QwenworkCosy.COSY_VERSION)
+                    .put("type", "agent")
+                    .put("id", tid)
+                    .put("name", "qwen-work"))
+                .put("messages", buildMessages(body))
                 .put("stream", true)
+
+            val tools = buildTools(body)
+            if (tools.length() > 0) up.put("tools", tools)
 
             val wire = QwenworkCosy.encodeBody(up.toString())
             val url = GATEWAY + EP_CHAT
             val headers = QwenworkCosy.headers(
-                url = url, body = wire, machineId = machineId,
+                url = url, body = wire, machineId = mid,
                 uid = uid, name = name, email = email, access = jwt,
                 chat = true, modelKey = model,
             )
 
-            val req = Request.Builder()
-                .url(url)
-                .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
-                .post(wire.toRequestBody(JSON_TYPE))
-                .build()
-
-            try {
-                val resp = Http.client.newCall(req).execute()
-                if (!resp.isSuccessful) {
-                    val err = resp.body?.string().orEmpty()
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, err),
-                        message = "HTTP " + resp.code + ": " + err.take(200),
-                        raw = err,
-                    )
-                }
-                val stream = resp.body?.byteStream()
-                if (stream == null) {
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code, kind = ErrorKind.Unknown,
-                        message = "上游没有响应体",
-                    )
-                }
-                ChatResult.Streaming(
-                    stream = stream,
-                    contentType = resp.header("Content-Type"),
-                    headers = resp.headers.toMap(),
+            val req = try {
+                Request.Builder()
+                    .url(url)
+                    .apply { headers.forEach { (k, v) -> addHeader(k, v) } }
+                    .post(wire.toRequestBody(JSON_TYPE))
+                    .build()
+            } catch (e: Throwable) {
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.Unknown,
+                    message = "请求构造失败：" + (e.message ?: e.javaClass.simpleName),
                 )
+            }
+
+            val resp = try {
+                Http.client.newCall(req).execute()
             } catch (e: Exception) {
                 RLog.e("QwenOffice", "请求失败", e)
-                ChatResult.Failed(
+                return@withContext ChatResult.Failed(
                     code = -1, kind = ErrorKind.Unknown,
                     message = e.message ?: "网络错误",
                 )
             }
+
+            if (!resp.isSuccessful) {
+                val err = resp.body?.string().orEmpty()
+                val httpCode = resp.code
+                resp.close()
+                return@withContext ChatResult.Failed(
+                    code = httpCode,
+                    kind = kindOf(httpCode, err),
+                    message = "HTTP " + httpCode + ": " + err.take(200),
+                    raw = err,
+                )
+            }
+
+            val okCode = resp.code
+            val respHeaders = resp.headers.toMap()
+            val stream = resp.body?.byteStream()
+            if (stream == null) {
+                resp.close()
+                return@withContext ChatResult.Failed(
+                    code = okCode, kind = ErrorKind.Unknown,
+                    message = "上游没有响应体",
+                )
+            }
+            // 上游 SSE 外层还包了一层 body 字符串，转成 OpenAI chunk 再交出
+            val converted = openAiStream(stream)
+            runCatching { resp.close() }
+            ChatResult.Streaming(
+                stream = converted,
+                contentType = "text/event-stream",
+                headers = respHeaders,
+            )
         }
     }
 
+    /** 会话种子：优先 prompt_cache_key，否则模型 + 前两条消息。 */
+    private fun sessionSeedOf(body: JSONObject): String {
+        val ck = body.optString("prompt_cache_key").trim()
+        if (ck.isNotEmpty()) return ck
+        val msgs = body.optJSONArray("messages") ?: return "empty-messages"
+        val sb = StringBuilder(body.optString("model"))
+        val n = minOf(msgs.length(), 2)
+        for (i in 0 until n) {
+            val m = msgs.optJSONObject(i) ?: continue
+            sb.append("|").append(m.optString("role"))
+            sb.append(":").append(m.opt("content")?.toString().orEmpty())
+        }
+        return sb.toString()
+    }
+
+    /** 任务种子：会话种子 + 最后一条 user 消息。 */
+    private fun taskSeedOf(sessionSeed: String, body: JSONObject): String {
+        val msgs = body.optJSONArray("messages") ?: return sessionSeed + "|no-user"
+        for (i in msgs.length() - 1 downTo 0) {
+            val m = msgs.optJSONObject(i) ?: continue
+            if (m.optString("role") == "user") {
+                return sessionSeed + "|u" + i + ":" + m.opt("content")?.toString().orEmpty()
+            }
+        }
+        return sessionSeed + "|no-user"
+    }
+
+    /** 种子 → 稳定 UUID。 */
+    private fun stableUuid(seed: String): String {
+        val h = MessageDigest.getInstance("SHA-256")
+            .digest(seed.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return h.substring(0, 8) + "-" + h.substring(8, 12) + "-" + h.substring(12, 16) +
+            "-" + h.substring(16, 20) + "-" + h.substring(20, 32)
+    }
+
+    /** 设备 id：账号内固定（上游按它做设备识别）。 */
+    private fun machineIdOf(account: Account): String {
+        val stored = account.extra.optString("machine_id")
+        if (stored.isNotEmpty()) return stored
+        val h = MessageDigest.getInstance("MD5")
+            .digest(("qwenwork-machine|" + account.uid).toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return h.substring(0, 8) + "-" + h.substring(8, 12) + "-" + h.substring(12, 16) +
+            "-" + h.substring(16, 20) + "-" + h.substring(20, 32)
+    }
+
+    /** OpenAI 消息 → 上游消息（content 为文本块数组，带 tool_calls / tool 角色）。 */
+    private fun buildMessages(body: JSONObject): JSONArray {
+        val msgs = body.optJSONArray("messages") ?: JSONArray()
+        val out = JSONArray()
+        for (i in 0 until msgs.length()) {
+            val m = msgs.optJSONObject(i) ?: continue
+            val role = m.optString("role").ifEmpty { "user" }
+
+            if (role == "tool") {
+                val callId = m.optString("tool_call_id").ifEmpty { m.optString("toolCallId") }
+                var text = contentText(m.opt("content"))
+                if (text.trim().isEmpty()) text = "(no output)"
+                if (m.optBoolean("is_error", false) || m.optBoolean("isError", false)) {
+                    text += "\n\n[error] 该工具执行失败"
+                }
+                out.put(JSONObject()
+                    .put("role", "tool")
+                    .put("tool_call_id", callId)
+                    .put("content", text))
+                continue
+            }
+
+            val tc = m.optJSONArray("tool_calls") ?: m.optJSONArray("toolCalls")
+            if (role == "assistant" && tc != null && tc.length() > 0) {
+                val calls = JSONArray()
+                for (k in 0 until tc.length()) {
+                    val c = tc.optJSONObject(k) ?: continue
+                    val fn = c.optJSONObject("function")
+                    val name = fn?.optString("name").orEmpty().ifEmpty { c.optString("name") }
+                    if (name.isEmpty()) continue
+                    val argsRaw = fn?.opt("arguments") ?: c.opt("arguments")
+                    val args = if (argsRaw is String) argsRaw else (argsRaw?.toString() ?: "{}")
+                    calls.put(JSONObject()
+                        .put("id", c.optString("id").ifEmpty { "call_" + i + "_" + k })
+                        .put("type", "function")
+                        .put("function", JSONObject().put("name", name).put("arguments", args)))
+                }
+                if (calls.length() > 0) {
+                    val turn = JSONObject().put("role", "assistant").put("tool_calls", calls)
+                    val said = contentText(m.opt("content"))
+                    if (said.isNotEmpty()) {
+                        turn.put("content", JSONArray().put(JSONObject()
+                            .put("type", "text").put("text", said)))
+                    }
+                    out.put(turn)
+                    continue
+                }
+            }
+
+            val text = contentText(m.opt("content"))
+            if (text.isEmpty() && role != "user") continue
+            out.put(JSONObject()
+                .put("role", role)
+                .put("content", JSONArray().put(JSONObject()
+                    .put("type", "text")
+                    .put("text", text))))
+        }
+        return out
+    }
+
+    /** content 归一成纯文本（字符串 / 文本块数组 / 对象）。 */
+    private fun contentText(c: Any?): String = when (c) {
+        null -> ""
+        is String -> c
+        is JSONArray -> {
+            val sb = StringBuilder()
+            for (i in 0 until c.length()) {
+                val b = c.optJSONObject(i)
+                if (b == null) {
+                    sb.append(c.optString(i))
+                    continue
+                }
+                val t = b.optString("text")
+                if (t.isNotEmpty()) {
+                    if (sb.isNotEmpty()) sb.append("\n")
+                    sb.append(t)
+                }
+            }
+            sb.toString()
+        }
+        is JSONObject -> c.optString("text").ifEmpty { c.optString("content") }
+        else -> c.toString()
+    }
+
+    /** OpenAI tools → 上游 tools；tool_choice=none 时不下发。 */
+    private fun buildTools(body: JSONObject): JSONArray {
+        val choice = body.optString("tool_choice").ifEmpty { body.optString("toolChoice") }
+        if (choice == "none") return JSONArray()
+        val raw = body.optJSONArray("tools") ?: return JSONArray()
+        val out = JSONArray()
+        for (i in 0 until raw.length()) {
+            val t = raw.optJSONObject(i) ?: continue
+            val inner = t.optJSONObject("function")
+            val name = (inner?.optString("name") ?: t.optString("name")).orEmpty().trim()
+            if (name.isEmpty()) continue
+            val desc = inner?.optString("description") ?: t.optString("description")
+            val schema = inner?.opt("parameters") ?: t.opt("parameters")
+            out.put(JSONObject()
+                .put("type", "function")
+                .put("function", JSONObject()
+                    .put("name", name)
+                    .put("description", desc)
+                    .put("parameters", normalizeSchema(schema))))
+        }
+        return out
+    }
+
+    /** 参数结构补全 type / properties。 */
+    private fun normalizeSchema(s: Any?): JSONObject {
+        val o = when (s) {
+            is JSONObject -> s
+            is String -> runCatching { JSONObject(s) }.getOrNull()
+            else -> null
+        } ?: return JSONObject().put("type", "object").put("properties", JSONObject())
+        if (!o.has("type")) o.put("type", "object")
+        if (!o.has("properties")) o.put("properties", JSONObject())
+        return o
+    }
+
+    /** 上下文长度：按消息 + 工具 + 回复预算挑最近的档位。 */
+    private fun pickContextWindow(body: JSONObject, replyTokens: Int): Int {
+        val need = try {
+            val msgs = body.optJSONArray("messages")?.toString().orEmpty()
+            val tools = body.optJSONArray("tools")?.toString().orEmpty()
+            (msgs.length + tools.length) * 1L / 3L + replyTokens
+        } catch (e: Exception) {
+            0L
+        }
+        val windows = intArrayOf(200_000, 400_000, 1_000_000)
+        for (w in windows) if (need <= w) return w
+        return windows.last()
+    }
+
+    // ── SSE 转换 ────────────────────────────────────────────────────
+
+    /** 上游 SSE → OpenAI chunk 流。 */
+    private fun openAiStream(raw: InputStream): InputStream {
+        val sb = StringBuilder()
+        val parser = SseParser()
+        for (ev in parser.parse(raw)) {
+            if (ev.isDone) {
+                sb.append("data: [DONE]\n\n")
+                continue
+            }
+            val line = transformEvent(ev.data) ?: continue
+            sb.append("data: ").append(line).append("\n\n")
+        }
+        return ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
     /**
-     * 拉取模型列表。
+     * 单帧转换。
      *
-     * 实测响应（13KB）：
-     * ```json
-     * {"chat":[],"developer":[],"assistant":[],"inline":[],"quest":[],"nap":[],
-     *  "qwork":[{"key":"flash","display_name":"标准","format":"openai",
-     *            "source":"system","enable":false,"is_default":true,
-     *            "is_vl":true,"is_reasoning":true}, ...]}
-     * ```
+     * 上游把结果再包一层 JSON 字符串放在 `body` 里（`statusCodeValue` 也在外层），
+     * 这里拆开还原成 OpenAI chunk；错误帧还原成 `{"error":{...}}`。
      *
-     * 只取 `qwork` 数组 —— 其余字段是其他产品线的模型，与本渠道无关。
+     * @return null 表示这帧不产出内容。
      */
+    private fun transformEvent(data: String): String? {
+        val raw = data.trim()
+        if (raw.isEmpty()) return null
+        if (raw == "[DONE]") return raw
+
+        val outer = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        val innerObj = outer.optString("body").let { s ->
+            if (s.isEmpty()) outer else runCatching { JSONObject(s) }.getOrNull() ?: return null
+        }
+
+        val status = codeValue(outer.opt("statusCodeValue"))
+            ?: codeValue(innerObj.opt("statusCodeValue")) ?: 200
+        val nestedError = innerObj.optJSONObject("error") ?: outer.optJSONObject("error")
+        if ((status !in 200..299) || nestedError != null ||
+            (innerObj.has("code") && choicesAbsent(innerObj))
+        ) {
+            val code = codeValue(nestedError?.opt("code"))
+                ?: codeValue(innerObj.opt("code"))
+                ?: codeValue(outer.opt("code"))
+                ?: status
+            val message = nestedError?.optString("message").orEmpty()
+                .ifEmpty { innerObj.optString("message") }
+                .ifEmpty { outer.optString("message") }
+                .ifEmpty { "上游返回 HTTP " + status }
+            return JSONObject().put("error", JSONObject()
+                .put("code", code)
+                .put("message", message)
+                .put("type", "upstream_error")).toString()
+        }
+
+        val choices = innerObj.optJSONArray("choices") ?: return null
+        if (choices.length() == 0) {
+            val hasUsage = innerObj.has("usage") && !innerObj.isNull("usage")
+            return if (hasUsage) {
+                JSONObject()
+                    .put("id", innerObj.optString("id"))
+                    .put("object", "chat.completion.chunk")
+                    .put("created", innerObj.optLong("created", System.currentTimeMillis() / 1000))
+                    .put("model", innerObj.optString("model"))
+                    .put("choices", JSONArray())
+                    .put("usage", innerObj.optJSONObject("usage"))
+                    .toString()
+            } else null
+        }
+
+        val ch = choices.optJSONObject(0) ?: return null
+        val delta = ch.optJSONObject("delta") ?: JSONObject()
+        val content = delta.optString("content")
+        val finish = ch.optString("finish_reason")
+        val toolCalls = delta.optJSONArray("tool_calls")
+        val hasTools = toolCalls != null && toolCalls.length() > 0
+        if (content.isEmpty() && finish.isEmpty() && !hasTools) return null
+
+        val out = JSONObject()
+            .put("id", innerObj.optString("id"))
+            .put("object", "chat.completion.chunk")
+            .put("created", innerObj.optLong("created", System.currentTimeMillis() / 1000))
+            .put("model", innerObj.optString("model"))
+        val newDelta = JSONObject()
+        if (content.isNotEmpty()) newDelta.put("content", content)
+        if (hasTools) newDelta.put("tool_calls", toolCalls)
+        val newChoice = JSONObject().put("index", 0).put("delta", newDelta)
+        if (finish.isNotEmpty()) newChoice.put("finish_reason", finish)
+        out.put("choices", JSONArray().put(newChoice))
+        innerObj.optJSONObject("usage")?.let { out.put("usage", it) }
+        return out.toString()
+    }
+
+    /** 数字或数字字符串 → Int；认不出返回 null。 */
+    private fun codeValue(value: Any?): Int? = when (value) {
+        is Number -> value.toInt()
+        is String -> value.trim().toIntOrNull()
+        else -> null
+    }
+
+    private fun choicesAbsent(o: JSONObject): Boolean = o.optJSONArray("choices") == null
+
+    /** 失败分类：业务码 101 与 401 是凭据失效，403/429 按账号级限流。 */
+    private fun kindOf(httpCode: Int, text: String): ErrorKind {
+        val biz = runCatching { JSONObject(text) }.getOrNull()?.let {
+            codeValue(it.opt("code")) ?: codeValue(it.optJSONObject("error")?.opt("code"))
+        }
+        return when {
+            biz == BIZ_SIGNATURE_INVALID -> ErrorKind.AuthInvalid
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            httpCode == 403 || httpCode == 429 -> ErrorKind.RateLimited
+            else -> ErrorClassifier.classify(httpCode, text)
+        }
+    }
+
+    // ── 模型列表 ────────────────────────────────────────────────────
+
+    /** 拉模型列表：取 `qwork[]` 的 key。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
-        val jwt = account.accessToken
+        val jwt = account.accessToken.trim()
         val (uid, name, email) = QwenworkCosy.jwtClaims(jwt)
-        val machineId = account.extra.optString("machine_id")
-            .ifEmpty { UUID.randomUUID().toString() }
+        val mid = machineIdOf(account)
         val url = GATEWAY + EP_MODELS
         // GET 请求 body 是空串，签名也用空串
         val headers = QwenworkCosy.headers(
-            url = url, body = "", machineId = machineId,
+            url = url, body = "", machineId = mid,
             uid = uid, name = name, email = email, access = jwt,
         )
         try {
@@ -203,63 +531,109 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             val code = resp.code
             resp.close()
             if (code !in 200..299) {
-                RLog.w("QwenOffice", "模型列表失败 HTTP " + code)
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                    "HTTP " + code + ": " + text.take(160))
                 return@withContext emptyList()
             }
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList()
-            val arr = o.optJSONArray("qwork") ?: return@withContext emptyList()
-            buildList {
+            val o = runCatching { JSONObject(text) }.getOrNull()
+            val arr = o?.optJSONArray("qwork")
+            if (arr == null) {
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                    "qwork 字段缺失：" + text.take(160))
+                return@withContext emptyList()
+            }
+            val list = buildList {
                 for (i in 0 until arr.length()) {
                     val m = arr.optJSONObject(i) ?: continue
                     val key = m.optString("key")
                     if (key.isNotEmpty()) add(key)
                 }
             }
+            ChannelErrors.clearFor(id, account.uid, ChannelErrors.MODELS)
+            list
         } catch (e: Exception) {
             RLog.e("QwenOffice", "模型列表异常", e)
+            ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                e.message ?: "网络错误")
             emptyList()
         }
     }
 
-    /**
-     * 额度查询：**该渠道不提供**。
-     *
-     * 千问办公的额度在网页端账户页，没有 API 端点。
-     * 旧项目也是 `supportsCredits = false`。
-     */
+    // ── 额度 / 签到 / 续期 ──────────────────────────────────────────
+
+    /** 额度：上游没有接口。 */
     override suspend fun credits(account: Account): Credits? = null
 
-    /**
-     * 签到：**该渠道没有签到**。
-     *
-     * 旧项目 `refreshPolicy(supported=false)` 且无签到实现。
-     */
+    /** 签到：上游没有接口。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
+    /** 续期：不续期。 */
+    override suspend fun refresh(account: Account): Account? = null
+
+    // ── 网页登录 ────────────────────────────────────────────────────
+
     /**
-     * 网页登录拿到的 cookie → 可用账号。
+     * 网页登录捕获体 → 账号。
      *
-     * 凭据是捕获体里的 JWT（可能在 cookie、localStorage 或请求体里）。
-     * 找不到 JWT 返回 null —— 该渠道没有 refresh_token，取不到就没有凭据。
+     * JWT 来源依次：`---REQUESTS---` 段、`---STORAGE---` 段、cookie 段。
+     * cookie 存进 refreshToken，`/user/info` 靠它取。
      */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
-        val cookie = raw.substringBefore("---STORAGE---").substringBefore("---REQUESTS---").trim()
-        val jwt = JWT.find(raw)?.value ?: return null
-        val (uidClaim, name, _) = QwenworkCosy.jwtClaims(jwt)
-        val uid = "qwen-" + sha256Prefix(uidClaim.ifEmpty { jwt })
+        val merged = raw.trim()
+        if (merged.isEmpty()) return null
+        val cap = CookieCredential.split(merged)
+
+        var jwt = ""
+        if (cap.requests.isNotEmpty()) {
+            JWT.find(cap.requests)?.let { jwt = it.value }
+        }
+        if (jwt.isEmpty()) {
+            for (line in cap.storage.split("\n")) {
+                val v = line.substringAfter("=", "").trim()
+                if (v.isEmpty()) continue
+                if (isJwt(v)) {
+                    jwt = v
+                    break
+                }
+                if (v.startsWith("{") && v.contains("eyJ")) {
+                    JWT.find(v)?.let { jwt = it.value }
+                    if (jwt.isNotEmpty()) break
+                }
+            }
+        }
+        if (jwt.isEmpty()) {
+            for (kv in cap.cookie.split(";")) {
+                val v = kv.substringAfter("=", "").trim()
+                if (isJwt(v)) {
+                    jwt = v
+                    break
+                }
+            }
+        }
+        if (jwt.isEmpty()) return null
+
+        val claims = QwenworkCosy.jwtClaims(jwt)
+        val identity = claims.first.ifEmpty { jwt }
+        val uid = "qwen-" + MessageDigest.getInstance("SHA-256")
+            .digest(identity.toByteArray(Charsets.UTF_8))
+            .take(8).joinToString("") { "%02x".format(it) }
         return Account(
             uid = uid,
             provider = id,
-            nickname = name.ifEmpty { nickname }.ifEmpty { "千问办公 " + uid.takeLast(6) },
+            nickname = claims.second.trim()
+                .ifEmpty { nickname }.ifEmpty { displayName + " " + uid.takeLast(6) },
             accessToken = jwt,
-            refreshToken = cookie,
+            refreshToken = cap.cookie,
             expiresAtMs = jwtExpiresAt(jwt),
-            extra = JSONObject().put("machine_id", UUID.randomUUID().toString()),
         )
     }
 
-    private val JWT =
-        Regex("eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{4,}")
+    /** 三段都是 JWT 形状才算。 */
+    private fun isJwt(s: String): Boolean {
+        if (!s.startsWith("eyJ")) return false
+        val parts = s.split(".")
+        return parts.size == 3 && parts.all { it.length >= 8 }
+    }
 
     /** JWT 的 exp 秒 → 毫秒；解析失败返回 0。 */
     private fun jwtExpiresAt(jwt: String): Long = runCatching {
@@ -272,18 +646,23 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         json.optLong("exp", 0L) * 1000L
     }.getOrDefault(0L)
 
-    private fun sha256Prefix(s: String): String =
-        java.security.MessageDigest.getInstance("SHA-256")
-            .digest(s.toByteArray(Charsets.UTF_8))
-            .take(6).joinToString("") { "%02x".format(it) }
+    // ── 授权登录 ────────────────────────────────────────────────────
 
-    /**
-     * 续期：**不支持**。
-     *
-     * `/user/info` 只能验证 cookie 有效性，不返回新 JWT。
-     * 实测：cookie 失效时返回 200 但响应体里没有 JWT，也没有 Set-Cookie。
-     *
-     * 返回 null 表示「无法续期」，调度器会跳过这个渠道。
-     */
-    override suspend fun refresh(account: Account): Account? = null
+    /** 授权页地址：网页端登录后由内置浏览器捕获 cookie 与 JWT。 */
+    fun buildAuthUrl(): String =
+        ChannelTuning.str(id, "loginUrl", WEB_HOST + "/app/")
+
+    /** 上游不回调本机端口，授权页靠 cookie 捕获回传。 */
+    override suspend fun start(): OAuthStart = OAuthStart(
+        authUrl = buildAuthUrl(),
+        callbackPrefix = "",
+        waitForCallback = false,
+    )
+
+    /** 捕获体换账号。 */
+    override suspend fun complete(payload: String?): Account? {
+        val raw = payload.orEmpty()
+        if (raw.isEmpty()) return null
+        return loginFromCookie(raw, "")
+    }
 }

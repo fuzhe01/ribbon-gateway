@@ -15,6 +15,7 @@ import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
+import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -26,20 +27,24 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Raccoon（小浣熊）。
  *
  * ## 端点
- * - 对话：`POST https://xiaohuanxiong.com/api/web/desktop/v1/chat/completions`
+ * - 对话：`POST https://xiaohuanxiong.com/api/web/llm/v2/chat/completions`
+ * - 登录：`POST /api/web/auth/v1/send_sms` → `POST /api/web/auth/v1/login_with_sms`
  *
  * ## 关键约束
  * 1. **Bearer 鉴权**
  * 2. **JWT 过期时间**：从 access_token 的 payload.exp 读
- * 3. **手机端密文**：AES-128-CFB（仅登录用，对话不需要）
+ * 3. **手机号密文**：AES-128-CFB，base64(iv + 密文)
  */
 object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
-    CookieLoginChannel {
+    CookieLoginChannel, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
@@ -57,7 +62,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val displayName = "Raccoon"
     override val vendor = "商汤 · 小浣熊"
     override val brandColor = 0xFF8B5CF6
-    override val loginKind = Channel.LoginKind.BROWSER
+    override val defaultModel = "sensenova-6.0-flash"
+    override val loginKind = Channel.LoginKind.SMS
 
     /** 主域名。可调参。 */
     private val BASE: String
@@ -65,7 +71,19 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     private val EP_CHAT: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
-            "/api/web/desktop/v1/chat/completions")
+            "/api/web/llm/v2/chat/completions")
+
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
+            "/api/web/llm/v2/model_catalog")
+
+    /** 发送短信验证码。 */
+    private val EP_SEND_SMS: String
+        get() = ChannelTuning.str(id, "epSendSms", "/api/web/auth/v1/send_sms")
+
+    /** 短信验证码换凭据。 */
+    private val EP_LOGIN_SMS: String
+        get() = ChannelTuning.str(id, "epLoginSms", "/api/web/auth/v1/login_with_sms")
 
     private val EP_REFRESH: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
@@ -91,6 +109,24 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     private val MOBILE_UA: String
         get() = ChannelTuning.str(id, "ua.mobile", "Raccoon/1.0.35 (Android)")
 
+    /** 客户端 UA（对话与登录用）。 */
+    private val CLIENT_UA: String
+        get() = ChannelTuning.str(id, "ua.client", "Raccoon Work/1.0.35 (Windows)")
+
+    private val CLIENT_PLATFORM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "desktop-windows")
+
+    private val CLIENT_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "v1.0.35")
+
+    /** 手机号密文的 AES 密钥。 */
+    private val PHONE_SECRET: String
+        get() = ChannelTuning.str(id, "auth.phoneSecret", "senseraccoon2023")
+
+    /** 阿里云滑块验证码参数，发码前由界面写入。 */
+    @Volatile
+    var captchaParam: String = ""
+
     /** 各任务的满额积分。上游不返回，按旧项目默认值。 */
     private val TASK_POINTS = mapOf(
         "register_pack" to 3000,
@@ -100,10 +136,23 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         "first_payment" to 2000,
     )
 
+    /** 对话请求头。 */
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
         "Accept" to "text/event-stream",
         "Authorization" to "Bearer ${account.accessToken}",
+        "X-Org-Code" to account.enterpriseId,
+        "X-Raccoon-Language" to "zh",
+        "X-Client-Platform" to CLIENT_PLATFORM,
+        "User-Agent" to CLIENT_UA,
+    )
+
+    /** 无账号的登录请求头。 */
+    private fun loginHeaders(): Map<String, String> = mapOf(
+        "Content-Type" to "application/json",
+        "Accept" to "application/json",
+        "User-Agent" to CLIENT_UA,
+        "X-Client-Platform" to CLIENT_PLATFORM,
     )
 
     /**
@@ -225,9 +274,95 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             }
         }
 
+    /** 手机号 AES-128-CFB 加密，输出 base64(iv + 密文)。 */
+    private fun encryptPhone(phone: String): String {
+        val key = PHONE_SECRET.toByteArray(Charsets.UTF_8).copyOf(16)
+        val iv = ByteArray(16)
+        java.security.SecureRandom().nextBytes(iv)
+        val cipher = Cipher.getInstance("AES/CFB/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+        val enc = cipher.doFinal(phone.toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(
+            iv + enc, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
+    }
+
+    /** 发送短信验证码。上游要滑块参数，空串会被判 100006。 */
+    override suspend fun sendCode(phone: String): Unit = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("captcha_param", captchaParam)
+            .put("nation_code", "86")
+            .put("phone", encryptPhone(phone))
+            .toString()
+        val req = Request.Builder()
+            .url(BASE + EP_SEND_SMS)
+            .headers(loginHeaders().toHeaders())
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = Http.client.newCall(req).execute()
+        val text = resp.body?.string().orEmpty()
+        val httpCode = resp.code
+        resp.close()
+        if (httpCode !in 200..299) error("发送失败 HTTP $httpCode")
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: error("响应不是 JSON")
+        val biz = o.optInt("code", -1)
+        if (biz != 0) {
+            error(if (biz == 100006) "图形验证码校验失败，请重新完成滑块验证"
+                  else o.optString("message").ifEmpty { "发送失败 code=$biz" })
+        }
+    }
+
+    /** 用验证码换账号。refresh_token 缺失时存 Set-Cookie 整串。 */
+    override suspend fun submit(phone: String, code: String): Account = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("nation_code", "86")
+            .put("phone", encryptPhone(phone))
+            .put("sms_code", code)
+            .toString()
+        val req = Request.Builder()
+            .url(BASE + EP_LOGIN_SMS)
+            .headers(loginHeaders().toHeaders())
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = Http.client.newCall(req).execute()
+        val text = resp.body?.string().orEmpty()
+        val httpCode = resp.code
+        val cookies = resp.headers.values("Set-Cookie")
+            .mapNotNull { it.substringBefore(';').takeIf { c -> c.contains('=') } }
+            .filterNot { it.startsWith("INGRESSCOOKIE=", ignoreCase = true) }
+        resp.close()
+        if (httpCode !in 200..299) error("登录失败 HTTP $httpCode")
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: error("响应不是 JSON")
+        val biz = o.optInt("code", -1)
+        if (biz != 0) {
+            error(o.optString("message").ifEmpty { "登录失败 code=$biz" })
+        }
+        val d = o.optJSONObject("data") ?: error("响应缺少 data")
+        val at = d.optString("access_token")
+        if (at.isEmpty()) error("响应缺少 access_token")
+        val rt = d.optString("refresh_token")
+            .ifEmpty { d.optString("refreshToken") }
+            .ifEmpty { cookies.joinToString("; ") }
+        val uid = d.optString("user_id")
+            .ifEmpty { d.optJSONObject("user")?.optString("id").orEmpty() }
+            .ifEmpty { phone }
+        val nick = d.optString("nickname").ifEmpty {
+            if (phone.length == 11) phone.take(3) + "****" + phone.takeLast(4) else phone
+        }
+        Account(
+            uid = uid,
+            provider = id,
+            nickname = nick,
+            accessToken = at,
+            refreshToken = rt,
+            expiresAtMs = jwtExp(at),
+            issuedAtMs = TimeSource.millis(),
+            enterpriseId = d.optString("office_identity"),
+        )
+    }
+
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = BASE + EP_CHAT
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
+        val raw = toRaccoonBody(body).toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
             .headers(headers(account).toHeaders())
@@ -245,6 +380,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                         kind = ErrorClassifier.classify(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
+                        retryAfter = resp.header("Retry-After"),
                     )
                 }
                 val body = resp.body
@@ -262,6 +398,69 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 RLog.e("Raccoon", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** 上游对话请求体：system 并入 messages，思考档位放 extra_body。 */
+    private fun toRaccoonBody(req: JSONObject): JSONObject {
+        val o = JSONObject()
+        o.put("model", req.optString("model").ifEmpty { defaultModel })
+        o.put("stream", true)
+        val msgs = org.json.JSONArray()
+        val sys = req.optString("system")
+        if (sys.isNotEmpty()) msgs.put(JSONObject().put("role", "system").put("content", sys))
+        req.optJSONArray("messages")?.let { src ->
+            for (i in 0 until src.length()) src.optJSONObject(i)?.let { msgs.put(it) }
+        }
+        o.put("messages", msgs)
+        for (k in listOf("temperature", "top_p", "max_tokens", "stop", "tools", "tool_choice")) {
+            if (req.has(k)) o.put(k, req.opt(k))
+        }
+        req.opt("thinking")?.let { th ->
+            o.put("extra_body", JSONObject().put("thinking", th))
+        } ?: req.optString("reasoning_effort").takeIf { it.isNotEmpty() }?.let {
+            o.put("extra_body", JSONObject().put("thinking",
+                JSONObject().put("type", if (it == "none") "disabled" else "enabled")))
+        }
+        return o
+    }
+
+    /** 模型表：只取 chat 分类里 visible 的 name。 */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        val hb = headers(account).toMutableMap()
+        hb["Accept"] = "application/json"
+        hb["X-Client-Version"] = CLIENT_VERSION
+        val req = Request.Builder()
+            .url(BASE + EP_MODELS)
+            .headers(hb.toHeaders())
+            .get()
+            .build()
+        try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext emptyList<String>()
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList<String>()
+            if (root.optInt("code", -1) != 0) return@withContext emptyList<String>()
+            val cats = root.optJSONObject("data")?.optJSONArray("categories")
+                ?: return@withContext emptyList<String>()
+            buildList {
+                for (i in 0 until cats.length()) {
+                    val c = cats.optJSONObject(i) ?: continue
+                    if (c.optString("type") != "chat") continue
+                    val models = c.optJSONArray("models") ?: continue
+                    for (j in 0 until models.length()) {
+                        val m = models.optJSONObject(j) ?: continue
+                        if (!m.optBoolean("visible", true)) continue
+                        val mid = m.optString("name")
+                        if (mid.isNotEmpty()) add(mid)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            RLog.e("Raccoon", "拉取模型表失败", e)
+            emptyList()
         }
     }
 

@@ -99,8 +99,8 @@ fun StLoginDialog(
                 onSubmit = { phone, code ->
                     runCatching { submitSmsLogin(channel, phone, code) }
                 },
-                onResult = { token ->
-                    val account = saveToken(context, channel, token)
+                onResult = { account ->
+                    saveAccount(context, account)
                     onDone()
                 },
                 onDismiss = onDismiss,
@@ -111,9 +111,15 @@ fun StLoginDialog(
             val context = LocalContext.current
             DeviceCodeLoginPanel(
                 channel = channel,
-                onStart = { runCatching { startDeviceCode(channel) } },
-                onResult = { token ->
-                    val account = saveToken(context, channel, token)
+                onStart = {
+                    runCatching {
+                        val proto = channel as? com.ribbon.gateway.channel.auth.DeviceCodeProtocol
+                            ?: error("${channel.displayName} 暂不支持设备码登录")
+                        proto.start()
+                    }
+                },
+                onResult = { account ->
+                    saveAccount(context, account)
                     onDone()
                 },
                 onDismiss = onDismiss,
@@ -159,8 +165,39 @@ fun StLoginDialog(
         Channel.LoginKind.OAUTH -> {
             val context = LocalContext.current
             val scope = androidx.compose.runtime.rememberCoroutineScope()
-            val spec = oauthSpecOf(channel)
-            if (spec == null) {
+            val proto = channel as? com.ribbon.gateway.channel.auth.OAuthProtocol
+            var start by remember(channel.id) {
+                androidx.compose.runtime.mutableStateOf<
+                    com.ribbon.gateway.channel.auth.OAuthStart?>(null)
+            }
+            var failed by remember(channel.id) { androidx.compose.runtime.mutableStateOf(false) }
+            var busy by remember(channel.id) { androidx.compose.runtime.mutableStateOf(false) }
+
+            /** 换票。payload 为空表示 poll 型，由渠道自己轮询。 */
+            fun finish(payload: String?) {
+                val p = proto ?: return
+                if (busy) return
+                busy = true
+                scope.launch {
+                    val account = runCatching { p.complete(payload) }.getOrNull()
+                    busy = false
+                    if (account != null) {
+                        saveAccount(context, account)
+                        onDone()
+                    }
+                }
+            }
+
+            LaunchedEffect(channel.id) {
+                if (proto == null) {
+                    failed = true
+                    return@LaunchedEffect
+                }
+                start = runCatching { proto.start() }.getOrNull()
+                if (start == null) failed = true
+            }
+
+            if (failed) {
                 LaunchedEffect(Unit) {
                     android.widget.Toast.makeText(
                         context,
@@ -169,39 +206,27 @@ fun StLoginDialog(
                     ).show()
                     onDismiss()
                 }
-            } else BrowserLoginPanel(
-                channel = channel,
-                url = spec.first,
-                useOAuthCallback = true,
-                callbackPrefix = spec.second,
-                onResult = { result ->
-                    if (result != null) {
-                        scope.launch {
-                            val account = resolveBrowserLogin(channel, result, channel.displayName)
-                            if (account != null) {
-                                saveAccount(context, account)
-                                onDone()
-                            }
-                        }
-                    }
-                },
-                onDismiss = onDismiss,
-            )
+            } else {
+                val s = start
+                if (s == null) {
+                    BusyLoginPanel(channel.displayName, "正在准备授权…")
+                } else BrowserLoginPanel(
+                    channel = channel,
+                    url = s.authUrl,
+                    useOAuthCallback = true,
+                    callbackPrefix = s.callbackPrefix,
+                    onResult = { result ->
+                        // poll 型渠道没有回调 URL，等用户关掉授权页再换票
+                        if (s.waitForCallback) finish(result) else finish(null)
+                    },
+                    onDismiss = {
+                        // 关页时 poll 型必须换票，否则用户授权完成了也拿不到账号
+                        if (!s.waitForCallback) finish(null)
+                    },
+                )
+            }
         }
     }
-}
-
-/**
- * OAuth 渠道的授权地址与回调前缀。
- *
- * 返回 null 表示该渠道还没接上 OAuth 流程。
- */
-private fun oauthSpecOf(channel: Channel): Pair<String, String>? = when (channel.id) {
-    "trae" -> runCatching {
-        val t = com.ribbon.gateway.channel.auth.TraeLogin.buildAuthUrl()
-        t.first to com.ribbon.gateway.channel.auth.TraeLogin.sessionCallbackPrefix()
-    }.getOrNull()
-    else -> null
 }
 
 /** 渠道登录入口 URL。默认用渠道的官网域名。 */
@@ -391,21 +416,14 @@ private suspend fun sendSmsCode(channel: Channel, phone: String) {
 }
 
 /** 提交短信验证码登录，返回凭据。 */
-private suspend fun submitSmsLogin(channel: Channel, phone: String, code: String): String {
+private suspend fun submitSmsLogin(
+    channel: Channel,
+    phone: String,
+    code: String,
+): com.ribbon.gateway.store.Account {
     val proto = smsProtocolOf(channel)
-        ?: error("${channel.displayName} 暂不支持短信登录，请改用浏览器登录")
+        ?: error("${channel.displayName} 暂不支持短信登录")
     return proto.submit(phone, code)
 }
 
-/**
- * 启动设备码登录。
- *
- * 返回 (用户码, 轮询函数)。
- *
- * 渠道需要实现 [com.ribbon.gateway.channel.auth.DeviceCodeProtocol]。
- */
-private suspend fun startDeviceCode(channel: Channel): Pair<String, () -> Result<String?>> {
-    val proto = channel as? com.ribbon.gateway.channel.auth.DeviceCodeProtocol
-        ?: error("${channel.displayName} 暂不支持设备码登录，请改用浏览器登录")
-    return proto.start()
-}
+

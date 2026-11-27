@@ -2,11 +2,12 @@ package com.ribbon.gateway.channel.impl
 
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.ChannelErrors
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
@@ -14,6 +15,7 @@ import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.RefreshFailure
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
@@ -30,24 +32,9 @@ import org.json.JSONObject
 /**
  * 百度 Dumate（搭子）。
  *
- * ## 端点
- *
- * | 用途 | 域名 | 路径 |
- * |---|---|---|
- * | 额度 | `dumate.baidu.com` | `/api/dumate/points/quota_overview` |
- * | 签到状态 | `dumate.baidu.com` | `/api/dumate/points/loginBonusInfo` |
- * | 签到领取 | `dumate.baidu.com` | `/api/dumate/points/loginBonus` |
- * | 换 token | `dumate.baidu.com` | `/api/dumate/app/token/get` |
- * | 对话 | `dumate-svc.baidu.com` | `/gateway/apis/v1/chat/completions` |
- * | 模型列表 | `dumate-svc.baidu.com` | `/gateway/apis/v1/models` |
- *
- * ## 鉴权
- * 双份：`Authorization: Bearer <token>` + `Cookie: <cookie>`
- * 另加 `X-Dumate-Client-Type: web`。
- *
- * ## 签到双端
- * 上游文案「每日签到双端领 500 积分」——
- * 移动端领 200，PC 端再领 300。这里只能领移动端那份。
+ * 端点：额度 / 签到 / 换 token 在 `dumate.baidu.com`，
+ * 对话与模型表在 `dumate-svc.baidu.com`。
+ * 鉴权用整串 Cookie，Bearer 由 `/api/dumate/app/token/get` 换出来。
  */
 object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     CookieLoginChannel {
@@ -57,12 +44,14 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             daily = true,
             repeatable = false,
             activityScoped = false,
+            claimableTasks = true,
         ),
         refresh = RefreshCapability(
             supported = true,
             oneShot = false,
-            lifespanMs = 7L * 24 * 60 * 60 * 1000,
+            lifespanMs = 24L * 60 * 60 * 1000,
             renewAtPercent = 50,
+            mode = RefreshCapability.RefreshMode.FIXED,
         ),
         supportsCredits = true,
         supportsStreaming = true,
@@ -74,21 +63,16 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val displayName = "Dumate 搭子"
     override val vendor = "百度 · 搭子"
     override val brandColor = 0xFF2932E1
-    override val loginKind = Channel.LoginKind.BROWSER
-    override val defaultModel = "ernie-4.5"
+    override val loginKind = Channel.LoginKind.OAUTH
+    override val defaultModel = "deepseek-v41-flash"
 
-    /** 网页端域名：额度 / 签到 / 换 token 都在这。可调参。 */
+    /** 网页域名：额度 / 签到 / 换 token / 成长计划。 */
     private val WEB: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://dumate.baidu.com")
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://dumate.baidu.com")
 
-    /**
-     * 对话网关域名。
-     *
-     * **与 WEB 不同**：对话走 svc 域名，额度签到走网页域名。
-     * 混用会 404，所以走 authHost 键各改各的。
-     */
+    /** 对话网关域名：对话与模型表。 */
     private val GATEWAY: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://dumate-svc.baidu.com")
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://dumate-svc.baidu.com")
 
     private val EP_CREDITS: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
@@ -102,7 +86,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
             "/api/dumate/points/loginBonus")
 
-    /** 换 token 走 K_EP_REFRESH。 */
+    /** 换 Bearer 的端点走 K_EP_REFRESH。 */
     private val EP_TOKEN: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
             "/api/dumate/app/token/get")
@@ -115,225 +99,520 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
             "/gateway/apis/v1/models")
 
-    /** 业务成功码在 code 字段，0 = 成功。 */
+    private val EP_TASKS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS,
+            "/api/dumate/activity/growth-plan/tasks")
+
+    private val EP_TASK_COMPLETE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASK_COMPLETE,
+            "/api/dumate/activity/growth-plan/task/complete")
+
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA,
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+    /** 百度云统一登录页，登录完回落到控制台。 */
+    fun loginPageUrl(): String = ChannelTuning.str(id, "loginPage",
+        "https://login.bce.baidu.com/?redirect=" +
+            "https%3A%2F%2Fconsole.bce.baidu.com%2F")
+
+    /** 登录态所在域。 */
+    fun cookieDomain(): String =
+        ChannelTuning.str(id, "cookieDomain", "https://console.bce.baidu.com")
+
+    /** 业务成功码：code == 0。 */
     private const val OK_CODE = 0
 
-    private fun webHeaders(account: Account): Map<String, String> = buildMap {
-        put("Authorization", "Bearer " + account.accessToken)
-        put("X-Dumate-Client-Type", "web")
-        put("Accept", "application/json")
-        // 上游要求同时带 Cookie —— 只带 Bearer 会 401
-        val cookie = account.refreshToken.ifEmpty { account.accessToken }
-        if (cookie.isNotEmpty()) put("Cookie", cookie)
+    /** 对话默认 max_tokens。 */
+    private const val DEFAULT_MAX_TOKENS = 65536
+
+    private val JSON_MEDIA = "application/json".toMediaType()
+
+    private val WEB_ORIGIN: String
+        get() = runCatching {
+            val u = java.net.URI(WEB)
+            u.scheme + "://" + u.host
+        }.getOrNull() ?: "https://dumate.baidu.com"
+
+    private val WEB_REFERER: String get() = WEB_ORIGIN + "/app/"
+
+    /** 网页端全套浏览器头。 */
+    private fun browserHeaders(): Map<String, String> = mapOf(
+        "Origin" to WEB_ORIGIN,
+        "Referer" to WEB_REFERER,
+        "Accept-Language" to "zh-CN,zh;q=0.9,en;q=0.8",
+        "Sec-Fetch-Site" to "same-origin",
+        "Sec-Fetch-Mode" to "cors",
+        "Sec-Fetch-Dest" to "empty",
+        "sec-ch-ua" to "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\", \"Google Chrome\";v=\"131\"",
+        "sec-ch-ua-mobile" to "?0",
+        "sec-ch-ua-platform" to "\"Windows\"",
+    )
+
+    /** 网页接口头：cookie 鉴权。 */
+    private fun webHeaders(account: Account): Map<String, String> =
+        browserHeaders() + mapOf(
+            "Cookie" to cookieOf(account),
+            "Accept" to "application/json, text/plain, */*",
+            "User-Agent" to UA,
+        )
+
+    /** 对话网关头：Bearer + cookie。 */
+    private fun gwHeaders(token: String, cookie: String): Map<String, String> {
+        val base = browserHeaders() +
+            mapOf(
+                "Sec-Fetch-Site" to "same-site",
+                "Content-Type" to "application/json",
+                "Authorization" to "Bearer " + token,
+                "X-Dumate-Client-Type" to "web",
+                "User-Agent" to UA,
+            )
+        return if (cookie.isEmpty()) base else base + mapOf("Cookie" to cookie)
     }
 
-    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        return withContext(Dispatchers.IO) {
-            val req = Request.Builder()
-                .url(GATEWAY + EP_CHAT)
-                .headers(
-                    mapOf(
-                        "Authorization" to "Bearer " + account.accessToken,
-                        "Content-Type" to "application/json",
-                        "Accept" to "text/event-stream",
-                        "X-Dumate-Client-Type" to "web",
-                    ).toHeaders()
-                )
-                .post(body.toString().toRequestBody("application/json".toMediaType()))
-                .build()
-            try {
-                val resp = Http.client.newCall(req).execute()
-                if (!resp.isSuccessful) {
-                    val err = resp.body?.string().orEmpty()
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, err),
-                        message = "HTTP " + resp.code + ": " + err.take(200),
-                        raw = err,
-                    )
-                }
-                val stream = resp.body?.byteStream()
-                if (stream == null) {
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code, kind = ErrorKind.Unknown, message = "上游没有响应体",
-                    )
-                }
-                ChatResult.Streaming(
-                    stream = stream,
-                    contentType = resp.header("Content-Type"),
-                    headers = resp.headers.toMap(),
-                )
-            } catch (e: Exception) {
-                RLog.e("Dumate", "对话请求失败", e)
-                ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
-            }
+    /** 第三方统计 cookie，上游不认，发出去会污染请求头。 */
+    private val FOREIGN_COOKIE_DENY = listOf("hm_lvt_", "hm_lpvt_", "hmaccount", "ymgcid")
+
+    private fun cookieOf(account: Account): String =
+        filterCookie(account.refreshToken.ifEmpty { account.accessToken })
+
+    /** 切掉捕获体尾段、压平换行、剔掉统计 cookie。 */
+    private fun filterCookie(raw: String): String {
+        val flat = raw.substringBefore("---STORAGE---")
+            .substringBefore("---REQUESTS---")
+            .replace("\r", "; ")
+            .replace("\n", "; ")
+        val out = ArrayList<String>()
+        for (kv in flat.split(";")) {
+            val t = kv.trim()
+            if (t.isEmpty()) continue
+            val key = t.substringBefore('=').trim().lowercase()
+            if (key.isEmpty()) continue
+            if (FOREIGN_COOKIE_DENY.any { key.startsWith(it) }) continue
+            out.add(t)
         }
+        return out.joinToString("; ")
     }
 
-    /**
-     * 额度查询。
-     *
-     * 实测响应：
-     * ```json
-     * {"code":0,"success":true,"result":{
-     *   "isSubscribed":false,
-     *   "usedPoints":"10840.00","totalPoints":"11340.00",
-     *   "incremental":[{"packageId":"...","usedPoints":"0.00",
-     *     "totalPoints":"500.00","startDate":...,"expireDate":...,
-     *     "packageType":"grant_point","source":"login_bonus",
-     *     "status":"active","product":"dumate"}, ...]}}
-     * ```
-     *
-     * 注意：
-     * - 金额是**字符串**，要转 Double
-     * - `incremental[]` 是分项包，`status` 有 active / used
-     * - 顶层 `usedPoints` / `totalPoints` 是汇总，剩余 = total - used
-     */
-    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+    /** 最近一次换 token 失败的原因。成功时为空串。 */
+    @Volatile
+    var lastTokenError: String = ""
+        private set
+
+    /** 最近一次网页接口失败的原因。成功时为空串。 */
+    @Volatile
+    private var lastCallError: String = ""
+
+    /** Cookie 换 Bearer：GET /api/dumate/app/token/get。 */
+    private fun fetchToken(account: Account): Pair<String, Long>? {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) {
+            lastTokenError = "Cookie 为空"
+            return null
+        }
         val req = Request.Builder()
-            .url(WEB + EP_CREDITS)
+            .url(WEB + EP_TOKEN)
             .headers(webHeaders(account).toHeaders())
             .get()
             .build()
-        try {
+        return try {
             val resp = Http.client.newCall(req).execute()
             val text = resp.body?.string().orEmpty()
             val code = resp.code
             resp.close()
-            if (code !in 200..299) return@withContext null
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            if (o.optInt("code", -1) != OK_CODE) return@withContext null
-            val r = o.optJSONObject("result") ?: return@withContext null
-
-            val total = r.optString("totalPoints").toDoubleOrNull() ?: 0.0
-            val used = r.optString("usedPoints").toDoubleOrNull() ?: 0.0
-            val remain = (total - used).coerceAtLeast(0.0)
-
-            val packages = mutableListOf<CreditPackage>()
-            r.optJSONArray("incremental")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val p = arr.optJSONObject(i) ?: continue
-                    val pTotal = p.optString("totalPoints").toDoubleOrNull() ?: 0.0
-                    val pUsed = p.optString("usedPoints").toDoubleOrNull() ?: 0.0
-                    val pRemain = (pTotal - pUsed).coerceAtLeast(0.0)
-                    if (pRemain <= 0) continue
-                    val src = p.optString("source")
-                    packages.add(
-                        CreditPackage(
-                            name = when (src) {
-                                "login_bonus" -> "签到积分"
-                                "growth_plan_2026_bonus" -> "活动奖励"
-                                else -> src.ifEmpty { "积分包" }
-                            },
-                            remaining = pRemain,
-                            total = pTotal,
-                            used = pUsed,
-                            unit = "积分",
-                        )
-                    )
-                }
+            if (code !in 200..299) {
+                lastTokenError = "取 token 失败 HTTP " + code + " " + text.take(120)
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                return null
             }
-            if (packages.isEmpty() && remain > 0) {
-                packages.add(CreditPackage("可用积分", remain, total, used, "积分"))
+            val root = runCatching { JSONObject(text) }.getOrNull()
+            if (root == null) {
+                lastTokenError = "取 token 返回非 JSON：" + text.take(120)
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                return null
             }
-            Credits(total = remain, unit = "积分", packages = packages)
+            if (root.has("code") && !root.isNull("code") &&
+                root.optInt("code", OK_CODE) != OK_CODE
+            ) {
+                lastTokenError = "取 token 业务码 " + root.optInt("code") + "：" +
+                    root.optString("message").take(80)
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                return null
+            }
+            val r = root.optJSONObject("result")
+            val token = r?.optString("token").orEmpty()
+            if (token.isEmpty()) {
+                lastTokenError = "取 token 响应里没有 result.token：" + text.take(120)
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                return null
+            }
+            lastTokenError = ""
+            token to isoEpochMs(r?.optString("expired_at").orEmpty())
         } catch (e: Exception) {
-            RLog.e("Dumate", "查询额度失败", e)
+            lastTokenError = "取 token 异常：" + (e.message ?: e.javaClass.simpleName)
+            ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+            RLog.e("Dumate", "取 token 异常", e)
             null
         }
     }
 
-    /**
-     * 签到。
-     *
-     * ## 实测状态响应
-     * ```json
-     * {"code":0,"result":{"totalTimes":13,"totalPoints":6500,
-     *  "hasIssued":true,
-     *  "entranceText":"每日签到双端领 500 积分",
-     *  "signInDays":["2026-11-16",...]}}
-     * ```
-     *
-     * `hasIssued` = 今天是否已领。
-     *
-     * **该账号的 issuedToast 说明双端机制**：
-     * 「今日已领取 200 积分，前往 PC 端可再领取 300 积分」
-     * —— 移动端 200、PC 端 300，这里只能领移动端那份。
-     */
-    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
-        // ① 查状态
-        val infoReq = Request.Builder()
-            .url(WEB + EP_CHECKIN_INFO)
+    /** ISO 时间串转毫秒；解析不了返回 0。 */
+    private fun isoEpochMs(raw: String): Long {
+        val t = raw.trim()
+        if (t.isEmpty()) return 0L
+        runCatching {
+            return java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli()
+        }
+        runCatching {
+            return java.time.Instant.parse(t).toEpochMilli()
+        }
+        runCatching {
+            return java.time.LocalDateTime.parse(t.substringBefore('.').removeSuffix("Z"))
+                .toInstant(java.time.ZoneOffset.UTC).toEpochMilli()
+        }
+        return 0L
+    }
+
+    /** 取可用的 Bearer：缓存未过期就用缓存。 */
+    private fun ensureToken(account: Account, force: Boolean): String? {
+        val now = TimeSource.millis()
+        val skew = 5 * 60_000L
+        if (!force && account.accessToken.isNotEmpty() &&
+            account.expiresAtMs - skew > now
+        ) {
+            return account.accessToken
+        }
+        return fetchToken(account)?.first
+    }
+
+    // ── 对话 ────────────────────────────────────────────────────────
+
+    /** 不同模型的 max_tokens 上限。 */
+    private val MODEL_MAX_TOKENS = mapOf(
+        "deepseek-v41-flash" to 384000,
+        "dm-auto-model/text.L0" to 393216,
+        "model-text" to 393216,
+        "dm-auto-model/mm.L0" to 393216,
+        "dm-auto-model/mm.L2" to 393216,
+        "dm-auto-model/text.L1" to 2000000,
+        "dm-auto-model/text.L2" to 131072,
+    )
+
+    /** 上游要求的默认参数。 */
+    private fun applyDefaults(body: JSONObject) {
+        if (!body.has("max_tokens") && !body.has("max_completion_tokens")) {
+            body.put(
+                "max_tokens",
+                MODEL_MAX_TOKENS[body.optString("model")] ?: DEFAULT_MAX_TOKENS,
+            )
+        }
+        body.put("stream", true)
+    }
+
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult =
+        withContext(Dispatchers.IO) { chatOnce(account, body) }
+
+    /** 发一次对话，401 时换 token 重试一次。 */
+    private fun chatOnce(account: Account, body: JSONObject): ChatResult {
+        applyDefaults(body)
+        var attempt = 0
+        while (true) {
+            val token = ensureToken(account, force = attempt > 0)
+            if (token == null) {
+                return ChatResult.Failed(
+                    code = 401,
+                    kind = ErrorKind.AuthInvalid,
+                    message = lastTokenError.ifEmpty { "取 token 失败，Cookie 可能已失效" },
+                )
+            }
+            val headers = gwHeaders(token, cookieOf(account)) +
+                mapOf("Accept" to "text/event-stream")
+            val req = Request.Builder()
+                .url(GATEWAY + EP_CHAT)
+                .headers(headers.toHeaders())
+                .post(body.toString().toRequestBody(JSON_MEDIA))
+                .build()
+            val resp = try {
+                Http.client.newCall(req).execute()
+            } catch (e: Exception) {
+                RLog.e("Dumate", "对话请求失败", e)
+                return ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
+            }
+            if (resp.isSuccessful) {
+                val stream = resp.body?.byteStream()
+                if (stream == null) {
+                    resp.close()
+                    return ChatResult.Failed(resp.code, ErrorKind.Unknown, "上游没有响应体")
+                }
+                return ChatResult.Streaming(
+                    stream = stream,
+                    contentType = resp.header("Content-Type"),
+                    headers = resp.headers.toMap(),
+                )
+            }
+            val err = resp.body?.string().orEmpty()
+            val code = resp.code
+            val retryAfter = resp.header("Retry-After")
+            resp.close()
+            // 401 多为 token 过期，换一次 token 重试
+            if (code == 401 && attempt < 1) {
+                attempt++
+                continue
+            }
+            return ChatResult.Failed(
+                code = code,
+                kind = ErrorClassifier.classify(code, err),
+                message = "HTTP " + code + ": " + err.take(200),
+                raw = err,
+                retryAfter = retryAfter,
+            )
+        }
+    }
+
+    // ── 模型列表 ────────────────────────────────────────────────────
+
+    private val HIDDEN_PREFIX = listOf("model-", "dm-auto-model/")
+    private val HIDDEN_KEYWORDS = listOf("embedding", "reranker", "ocr", "mock")
+    private val HIDDEN_EXACT = setOf("dumate-image0.1", "llm-mock")
+
+    /** 内部模型不上界面。 */
+    private fun isInternalModel(mid: String): Boolean {
+        val low = mid.lowercase()
+        if (HIDDEN_EXACT.contains(low)) return true
+        if (HIDDEN_PREFIX.any { low.startsWith(it) }) return true
+        return HIDDEN_KEYWORDS.any { low.contains(it) }
+    }
+
+    override suspend fun fetchModels(account: Account): List<String> =
+        withContext(Dispatchers.IO) {
+            val token = ensureToken(account, force = false)
+            if (token == null) {
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                    lastTokenError.ifEmpty { "取 token 失败" })
+                return@withContext emptyList()
+            }
+            val headers = gwHeaders(token, cookieOf(account)) +
+                mapOf("Accept" to "application/json")
+            val req = Request.Builder()
+                .url(GATEWAY + EP_MODELS)
+                .headers(headers.toHeaders())
+                .get()
+                .build()
+            try {
+                val resp = Http.client.newCall(req).execute()
+                val text = resp.body?.string().orEmpty()
+                val code = resp.code
+                resp.close()
+                if (code !in 200..299) {
+                    ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                        "HTTP " + code + " " + text.take(120))
+                    return@withContext emptyList()
+                }
+                val root = runCatching { JSONObject(text) }.getOrNull()
+                val arr = root?.optJSONArray("data")
+                if (arr == null) {
+                    ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                        "响应里没有 data：" + text.take(120))
+                    return@withContext emptyList()
+                }
+                val out = LinkedHashSet<String>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val mid = m.optString("id")
+                    if (mid.isEmpty() || isInternalModel(mid)) continue
+                    out.add(mid)
+                }
+                out.toList()
+            } catch (e: Exception) {
+                ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                    "异常：" + (e.message ?: e.javaClass.simpleName))
+                RLog.e("Dumate", "模型列表失败", e)
+                emptyList()
+            }
+        }
+
+    // ── 额度 ────────────────────────────────────────────────────────
+
+    /** 数字或字符串都转 Double。 */
+    private fun numOf(o: JSONObject, key: String): Double? {
+        if (!o.has(key) || o.isNull(key)) return null
+        return when (val v = o.opt(key)) {
+            is Number -> v.toDouble()
+            is String -> v.trim().toDoubleOrNull()
+            else -> null
+        }
+    }
+
+    /** 网页接口 GET，返回 result 对象。 */
+    private fun webGet(account: Account, url: String, operation: String): JSONObject? {
+        val req = Request.Builder()
+            .url(url)
             .headers(webHeaders(account).toHeaders())
             .get()
             .build()
-        val infoResp = try {
-            Http.client.newCall(infoReq).execute()
-        } catch (e: java.io.IOException) {
-            return@withContext CheckinResult.Failed(e.message ?: "网络错误")
-        }
-        val infoText = infoResp.body?.string().orEmpty()
-        val infoCode = infoResp.code
-        infoResp.close()
-        if (infoCode !in 200..299) {
-            return@withContext CheckinResult.Failed("查签到状态失败 HTTP " + infoCode)
-        }
-        val infoO = runCatching { JSONObject(infoText) }.getOrNull()
-            ?: return@withContext CheckinResult.Failed("响应非 JSON")
-        if (infoO.optInt("code", -1) != OK_CODE) {
-            return@withContext CheckinResult.Failed("业务码 " + infoO.optInt("code"))
-        }
-        val info = infoO.optJSONObject("result") ?: return@withContext CheckinResult.Failed("响应缺少 result")
-        if (info.optBoolean("hasIssued", false)) {
-            return@withContext CheckinResult.AlreadyClaimed
-        }
-
-        // ② 领取
-        val claimReq = Request.Builder()
-            .url(WEB + EP_CHECKIN_CLAIM)
-            .headers(webHeaders(account).toHeaders())
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
-        val claimResp = try {
-            Http.client.newCall(claimReq).execute()
-        } catch (e: java.io.IOException) {
-            return@withContext CheckinResult.Failed(e.message ?: "网络错误")
-        }
-        val claimText = claimResp.body?.string().orEmpty()
-        val claimCode = claimResp.code
-        claimResp.close()
-        if (claimCode !in 200..299) {
-            return@withContext CheckinResult.Failed("领取失败 HTTP " + claimCode)
-        }
-        val claimO = runCatching { JSONObject(claimText) }.getOrNull()
-            ?: return@withContext CheckinResult.Failed("响应非 JSON")
-        if (claimO.optInt("code", -1) != OK_CODE) {
-            return@withContext CheckinResult.Failed(
-                "业务码 " + claimO.optInt("code") + ": " + claimO.optString("message")
-            )
-        }
-        // 领取响应里 result 可能是点数或对象，两种都试
-        val result = claimO.opt("result")
-        val gained = when (result) {
-            is Number -> result.toDouble()
-            is String -> result.toDoubleOrNull() ?: 0.0
-            is JSONObject -> result.optDouble("points", 0.0)
-            else -> 0.0
-        }
-        CheckinResult.Claimed(credit = gained, unit = "积分")
+        return executeWeb(account, req, operation)
     }
 
+    /** 网页接口 POST，返回 result 对象。 */
+    private fun webPost(
+        account: Account,
+        url: String,
+        body: JSONObject,
+        operation: String,
+    ): JSONObject? {
+        val headers = webHeaders(account) + mapOf("Content-Type" to "application/json")
+        val req = Request.Builder()
+            .url(url)
+            .headers(headers.toHeaders())
+            .post(body.toString().toRequestBody(JSON_MEDIA))
+            .build()
+        return executeWeb(account, req, operation)
+    }
+
+    /** 发请求并校验 HTTP / 业务码。 */
+    private fun executeWeb(
+        account: Account,
+        req: Request,
+        operation: String,
+    ): JSONObject? {
+        return try {
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) {
+                lastCallError = "HTTP " + code + " " + text.take(120)
+                ChannelErrors.reportFor(id, account.uid, operation, lastCallError)
+                return null
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull()
+            if (root == null) {
+                lastCallError = "响应不是 JSON：" + text.take(120)
+                ChannelErrors.reportFor(id, account.uid, operation, lastCallError)
+                return null
+            }
+            if (root.optInt("code", OK_CODE) != OK_CODE ||
+                !root.optBoolean("success", true)
+            ) {
+                val msg = root.optString("message").ifEmpty { root.optString("msg") }
+                lastCallError = "业务码 " + root.optInt("code") + "：" + msg.take(80)
+                ChannelErrors.reportFor(id, account.uid, operation, lastCallError)
+                return null
+            }
+            lastCallError = ""
+            root.optJSONObject("result") ?: root
+        } catch (e: Exception) {
+            lastCallError = e.message ?: e.javaClass.simpleName
+            ChannelErrors.reportFor(id, account.uid, operation, lastCallError)
+            RLog.e("Dumate", operation + " 失败", e)
+            null
+        }
+    }
+
+    /** 额度：金额是字符串，剩余 = totalPoints - usedPoints。 */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val r = webGet(account, WEB + EP_CREDITS, ChannelErrors.CREDITS)
+            ?: return@withContext null
+        val total = numOf(r, "totalPoints")
+        val used = numOf(r, "usedPoints")
+        val remain = when {
+            total != null && used != null -> (total - used).coerceAtLeast(0.0)
+            total != null -> total
+            else -> null
+        }
+        if (remain == null) return@withContext null
+
+        val packages = mutableListOf<CreditPackage>()
+        r.optJSONArray("incremental")?.let { arr ->
+            for (i in 0 until arr.length()) {
+                val p = arr.optJSONObject(i) ?: continue
+                val pTotal = numOf(p, "totalPoints") ?: continue
+                val pUsed = numOf(p, "usedPoints") ?: 0.0
+                val pRemain = (pTotal - pUsed).coerceAtLeast(0.0)
+                if (pRemain <= 0) continue
+                val src = p.optString("source")
+                packages.add(
+                    CreditPackage(
+                        name = when (src) {
+                            "login_bonus" -> "签到积分"
+                            "growth_plan_2026_bonus" -> "活动奖励"
+                            else -> src.ifEmpty { "积分包" }
+                        },
+                        remaining = pRemain,
+                        total = pTotal,
+                        used = pUsed,
+                        unit = "积分",
+                    )
+                )
+            }
+        }
+        if (packages.isEmpty()) {
+            packages.add(CreditPackage("可用积分", remain, total ?: remain, used ?: 0.0, "积分"))
+        }
+        Credits(total = remain, unit = "积分", packages = packages)
+    }
+
+    // ── 签到 ────────────────────────────────────────────────────────
+
+    /** 签到：先查状态，再领取，最后回查确认。 */
+    override suspend fun checkin(account: Account): CheckinResult? =
+        withContext(Dispatchers.IO) {
+            val before = webGet(account, WEB + EP_CHECKIN_INFO, ChannelErrors.CHECKIN)
+                ?: return@withContext CheckinResult.Failed(
+                    lastCallError.ifEmpty { "查签到状态失败" },
+                )
+            if (before.optBoolean("hasIssued", false)) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+            val beforePoints = numOf(before, "totalPoints") ?: 0.0
+
+            webPost(account, WEB + EP_CHECKIN_CLAIM, JSONObject(), ChannelErrors.CHECKIN)
+                ?: return@withContext CheckinResult.Failed(
+                    lastCallError.ifEmpty { "签到请求失败" },
+                )
+
+            val after = webGet(account, WEB + EP_CHECKIN_INFO, ChannelErrors.CHECKIN)
+                ?: return@withContext CheckinResult.Failed("签到已提交，但状态回查失败")
+            if (!after.optBoolean("hasIssued", false)) {
+                return@withContext CheckinResult.Failed("签到已提交，但上游状态未变更")
+            }
+            val afterPoints = numOf(after, "totalPoints") ?: beforePoints
+            CheckinResult.Claimed(
+                credit = (afterPoints - beforePoints).coerceAtLeast(0.0),
+                unit = "积分",
+            )
+        }
+
+    // ── 续期 ────────────────────────────────────────────────────────
+
+    override fun expiresAt(account: Account): Long = account.expiresAtMs
+
+    /** 续期：Cookie 换新 Bearer，Cookie 原样保留。 */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) return@withContext null
+        val got = fetchToken(account)
+            ?: throw RefreshFailure.Other(lastTokenError.ifEmpty { "续期失败" })
+        account.copy(
+            refreshToken = cookie,
+            accessToken = got.first,
+            expiresAtMs = got.second,
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
+
+    // ── 网页登录 ────────────────────────────────────────────────────
+
     /**
-     * 网页登录拿到的 cookie → 可用账号。
+     * 网页登录捕获体 → 账号。
      *
-     * 用 cookie 请求 `/api/dumate/app/token/get` 换 Bearer；
-     * 整串 cookie 存进 refreshToken，对话与续期都要它。
+     * 整串 cookie 存 refreshToken，accessToken 是换出来的 Bearer。
      */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
         withContext(Dispatchers.IO) {
-            val clean = raw.substringBefore("---STORAGE---").trim()
+            val clean = filterCookie(raw)
             if (clean.isEmpty()) return@withContext null
             val probe = Account(
                 uid = "dumate-probe",
@@ -342,122 +621,102 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 accessToken = "",
                 refreshToken = clean,
             )
-            val token = runCatching { refresh(probe)?.accessToken.orEmpty() }
-                .getOrDefault("")
-            if (token.isEmpty()) return@withContext null
-            val seed = cookieValue(clean, "bce-login-accountid")
-                .ifEmpty { cookieValue(clean, "bce-login-userid") }
-                .ifEmpty { cookieValue(clean, "BDUSS") }
-                .ifEmpty { cookieValue(clean, "STOKEN") }
-                .ifEmpty { clean }
+            val got = fetchToken(probe) ?: return@withContext null
             Account(
-                uid = "dumate-" + sha256Prefix(seed),
+                uid = stableUidOf(clean),
                 provider = id,
                 nickname = nickname.ifEmpty { "搭子 " + sha256Prefix(clean).take(6) },
-                accessToken = token,
+                accessToken = got.first,
                 refreshToken = clean,
+                expiresAtMs = got.second,
+                issuedAtMs = TimeSource.millis(),
             )
         }
 
-    /** 取 cookie 里某个键的值。 */
-    private fun cookieValue(cookie: String, key: String): String {
-        for (kv in cookie.split(";")) {
+    /** 稳定 uid：优先账号类 cookie，其次登录票据，最后用非易变键拼串。 */
+    private fun stableUidOf(clean: String): String {
+        fun valueOf(key: String): String {
+            for (kv in clean.split(";")) {
+                val t = kv.trim()
+                val i = t.indexOf('=')
+                if (i <= 0) continue
+                if (t.substring(0, i).trim().equals(key, ignoreCase = true)) {
+                    return t.substring(i + 1).trim()
+                }
+            }
+            return ""
+        }
+
+        val accountId = valueOf("bce-login-accountid").ifEmpty { valueOf("bce-login-userid") }
+        if (accountId.isNotEmpty()) return "dumate-" + sha256Prefix("acct=" + accountId)
+
+        val bduss = valueOf("BDUSS")
+        if (bduss.isNotEmpty()) return "dumate-" + sha256Prefix("BDUSS=" + bduss)
+
+        val stoken = valueOf("STOKEN")
+        if (stoken.isNotEmpty()) return "dumate-" + sha256Prefix("STOKEN=" + stoken)
+
+        val sess = valueOf("bce-long-term-sessionid")
+        if (sess.isNotEmpty()) return "dumate-" + sha256Prefix("sess=" + sess)
+
+        val stable = clean.split(";").mapNotNull { kv ->
             val t = kv.trim()
             val i = t.indexOf('=')
-            if (i <= 0) continue
-            if (!t.substring(0, i).trim().equals(key, ignoreCase = true)) continue
-            val v = t.substring(i + 1).trim()
-            if (v.isNotEmpty()) return v
-        }
-        return ""
+            if (i <= 0) return@mapNotNull null
+            val k = t.substring(0, i).trim()
+            val lower = k.lowercase()
+            if (VOLATILE_KEYS.any { lower == it || lower.startsWith(it) }) return@mapNotNull null
+            k to t.substring(i + 1).trim()
+        }.sortedBy { it.first }
+
+        if (stable.isEmpty()) return "dumate-" + sha256Prefix(clean)
+        return "dumate-" + sha256Prefix(stable.joinToString(";") { it.first + "=" + it.second })
     }
+
+    /** 会随访问变的 cookie，不能进 uid。 */
+    private val VOLATILE_KEYS = setOf(
+        "pstm", "h_ps_pssid", "__bsi", "baiduid_bfess", "bduss_bfess",
+        "baiduid", "bce-long-term-sessionid", "bce-sessionid",
+        "zdy", "hm_lvt_", "hm_lpvt_", "_ga", "_gid", "_gcl_au",
+    )
 
     private fun sha256Prefix(s: String): String =
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(s.toByteArray(Charsets.UTF_8))
             .take(6).joinToString("") { "%02x".format(it) }
 
-    /**
-     * 续期。
-     *
-     * 端点：`/api/dumate/app/token/get`
-     *
-     * 上游用 Cookie 换新 token —— 与对话的 Bearer 体系分开。
-     */
-    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        val cookie = account.refreshToken.ifEmpty { account.accessToken }
-        if (cookie.isEmpty()) {
-            RLog.w("Dumate", "无 cookie，跳过续期")
-            return@withContext null
-        }
-        val req = Request.Builder()
-            .url(WEB + EP_TOKEN)
-            .headers(
-                mapOf(
-                    "Cookie" to cookie,
-                    "Accept" to "application/json",
-                    "X-Dumate-Client-Type" to "web",
-                ).toHeaders()
-            )
-            .post("{}".toRequestBody("application/json".toMediaType()))
-            .build()
-        val resp = try {
-            Http.client.newCall(req).execute()
-        } catch (e: java.io.IOException) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
-        }
-        val text = resp.body?.string().orEmpty()
-        val code = resp.code
-        resp.close()
-        if (code == 401 || code == 403) {
-            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("HTTP " + code)
-        }
-        if (code !in 200..299) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
-        }
-        val o = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
-        if (o.optInt("code", -1) != OK_CODE) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Other(
-                "业务码 " + o.optInt("code") + ": " + o.optString("message")
-            )
-        }
-        val r = o.optJSONObject("result") ?: o
-        val newToken = r.optString("token").ifEmpty { r.optString("accessToken") }
-        if (newToken.isEmpty()) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 token")
-        }
-        account.copy(
-            accessToken = newToken,
-            issuedAtMs = TimeSource.millis(),
-            authInvalid = false,
-        )
-    }
+    // ── 成长计划任务 ────────────────────────────────────────────────
 
-    // ── 成长计划任务 ──────────────────────────────────────────────────
+    /** 一个终端上的任务进度。 */
+    data class TaskProgress(val done: Int, val repeat: Int)
 
-    /** 成长计划任务。 */
-    /** 成长计划任务。 */
+    /** 成长计划任务，四终端合并后的结果。 */
     data class ActivityTask(
         val taskId: Int,
         val title: String,
         val subTitle: String,
         val groupName: String,
+        val groupCode: String,
         val taskType: String,
         val rewardPoints: Int,
         val rewardDraws: Int,
         val done: Int,
         val repeat: Int,
-        /** 这个任务出现在哪些终端的列表里。 */
+        /** 出现过的终端。 */
         val sources: Set<String> = emptySet(),
+        /** 每个终端各自的进度。 */
+        val sourceProgress: Map<String, TaskProgress> = emptyMap(),
     ) {
-        /** 是否可自动上报。 */
+        /** 可自动上报：未完成且在白名单里。 */
         val automatable: Boolean
             get() = done < repeat && taskType in AUTOMATABLE_TYPES
 
-        /** 上报时用哪个终端。优先 web。 */
+        /** 上报用进度最高的终端，同进度优先 web。 */
         val reportSource: String
-            get() = if ("web" in sources) "web" else sources.firstOrNull().orEmpty()
+            get() = sourceProgress.entries.maxWithOrNull(
+                compareBy<Map.Entry<String, TaskProgress>> { it.value.done }
+                    .thenBy { DEVICES.indexOf(it.key).let { i -> if (i < 0) DEVICES.size else i } }
+            )?.key ?: sources.firstOrNull() ?: "web"
 
         companion object {
             /** 可自动上报的任务类型白名单。 */
@@ -468,7 +727,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 "PC_PUSH", "MOBILE_PUSH",
             )
 
-            /** 查询任务时要遍历的终端。 */
+            /** 查询任务时遍历的终端。 */
             val DEVICES = listOf("web", "pc", "android", "ios")
         }
     }
@@ -481,25 +740,30 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         val message: String = "",
     )
 
+    /** 最近一次成长计划调用的失败原因。成功时为空串。 */
+    @Volatile
+    var lastTaskError: String = ""
+        private set
+
     /**
-     * 拉取成长计划任务列表。
-     */
-    /**
-     * 拉取成长计划任务列表。
+     * 拉取成长计划任务。
      *
-     * 遍历 web / pc / android / ios 四个终端，按 task_id 合并：
-     * 同一任务在不同终端进度可能不同，取进度高的那个，
-     * 并把所有出现过的终端记进 sources。
+     * 遍历 web / pc / android / ios，按 task_id 合并。
      */
     suspend fun fetchActivityTasks(account: Account): List<ActivityTask>? =
         withContext(Dispatchers.IO) {
             val merged = LinkedHashMap<Int, ActivityTask>()
-            var anySuccess = false
+            var succeeded = 0
+            val errors = mutableListOf<String>()
             for (dev in ActivityTask.DEVICES) {
-                val root = activityCall(account, "tasks?device=" + dev, "GET", null)
-                    ?: continue
-                anySuccess = true
-                val groups = root.optJSONArray("groups") ?: continue
+                val url = WEB + EP_TASKS + "?device=" + dev
+                val r = activityCall(account, url, null)
+                if (r == null) {
+                    errors.add(dev + ": " + lastTaskError)
+                    continue
+                }
+                succeeded++
+                val groups = r.optJSONArray("groups") ?: continue
                 for (i in 0 until groups.length()) {
                     val g = groups.optJSONObject(i) ?: continue
                     val gname = g.optString("group_name")
@@ -510,6 +774,8 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                         val tid = t.optInt("task_id", 0)
                         if (tid == 0) continue
                         val done = t.optInt("completed_count", 0)
+                        val repeat = t.optInt("repeat_count", 1)
+                        val progress = TaskProgress(done, repeat)
                         val old = merged[tid]
                         if (old == null) {
                             merged[tid] = ActivityTask(
@@ -517,35 +783,36 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                                 title = t.optString("title"),
                                 subTitle = t.optString("sub_title"),
                                 groupName = gname.ifEmpty { gcode },
+                                groupCode = gcode,
                                 taskType = t.optString("task_type"),
                                 rewardPoints = t.optInt("reward_points", 0),
                                 rewardDraws = t.optInt("reward_count", 0),
                                 done = done,
-                                repeat = t.optInt("repeat_count", 1),
+                                repeat = repeat,
                                 sources = setOf(dev),
+                                sourceProgress = mapOf(dev to progress),
                             )
                         } else {
-                            merged[tid] = if (done > old.done) {
-                                old.copy(
-                                    done = done,
-                                    repeat = t.optInt("repeat_count", 1),
-                                    sources = old.sources + dev,
-                                )
+                            val best = if (done > old.done) {
+                                old.copy(done = done, repeat = repeat)
                             } else {
-                                old.copy(sources = old.sources + dev)
+                                old
                             }
+                            merged[tid] = best.copy(
+                                rewardPoints = maxOf(old.rewardPoints, t.optInt("reward_points", 0)),
+                                rewardDraws = maxOf(old.rewardDraws, t.optInt("reward_count", 0)),
+                                sources = old.sources + dev,
+                                sourceProgress = old.sourceProgress + (dev to progress),
+                            )
                         }
                     }
                 }
             }
-            if (!anySuccess) null else merged.values.toList()
+            lastTaskError = if (succeeded == 0) errors.joinToString("；") else ""
+            if (succeeded == 0) null else merged.values.toList()
         }
 
-    /**
-     * 上报完成一个任务。
-     *
-     * 上报后回查进度，确认 done 真的增加了。
-     */
+    /** 上报一个任务，并回查进度确认真的增加。 */
     suspend fun completeTask(account: Account, task: ActivityTask): TaskCompletion =
         withContext(Dispatchers.IO) {
             if (!task.automatable) {
@@ -555,79 +822,88 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             val body = JSONObject()
                 .put("task_id", task.taskId)
                 .put("source", task.reportSource)
-            activityCall(account, "task/complete", "POST", body)
+            val resp = activityCall(account, WEB + EP_TASK_COMPLETE, body)
                 ?: return@withContext TaskCompletion(
-                    task.taskId, false, false,
-                    lastTaskError.ifEmpty { "上报请求失败" },
+                    task.taskId, false, false, lastTaskError.ifEmpty { "上报请求失败" },
                 )
-            // 回查进度
+            riskBlocked(resp)?.let { blocked ->
+                return@withContext TaskCompletion(
+                    task.taskId, true, false, "上游风控拦下了这次上报：" + blocked,
+                )
+            }
             val current = fetchActivityTasks(account)
                 ?.firstOrNull { it.taskId == task.taskId }
                 ?: return@withContext TaskCompletion(
-                    task.taskId, true, false, "上报已接受，但回查未找到该任务"
+                    task.taskId, true, false, "上报已接受，但回查未找到该任务",
                 )
-            if (current.done <= task.done) {
+            if (current.done <= task.done || current.done > current.repeat) {
                 return@withContext TaskCompletion(
                     task.taskId, true, false,
-                    "上报已接受，但进度未从 " + task.done + " 增加",
+                    "上报已接受，但进度未从 " + task.done + " 增加（当前 " +
+                        current.done + "/" + current.repeat + "）",
                 )
             }
             TaskCompletion(task.taskId, true, true)
         }
 
-    /**
-     * 成长计划接口调用。返回 result 对象。
-     */
+    /** 响应里的风控提示。 */
+    private fun riskBlocked(root: JSONObject): String? {
+        val notice = root.optJSONObject("notice")
+            ?: root.optJSONObject("result")?.optJSONObject("notice")
+            ?: return null
+        val code = notice.optString("code").lowercase()
+        val blocked = code.contains("antibot") || code.contains("risk") ||
+            code.contains("blocked") || code.contains("forbidden")
+        if (!blocked) return null
+        return notice.optString("message").ifEmpty { code }
+    }
+
+    /** 成长计划接口调用，返回 result 对象。 */
     private fun activityCall(
         account: Account,
-        path: String,
-        method: String,
+        url: String,
         body: JSONObject?,
     ): JSONObject? {
-        val url = WEB + "/api/dumate/activity/growth-plan/" + path
+        val headers = webHeaders(account) +
+            mapOf("Accept" to "application/json, text/plain, */*")
         val builder = Request.Builder()
             .url(url)
-            .headers(webHeaders(account).toHeaders())
-        val req = if (method == "POST") {
-            builder.post(
-                (body ?: JSONObject()).toString().toRequestBody("application/json".toMediaType())
-            ).build()
-        } else {
+            .headers(headers.toHeaders())
+        val req = if (body == null) {
             builder.get().build()
+        } else {
+            builder.post(body.toString().toRequestBody(JSON_MEDIA)).build()
         }
         return try {
             val resp = Http.client.newCall(req).execute()
             val text = resp.body?.string().orEmpty()
             val code = resp.code
             resp.close()
-            val o = runCatching { JSONObject(text) }.getOrNull()
             if (code !in 200..299) {
-                lastTaskError = o?.optString("message").orEmpty().ifEmpty { "HTTP " + code }
-                RLog.w("Dumate", "成长计划 " + path + " " + lastTaskError)
+                lastTaskError = "HTTP " + code + " " + text.take(120)
+                RLog.w("Dumate", "成长计划失败 " + lastTaskError)
                 return null
             }
-            if (o == null) {
+            val root = runCatching { JSONObject(text) }.getOrNull()
+            if (root == null) {
                 lastTaskError = "响应不是 JSON"
                 return null
             }
-            if (o.optInt("code", -1) != OK_CODE) {
-                lastTaskError = o.optString("message").orEmpty().ifEmpty {
-                    "code=" + o.optInt("code")
+            if (root.optInt("code", OK_CODE) != OK_CODE ||
+                !root.optBoolean("success", true)
+            ) {
+                lastTaskError = root.optString("message").ifEmpty {
+                    "code=" + root.optInt("code")
                 }
-                RLog.w("Dumate", "成长计划 " + path + " " + lastTaskError)
+                RLog.w("Dumate", "成长计划失败 " + lastTaskError)
                 return null
             }
             lastTaskError = ""
-            o.optJSONObject("result") ?: o
+            root.optJSONObject("result") ?: root
         } catch (e: Exception) {
-            lastTaskError = e.message.orEmpty()
-            RLog.e("Dumate", "成长计划 " + path + " 失败", e)
+            lastTaskError = e.message ?: e.javaClass.simpleName
+            RLog.e("Dumate", "成长计划请求异常", e)
             null
         }
     }
-
-    /** 最近一次成长计划调用的失败原因。成功时为空串。 */
-    @Volatile
-    var lastTaskError: String = ""
-        private set
 }

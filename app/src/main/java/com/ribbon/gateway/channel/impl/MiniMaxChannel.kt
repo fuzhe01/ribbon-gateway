@@ -1,70 +1,97 @@
 package com.ribbon.gateway.channel.impl
 
-import com.ribbon.gateway.core.ifZero
 import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
+import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
-import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
-import com.ribbon.gateway.channel.ChannelCapabilities
-import com.ribbon.gateway.channel.ChannelWithCapabilities
-import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
-import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.RefreshFailure
+import com.ribbon.gateway.channel.auth.LoomyLogin
+import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
+import com.ribbon.gateway.channel.auth.Pkce
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
+import java.io.InputStream
 
 /**
- * MiniMax（MiniMax）。
+ * MiniMax Code。
  *
- * ## 端点
- * - 对话：`POST https://api.minimaxi.com/v1/chat/completions`
- *
- * ## 关键约束
- * 1. **Bearer 鉴权**
- * 2. **JWT 过期时间**：从 access_token 的 payload.exp 读
- * 3. **流式响应**：text/event-stream
+ * 双域名：`agent.minimax.cn` 走对话 / 额度 / 签到，`account.minimax.cn` 走设备码与续期。
+ * 登录是设备码 + PKCE（旧项目 MiniMaxClient.kt:30 声明为 OAUTH，:578-690 是设备码实现）。
  */
-object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+    OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
+        // 寿命 12 小时（旧项目 MiniMaxClient.kt:22 = 43200000L），refresh_token 一次性
         refresh = RefreshCapability(
-            supported = true, oneShot = false,
-            lifespanMs = 86400_000L, renewAtPercent = 50,
+            supported = true, oneShot = true,
+            lifespanMs = 43_200_000L, renewAtPercent = 50,
             mode = RefreshCapability.RefreshMode.TOKEN,
         ),
         supportsCredits = true,
+        supportsModelList = true,
         supportsStreaming = true,
+        supportsTools = true,
+        supportsImages = true,
+        supportsReasoningEffort = true,
         stickySession = false,
+        creditUnit = "credit",
     )
 
     override val id = "minimax"
     override val displayName = "MiniMax Code"
-    override val vendor = "MiniMax"
-    override val brandColor = 0xFFFF6B00
-    override val loginKind = Channel.LoginKind.BROWSER
+    override val vendor = "MiniMax · Code"
+    override val brandColor = 0xFFE4007FL
+    override val defaultModel = "MiniMax-M3"
 
-    /** agent 服务域名：对话 / 额度 / 签到都在这。可调参。 */
+    /** 设备码 + PKCE 登录流程，对外按 OAUTH 暴露。 */
+    override val loginKind = Channel.LoginKind.OAUTH
+
+    // ── 域名 ──────────────────────────────────────────────────────────
+
+    /** agent 业务域名：对话 / 额度 / 签到。 */
     private val BASE: String
         get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://agent.minimax.cn")
 
-    /** 对话走 /mavis/api/v1/llm/v1/messages（不是 /v1/chat/completions）。 */
+    /** 账号域名：设备码申请与换票 / 续期。 */
+    private val ACCOUNT_BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://account.minimax.cn")
+
+    // ── 端点 ──────────────────────────────────────────────────────────
+
     private val EP_CHAT: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/mavis/api/v1/llm/v1/messages")
+
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/mavis/api/v1/models")
+
+    private val EP_CREDITS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/minimax-cloud/api/v1/credit/details")
 
     private val EP_SIGNIN_STATUS: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
@@ -74,16 +101,15 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
             "/minimax-cloud/api/v1/signin/claim")
 
-    /**
-     * 续期走 account 域名 + /oauth2/token，**不是 agent 域名**。
-     *
-     * 两个域名必须能各改各的，所以走 authHost 键。
-     */
-    private val ACCOUNT_BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://account.minimax.cn")
-
-    private val EP_REFRESH: String
+    /** 换票端点：续期与设备码轮询共用。 */
+    private val EP_TOKEN: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/oauth2/token")
+
+    /** 设备码申请端点。 */
+    private val EP_DEVICE_CODE: String
+        get() = ChannelTuning.str(id, "epDeviceCode", "/oauth2/device/code")
+
+    // ── 客户端标识 ────────────────────────────────────────────────────
 
     private val CLIENT_ID: String
         get() = ChannelTuning.str(id, "clientId", "mcode-public")
@@ -94,52 +120,152 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     private val AUDIENCE: String
         get() = ChannelTuning.str(id, "audience", "agent-backend")
 
-    private val EP_CREDIT_DETAILS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/minimax-cloud/api/v1/credit/details")
+    /** 对话 UA。 */
+    private val UA_AGENT: String
+        get() = ChannelTuning.str(id, "ua.agent", "MiniMaxAgent")
 
-    /** 续期请求的 UA。上游按它判客户端类型。 */
-    private val REFRESH_UA: String
+    /** 额度 / 签到 UA。 */
+    private val UA_BUSINESS: String
+        get() = ChannelTuning.str(id, "ua.business", "MiniMaxCode")
+
+    /** 设备码 / 续期 UA。 */
+    private val UA_LOGIN: String
         get() = ChannelTuning.str(id, ChannelTuning.K_UA, "MiniMaxAgent")
 
-    private fun headers(account: Account): Map<String, String> = mapOf(
-        "Content-Type" to "application/json",
-        "Accept" to "text/event-stream",
-        "Authorization" to "Bearer ${account.accessToken}",
+    private val ANTHROPIC_VERSION: String
+        get() = ChannelTuning.str(id, "anthropicVersion", "2023-06-01")
+
+    /** mavis 网关的 agent id（对应请求头 X-Mavis-Agent-Id）。 */
+    private val MAVIS_AGENT_ID: String
+        get() = ChannelTuning.str(id, "mavisAgentId", "main")
+
+    /** mavis 网关的 x-api-key。 */
+    private val MAVIS_API_KEY: String
+        get() = ChannelTuning.str(id, "mavisApiKey", "sk-xxx")
+
+    private const val DEFAULT_MAX_TOKENS = 8192
+
+    /** 对话默认模型（旧项目 MiniMaxClient.kt:26）。 */
+    private val FALLBACK_MODEL = "MiniMax-M3"
+
+    /** 强制开思考的模型前缀。 */
+    private const val ADAPTIVE_ONLY_PREFIX = "MiniMax-M3.1"
+
+    /** 签到面板状态：2 = 可领，3 = 已领。 */
+    private const val SIGNIN_CLAIMED = 3
+
+    /** 签到领取结果：1 = 领取成功，2 = 今日已领。 */
+    private const val CLAIM_CLAIMED = 1
+    private const val CLAIM_ALREADY = 2
+
+    /** 设备码轮询的等待上限与默认间隔。 */
+    private const val LOGIN_DEADLINE_MS = 300_000L
+    private const val LOGIN_DEFAULT_INTERVAL_SEC = 5
+
+    /** 各模型支持的 reasoning_effort 取值。 */
+    private val EFFORT_OPTIONS: Map<String, Set<String>> = mapOf(
+        "MiniMax-M3.1-Flash-Preview" to setOf("default", "low", "medium", "high", "xhigh", "max"),
+        "MiniMax-M3" to setOf("on", "none"),
+        "MiniMax-M2.7-highspeed" to emptySet<String>(),
+        "MiniMax-M2.7" to emptySet<String>(),
     )
 
+    private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+    private val FORM_MEDIA = "application/x-www-form-urlencoded".toMediaType()
+
+    // ── 请求头 ────────────────────────────────────────────────────────
+
+    /** mavis 会话 id：客户端给的 prompt_cache_key 优先，否则按账号散列固定。 */
+    private fun mavisSessionId(account: Account, body: JSONObject?): String {
+        val fromClient = body?.optString("prompt_cache_key").orEmpty().trim()
+        if (fromClient.isNotEmpty()) return fromClient
+        val seed = account.uid.ifEmpty { account.extra.optString("uid") }
+            .ifEmpty { "magpie-" + Long.toHexString(TimeSource.millis()) }
+        val d = MessageDigest.getInstance("MD5").digest("mavis-session|$seed".toByteArray(Charsets.UTF_8))
+        return "magpie-" + d.joinToString("") { "%02x".format(it) }
+    }
+
+    /** 时区偏移秒数，进 X-Mavis-Timezone-Offset。 */
+    private fun tzOffsetSeconds(): String =
+        (java.util.TimeZone.getDefault().getOffset(TimeSource.millis()) / 1000).toString()
+
+    /** mavis 网关公共头。 */
+    private fun mavisHeaders(
+        account: Account,
+        sessionId: String,
+    ): MutableMap<String, String> = mutableMapOf(
+        "X-Mavis-Agent-Id" to MAVIS_AGENT_ID,
+        "X-Mavis-Timezone-Offset" to tzOffsetSeconds(),
+        "X-Mavis-Session-Id" to sessionId,
+        "x-api-key" to MAVIS_API_KEY,
+    )
+
+    /** 对话请求头。 */
+    private fun chatHeaders(account: Account, body: JSONObject): Map<String, String> {
+        val h = mavisHeaders(account, mavisSessionId(account, body))
+        h["Authorization"] = "Bearer ${account.accessToken}"
+        h["Content-Type"] = "application/json"
+        h["Accept"] = "text/event-stream, application/json"
+        h["Accept-Encoding"] = "identity"
+        h["anthropic-version"] = ANTHROPIC_VERSION
+        h["User-Agent"] = UA_AGENT
+        return h
+    }
+
+    /** 额度 / 签到查询的请求头。 */
+    private fun bizHeaders(account: Account, ua: String): Map<String, String> {
+        val h = mavisHeaders(account, mavisSessionId(account, null))
+        h["Authorization"] = "Bearer ${account.accessToken}"
+        h["Accept"] = "application/json"
+        if (ua.isNotEmpty()) h["User-Agent"] = ua
+        return h
+    }
+
+    /** 账号域名接口的请求头（设备码 / 换票 / 续期）。 */
+    private fun loginHeaders(): Map<String, String> = buildMap {
+        put("Accept", "application/json")
+        put("Content-Type", "application/x-www-form-urlencoded")
+        if (UA_LOGIN.isNotEmpty()) put("User-Agent", UA_LOGIN)
+    }
+
+    // ── 对话 ──────────────────────────────────────────────────────────
+
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = BASE + EP_CHAT
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
+        val model = body.optString("model", FALLBACK_MODEL)
+        val anthropic = buildAnthropicBody(body, model)
+        val raw = anthropic.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
-            .url(url)
-            .headers(headers(account).toHeaders())
+            .url(BASE + EP_CHAT)
+            .headers(chatHeaders(account, body).toHeaders())
             .post(raw.toRequestBody("application/json".toMediaType()))
             .build()
 
         return withContext(Dispatchers.IO) {
             try {
                 val resp = Http.client.newCall(req).execute()
-                if (!resp.isSuccessful) {
-                    val text = resp.body?.string().orEmpty()
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
-                        message = "HTTP ${resp.code}: ${text.take(200)}",
-                        raw = text,
+                val contentType = resp.header("Content-Type")
+                if (resp.isSuccessful && (isSse(contentType) || contentType == null)) {
+                    val stream = resp.body?.byteStream()
+                    if (stream == null) {
+                        resp.close()
+                        return@withContext ChatResult.Failed(
+                            code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
+                    }
+                    return@withContext ChatResult.Streaming(
+                        stream = AnthropicSseToOpenAi(SseParser().parse(stream).iterator(), model),
+                        contentType = "text/event-stream",
+                        headers = resp.headers.toMap(),
                     )
                 }
-                val body = resp.body
-                if (body == null) {
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
-                }
-                ChatResult.Streaming(
-                    stream = body.byteStream(),
-                    contentType = resp.header("Content-Type"),
-                    headers = resp.headers.toMap(),
+                val text = resp.body?.string().orEmpty()
+                val code = resp.code
+                val ok = resp.isSuccessful
+                resp.close()
+                ChatResult.Failed(
+                    code = if (ok) 400 else code,
+                    kind = ErrorClassifier.classify(code, text),
+                    message = "HTTP $code: " + text.take(200),
+                    raw = text,
                 )
             } catch (e: Exception) {
                 RLog.e("MiniMax", "请求失败", e)
@@ -148,18 +274,437 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
+    private fun isSse(contentType: String?): Boolean =
+        contentType?.lowercase()?.contains("text/event-stream") == true
+
+    /** OpenAI 请求体 → Anthropic Messages 请求体（旧项目 AnthropicBridge.toAnthropic）。 */
+    private fun buildAnthropicBody(openai: JSONObject, model: String): JSONObject {
+        val out = JSONObject()
+        out.put("model", model)
+        out.put("max_tokens", openai.optInt("max_tokens", DEFAULT_MAX_TOKENS))
+        out.put("stream", true)
+
+        val systemTexts = mutableListOf<String>()
+        openai.optString("system").takeIf { it.isNotEmpty() }?.let { systemTexts.add(it) }
+
+        val srcMsgs = openai.optJSONArray("messages") ?: JSONArray()
+        val msgs = JSONArray()
+        val pendingToolResults = JSONArray()
+
+        fun flushToolResults() {
+            if (pendingToolResults.length() == 0) return
+            msgs.put(JSONObject()
+                .put("role", "user")
+                .put("content", JSONArray(pendingToolResults.toString())))
+            while (pendingToolResults.length() > 0) pendingToolResults.remove(0)
+        }
+
+        for (i in 0 until srcMsgs.length()) {
+            val m = srcMsgs.optJSONObject(i) ?: continue
+            when (m.optString("role")) {
+                "system" -> {
+                    val c = contentToText(m.opt("content"))
+                    if (c.isNotEmpty()) systemTexts.add(c)
+                }
+                "tool" -> pendingToolResults.put(JSONObject()
+                    .put("type", "tool_result")
+                    .put("tool_use_id", m.optString("tool_call_id"))
+                    .put("content", contentToText(m.opt("content"))))
+                "assistant" -> {
+                    flushToolResults()
+                    val blocks = JSONArray()
+                    val text = contentToText(m.opt("content"))
+                    if (text.isNotEmpty()) {
+                        blocks.put(JSONObject().put("type", "text").put("text", text))
+                    }
+                    m.optJSONArray("tool_calls")?.let { tcs ->
+                        for (j in 0 until tcs.length()) {
+                            val tc = tcs.optJSONObject(j) ?: continue
+                            val fn = tc.optJSONObject("function") ?: continue
+                            val args = fn.optString("arguments")
+                            val input = if (args.isEmpty()) JSONObject() else {
+                                runCatching { JSONObject(args) }.getOrDefault(JSONObject())
+                            }
+                            blocks.put(JSONObject()
+                                .put("type", "tool_use")
+                                .put("id", tc.optString("id"))
+                                .put("name", fn.optString("name"))
+                                .put("input", input))
+                        }
+                    }
+                    if (blocks.length() > 0) {
+                        msgs.put(JSONObject().put("role", "assistant").put("content", blocks))
+                    }
+                }
+                else -> {
+                    flushToolResults()
+                    val blocks = contentBlocks(m.opt("content"))
+                    if (blocks.length() > 0) {
+                        msgs.put(JSONObject().put("role", "user").put("content", blocks))
+                    }
+                }
+            }
+        }
+        flushToolResults()
+
+        if (systemTexts.isNotEmpty()) out.put("system", systemTexts.joinToString("\n\n"))
+        out.put("messages", msgs)
+        applyCacheControl(out, msgs)
+
+        if (openai.has("temperature")) out.put("temperature", openai.optDouble("temperature"))
+        if (openai.has("top_p")) out.put("top_p", openai.optDouble("top_p"))
+        openai.opt("stop")?.let { st ->
+            out.put("stop_sequences", if (st is JSONArray) st else JSONArray().put(st))
+        }
+
+        openai.optJSONArray("tools")?.let { tools ->
+            val arr = JSONArray()
+            for (i in 0 until tools.length()) {
+                val fn = tools.optJSONObject(i)?.optJSONObject("function") ?: continue
+                val params = fn.opt("parameters")
+                arr.put(JSONObject()
+                    .put("name", fn.optString("name"))
+                    .put("description", fn.optString("description"))
+                    .put("input_schema",
+                        if (params is JSONObject) params else JSONObject().put("type", "object")))
+            }
+            if (arr.length() > 0) out.put("tools", arr)
+        }
+        applyToolChoice(out, openai)
+        applyThinking(out, model, openai)
+        return out
+    }
+
+    /** 给最后一条 system / 倒数第二条消息打缓存标记。 */
+    private fun applyCacheControl(out: JSONObject, msgs: JSONArray) {
+        val mark = JSONObject().put("type", "ephemeral")
+        val sys = out.optJSONArray("system")
+        if (sys != null && sys.length() > 0) {
+            val last = sys.optJSONObject(sys.length() - 1)
+            if (last != null && !last.has("cache_control")) last.put("cache_control", mark)
+        }
+        if (msgs.length() >= 2) {
+            val prev = msgs.optJSONObject(msgs.length() - 2) ?: return
+            val blocks = prev.optJSONArray("content") ?: return
+            if (blocks.length() == 0) return
+            val lastBlock = blocks.optJSONObject(blocks.length() - 1) ?: return
+            if (!lastBlock.has("cache_control")) lastBlock.put("cache_control", mark)
+        }
+    }
+
+    /** OpenAI tool_choice → Anthropic tool_choice。 */
+    private fun applyToolChoice(out: JSONObject, openai: JSONObject) {
+        val raw = if (openai.has("tool_choice")) openai.opt("tool_choice")
+        else openai.opt("toolChoice")
+        when (raw) {
+            is String -> putToolChoice(out, raw.trim().lowercase(), "")
+            is JSONObject -> {
+                val type = raw.optString("type").trim().lowercase()
+                val name = raw.optJSONObject("function")?.optString("name").orEmpty()
+                    .ifEmpty { raw.optString("name") }
+                putToolChoice(out, type, name)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun putToolChoice(out: JSONObject, type: String, name: String) {
+        when (type) {
+            "none" -> {
+                out.remove("tools")
+                out.put("tool_choice", JSONObject().put("type", "none"))
+            }
+            "auto", "required", "any" -> putChoiceIfTools(out, if (type == "required") "any" else type)
+            "function", "tool" -> if (name.isNotEmpty()) putChoiceIfTools(out, "tool", name)
+            else -> Unit
+        }
+    }
+
+    private fun putChoiceIfTools(out: JSONObject, type: String, name: String = "") {
+        val tools = out.optJSONArray("tools") ?: return
+        if (tools.length() == 0) return
+        val choice = JSONObject().put("type", type)
+        if (name.isNotEmpty()) choice.put("name", name)
+        out.put("tool_choice", choice)
+    }
+
+    /** 按模型把 reasoning_effort 翻成 thinking / output_config（旧项目 applyThinking）。 */
+    private fun applyThinking(out: JSONObject, model: String, req: JSONObject) {
+        val requested = req.optString("reasoning_effort")
+        val declared = EFFORT_OPTIONS[model]
+        val effort = requested.takeIf { it.isNotEmpty() && declared != null && declared.contains(it) }
+
+        when {
+            effort == "none" -> out.put("thinking", JSONObject().put("type", "disabled"))
+            effort == "on" -> out.put("thinking", JSONObject().put("type", "adaptive"))
+            model.startsWith(ADAPTIVE_ONLY_PREFIX) -> {
+                out.put("thinking", JSONObject().put("type", "adaptive"))
+                if (effort != null) out.put("output_config", JSONObject().put("effort", effort))
+            }
+            effort != null -> {
+                out.put("thinking", JSONObject().put("type", "adaptive"))
+                out.put("output_config", JSONObject().put("effort", effort))
+            }
+            else -> Unit
+        }
+    }
+
+    private fun contentToText(content: Any?): String = when (content) {
+        is String -> content
+        is JSONArray -> buildString {
+            for (i in 0 until content.length()) {
+                val p = content.optJSONObject(i) ?: continue
+                if (p.optString("type") == "text" && !p.isNull("text")) append(p.optString("text"))
+            }
+        }
+        else -> ""
+    }
+
+    private fun contentBlocks(content: Any?): JSONArray {
+        val out = JSONArray()
+        when (content) {
+            is String -> if (content.isNotEmpty()) {
+                out.put(JSONObject().put("type", "text").put("text", content))
+            }
+            is JSONArray -> {
+                for (i in 0 until content.length()) {
+                    val p = content.optJSONObject(i) ?: continue
+                    when (p.optString("type")) {
+                        "text" -> out.put(JSONObject()
+                            .put("type", "text").put("text", p.optString("text")))
+                        "image_url" -> {
+                            val url = p.optJSONObject("image_url")?.optString("url").orEmpty()
+                            val parsed = parseDataUri(url) ?: continue
+                            out.put(JSONObject()
+                                .put("type", "image")
+                                .put("source", JSONObject()
+                                    .put("type", "base64")
+                                    .put("media_type", parsed.first)
+                                    .put("data", parsed.second)))
+                        }
+                        else -> Unit
+                    }
+                }
+            }
+            else -> Unit
+        }
+        return out
+    }
+
+    /** "data:<mediaType>;base64,<payload>" → (mediaType, payload)。 */
+    private fun parseDataUri(uri: String): Pair<String, String>? {
+        if (!uri.startsWith("data:")) return null
+        val comma = uri.indexOf(',')
+        if (comma < 0) return null
+        val meta = uri.substring(5, comma)
+        val data = uri.substring(comma + 1)
+        return meta.substringBefore(';').ifEmpty { "image/png" } to data
+    }
+
     /**
-     * 积分余额。
+     * Anthropic SSE → OpenAI chunk 流。
      *
-     * 端点：GET /minimax-cloud/api/v1/credit/details
-     * 响应包在 data 字段里（unwrapEnvelopeData）。
+     * 逐帧转换：每读到一条上游事件就产出一帧，不整段缓存。
      */
-    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = BASE + EP_CREDIT_DETAILS
+    private class AnthropicSseToOpenAi(
+        private val events: Iterator<SseParser.Event>,
+        private val model: String,
+    ) : InputStream() {
+
+        private val id = "chatcmpl-minimax-" + TimeSource.millis()
+        private val created = TimeSource.millis() / 1000
+        private val toolBlocks = HashMap<Int, Pair<String, String>>()
+        private var buf = ByteArray(0)
+        private var pos = 0
+        private var finished = false
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            while (pos >= buf.size) {
+                val next = nextFrame() ?: return -1
+                buf = next
+                pos = 0
+            }
+            val n = minOf(len, buf.size - pos)
+            System.arraycopy(buf, pos, b, off, n)
+            pos += n
+            return n
+        }
+
+        private fun nextFrame(): ByteArray? {
+            while (events.hasNext()) {
+                val text = transform(events.next()) ?: continue
+                return text.toByteArray(Charsets.UTF_8)
+            }
+            if (!finished) {
+                finished = true
+                return "data: [DONE]\n\n".toByteArray(Charsets.UTF_8)
+            }
+            return null
+        }
+
+        private fun chunk(delta: JSONObject, finish: String?, usage: JSONObject? = null): String {
+            val o = JSONObject()
+                .put("id", id)
+                .put("object", "chat.completion.chunk")
+                .put("created", created)
+                .put("model", model)
+                .put("choices", JSONArray().put(JSONObject()
+                    .put("index", 0)
+                    .put("delta", delta)
+                    .put("finish_reason", finish ?: JSONObject.NULL)))
+            if (usage != null) o.put("usage", usage)
+            return "data: $o\n\n"
+        }
+
+        private fun transform(e: SseParser.Event): String? {
+            val obj = runCatching { JSONObject(e.data) }.getOrNull() ?: return null
+            val type = e.type.ifEmpty { obj.optString("type") }
+            when (type) {
+                "content_block_start" -> {
+                    val idx = obj.optInt("index", 0)
+                    val block = obj.optJSONObject("content_block") ?: return null
+                    if (block.optString("type") != "tool_use") return null
+                    toolBlocks[idx] = block.optString("id") to block.optString("name")
+                    return chunk(JSONObject().put("tool_calls", JSONArray().put(JSONObject()
+                        .put("index", idx)
+                        .put("id", block.optString("id"))
+                        .put("type", "function")
+                        .put("function", JSONObject()
+                            .put("name", block.optString("name"))
+                            .put("arguments", "")))), null)
+                }
+                "content_block_delta" -> {
+                    val idx = obj.optInt("index", 0)
+                    val d = obj.optJSONObject("delta") ?: return null
+                    val delta = JSONObject()
+                    when (d.optString("type")) {
+                        "text_delta" -> delta.put("content", d.optString("text"))
+                        "thinking_delta" -> delta.put("reasoning_content", d.optString("thinking"))
+                        "input_json_delta" -> {
+                            val pair = toolBlocks[idx] ?: ("" to "")
+                            delta.put("tool_calls", JSONArray().put(JSONObject()
+                                .put("index", idx)
+                                .put("id", pair.first)
+                                .put("type", "function")
+                                .put("function", JSONObject()
+                                    .put("name", pair.second)
+                                    .put("arguments", d.optString("partial_json")))))
+                        }
+                        else -> return null
+                    }
+                    return chunk(delta, null)
+                }
+                "message_delta" -> {
+                    val d = obj.optJSONObject("delta") ?: return null
+                    val finish = when (d.optString("stop_reason")) {
+                        "end_turn", "stop_sequence" -> "stop"
+                        "max_tokens" -> "length"
+                        "tool_use" -> "tool_calls"
+                        else -> "stop"
+                    }
+                    var usage: JSONObject? = null
+                    obj.optJSONObject("usage")?.let { u ->
+                        val pt = u.optInt("input_tokens", -1)
+                        val ct = u.optInt("output_tokens", -1)
+                        if (pt >= 0 || ct >= 0) {
+                            usage = JSONObject()
+                            if (pt >= 0) usage?.put("prompt_tokens", pt)
+                            if (ct >= 0) usage?.put("completion_tokens", ct)
+                            if (pt >= 0 && ct >= 0) usage?.put("total_tokens", pt + ct)
+                        }
+                    }
+                    return chunk(JSONObject(), finish, usage)
+                }
+                "message_stop" -> return null
+                "error" -> {
+                    val err = obj.optJSONObject("error")
+                    val upstreamType = err?.optString("type").orEmpty()
+                    val code = when (upstreamType) {
+                        "invalid_request_error" -> 2013
+                        "authentication_error", "permission_error" -> 401
+                        "rate_limit_error" -> 429
+                        "overloaded_error" -> 503
+                        else -> err?.optInt("code", 0) ?: 0
+                    }
+                    val o = JSONObject()
+                        .put("choices", JSONArray())
+                        .put("error", JSONObject()
+                            .put("message", err?.optString("message").orEmpty())
+                            .put("type", "upstream_error")
+                            .put("code", code))
+                    return "data: $o\n\n"
+                }
+                else -> return null
+            }
+        }
+    }
+
+    // ── 模型列表 ──────────────────────────────────────────────────────
+
+    /** GET /mavis/api/v1/models?region=cn&buildEnv=prod，取 providers[minimax].config.models 的键。 */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        val url = BASE + EP_MODELS + "?region=cn&buildEnv=prod"
         try {
             val req = Request.Builder()
                 .url(url)
-                .headers(headers(account).toHeaders())
+                .headers(bizHeaders(account, UA_AGENT).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext emptyList()
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList()
+            parseModelIds(root)
+        } catch (e: Exception) {
+            RLog.e("MiniMax", "拉取模型列表失败", e)
+            emptyList()
+        }
+    }
+
+    private fun parseModelIds(root: JSONObject): List<String> {
+        val providers = root.optJSONArray("providers") ?: return emptyList()
+        var cfg: JSONObject? = null
+        for (i in 0 until providers.length()) {
+            val p = providers.optJSONObject(i) ?: continue
+            if (p.optString("providerId") == "minimax") {
+                cfg = p.optJSONObject("config")
+                break
+            }
+        }
+        val models = cfg?.optJSONObject("models") ?: return emptyList()
+        val ids = mutableListOf<String>()
+        val keys = models.keys()
+        while (keys.hasNext()) ids.add(keys.next())
+
+        // 按上游 model_order 排序，未列出的排后面
+        val order = cfg.optJSONArray("model_order")
+        if (order == null) return ids
+        val rank = HashMap<String, Int>()
+        for (i in 0 until order.length()) rank[order.optString(i)] = i
+        return ids.sortedBy { rank[it] ?: Int.MAX_VALUE }
+    }
+
+    // ── 额度 ──────────────────────────────────────────────────────────
+
+    /**
+     * GET /minimax-cloud/api/v1/credit/details
+     *
+     * 响应：`{"total_count":24,"base_resp":{"status_code":0},"details":[{...}]}`，
+     * 金额字段是字符串。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url(BASE + EP_CREDITS)
+                .headers(bizHeaders(account, UA_BUSINESS).toHeaders())
                 .get()
                 .build()
             val resp = Http.client.newCall(req).execute()
@@ -167,16 +712,10 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             val code = resp.code
             resp.close()
             if (code !in 200..299) return@withContext null
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            // 业务码在 base_resp.status_code，0 = 成功
-            if (o.optJSONObject("base_resp")?.optInt("status_code", -1) != 0) {
-                return@withContext null
-            }
-            // 实测结构：details[] 每条是一个积分包，金额是**字符串**
-            // {"total_count":24,"details":[{"credit_type":2,
-            //   "granted_amount":"1000.00","remaining_amount":"1000.00",
-            //   "consumed_amount":"0.00","granted_at_ms":...,"expire_at_ms":...}]}
-            val details = o.optJSONArray("details") ?: return@withContext null
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (root.optJSONObject("base_resp")?.optInt("status_code", 0) != 0) return@withContext null
+            val data = root.optJSONObject("data") ?: root
+            val details = data.optJSONArray("details") ?: return@withContext null
             val now = TimeSource.millis()
 
             var totalRemain = 0.0
@@ -187,18 +726,16 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 val granted = item.optString("granted_amount").toDoubleOrNull() ?: remain
                 val consumed = item.optString("consumed_amount").toDoubleOrNull() ?: 0.0
                 val expire = item.optLong("expire_at_ms", 0L)
-                // 过期的不计入可用额度
+                // 已过期的包不计入可用额度
                 if (expire > 0 && now >= expire) continue
                 totalRemain += remain
-                packages.add(
-                    CreditPackage(
-                        name = if (expire > 0) "积分包 " + formatDate(expire) else "积分包",
-                        remaining = remain,
-                        total = granted,
-                        used = consumed,
-                        unit = "credit",
-                    )
-                )
+                packages.add(CreditPackage(
+                    name = if (expire > 0) "积分包 " + formatDate(expire) else "积分包",
+                    remaining = remain,
+                    total = granted,
+                    used = consumed,
+                    unit = "credit",
+                ))
             }
             if (packages.isEmpty()) return@withContext null
             Credits(
@@ -212,27 +749,18 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
+    // ── 签到 ──────────────────────────────────────────────────────────
+
     /**
-     * 每日签到。
+     * 签到：GET signin/status?timezone_id=… → POST signin/claim?timezone_id=…
      *
-     * 端点：
-     * - GET /minimax-cloud/api/v1/signin/status（带时区参数）
-     * - POST /minimax-cloud/api/v1/signin/claim
-     *
-     * 响应关键字段：claim_result（1=领取成功 / 2=今日已领取）、points（本次获得）
-     *
-     * ⚠️ 方向别写反：pack.js 的 MINIMAX_CLAIM_RESULT = { Claimed: 1, AlreadyClaimed: 2 }，
-     * 判定顺序是「先看 == AlreadyClaimed(2) → 已签到，再 != Claimed(1) → 失败」。
+     * 参数名是 `timezone_id`，写错返回 status_code 1406010011（HTTP 仍是 200）。
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
-            // ① 查签到状态
-            // 参数名是 timezone_id，写错会返回 status_code 1406010011
-            // "invalid timezone_id"（HTTP 仍是 200，容易误判成签到不可用）
-            val statusUrl = BASE + EP_SIGNIN_STATUS + "?timezone_id=" + timezoneId()
             val statusReq = Request.Builder()
-                .url(statusUrl)
-                .headers(headers(account).toHeaders())
+                .url(BASE + EP_SIGNIN_STATUS + "?timezone_id=" + timezoneId())
+                .headers(bizHeaders(account, UA_BUSINESS).toHeaders())
                 .get()
                 .build()
             val statusResp = Http.client.newCall(statusReq).execute()
@@ -242,33 +770,21 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             if (statusCode !in 200..299) {
                 return@withContext CheckinResult.Failed("查状态失败 HTTP $statusCode")
             }
-            val statusO = runCatching { JSONObject(statusText) }.getOrNull()
+            val statusRoot = runCatching { JSONObject(statusText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
-            val statusData = statusO.optJSONObject("data") ?: statusO
-
-            // 实测响应（2026-11-27）：
-            // {"data":{"scene":3,"days":[
-            //   {"day_no":1,"points":400,"status":3,"is_today":false,"bonus_points":0},
-            //   {"day_no":7,"points":1000,"status":3,"is_today":true,"bonus_points":0}]},
-            //  "base_resp":{"status_code":0,"status_msg":"ok"}}
-            //
-            // **参数名是 timezone_id 不是 timezone** —— 写错会返回
-            // {"status_code":1406010011,"status_msg":"invalid timezone_id"}
-            // 而不是 400，容易误判成「签到不可用」。
-            //
-            // 已签到的判据：days[] 里 is_today=true 那格的 status。
-            // status=3 表示已领取（与 MiniMax 的 CLAIM_RESULT.Claimed 同值）。
-            // 响应里**没有**顶层 claimable 字段，读它会恒 false。
-            if (isTodayClaimed(statusData)) {
-                return@withContext CheckinResult.AlreadyClaimed
+            statusRoot.optJSONObject("base_resp")?.let { br ->
+                if (br.optInt("status_code", 0) != 0) {
+                    val msg = br.optString("status_msg").ifEmpty { "业务错误" }
+                    return@withContext CheckinResult.Failed(msg)
+                }
             }
+            val statusData = statusRoot.optJSONObject("data") ?: statusRoot
+            if (isTodayClaimed(statusData)) return@withContext CheckinResult.AlreadyClaimed
 
-            // ② 领取
-            val claimUrl = BASE + EP_SIGNIN_CLAIM + "?timezone_id=" + timezoneId()
             val claimReq = Request.Builder()
-                .url(claimUrl)
-                .headers(headers(account).toHeaders())
-                .post("{}".toRequestBody("application/json".toMediaType()))
+                .url(BASE + EP_SIGNIN_CLAIM + "?timezone_id=" + timezoneId())
+                .headers(bizHeaders(account, UA_BUSINESS).toHeaders())
+                .post("{}".toRequestBody(JSON_MEDIA))
                 .build()
             val claimResp = Http.client.newCall(claimReq).execute()
             val claimText = claimResp.body?.string().orEmpty()
@@ -277,15 +793,13 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             if (claimCode !in 200..299) {
                 return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode")
             }
-            val claimO = runCatching { JSONObject(claimText) }.getOrNull()
+            val claimRoot = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
-            val claimData = claimO.optJSONObject("data") ?: claimO
-
-            // pack.js: Claimed=1, AlreadyClaimed=2
+            val claimData = claimRoot.optJSONObject("data") ?: claimRoot
             when (claimData.optInt("claim_result", -1)) {
-                2 -> CheckinResult.AlreadyClaimed
-                1 -> CheckinResult.Claimed(
-                    credit = claimData.optDouble("points", 0.0),
+                CLAIM_ALREADY -> CheckinResult.AlreadyClaimed
+                CLAIM_CLAIMED -> CheckinResult.Claimed(
+                    credit = looseAmount(claimData.opt("points")) ?: 0.0,
                     unit = "point",
                 )
                 else -> CheckinResult.Failed("签到响应缺少有效的 claim_result")
@@ -296,32 +810,27 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
-    /** 毫秒时间戳 → yyyy-MM-dd。 */
-    private fun formatDate(ms: Long): String = runCatching {
-        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
-            .format(java.util.Date(ms))
-    }.getOrDefault("")
+    /** 今日是否已领：days[] 里 is_today=true 那格的 status == 3。 */
+    private fun isTodayClaimed(statusData: JSONObject): Boolean {
+        val days = statusData.optJSONArray("days") ?: return false
+        for (i in 0 until days.length()) {
+            val day = days.optJSONObject(i) ?: continue
+            if (day.optBoolean("is_today", false)) return day.optInt("status", 0) == SIGNIN_CLAIMED
+        }
+        return false
+    }
+
+    /** 本地时区 ID，URL 编码后作为 timezone_id。 */
+    private fun timezoneId(): String = runCatching {
+        java.net.URLEncoder.encode(java.util.TimeZone.getDefault().id, "UTF-8")
+    }.getOrDefault("Asia%2FShanghai")
+
+    // ── 续期 ──────────────────────────────────────────────────────────
 
     /**
-     * 续期。
+     * POST account.minimax.cn/oauth2/token
      *
-     * 端点：`POST https://account.minimax.cn/oauth2/token`
-     *
-     * **注意域名是 account 不是 agent** —— 续期在账号服务上，
-     * 额度/签到/对话在 agent 服务上。
-     *
-     * 请求是 form-urlencoded（不是 JSON）：
-     * ```
-     * grant_type=refresh_token&refresh_token=xxx
-     * &client_id=mcode-public&scope=agent.default&audience=agent-backend
-     * ```
-     *
-     * 响应：`{access_token, refresh_token, expires_in}`
-     *
-     * ## refresh_token 一次性
-     * 提交即作废。但**不能在发请求前就标记已消耗** ——
-     * 连接超时/网络抖动时票根本没发出去，也就没被消耗。
-     * 只有拿到响应后才算提交成功。
+     * form-urlencoded：grant_type=refresh_token&refresh_token=…&client_id=…&scope=…&audience=…
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val rt = account.refreshToken
@@ -329,84 +838,290 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             RLog.w("MiniMax", "无 refresh_token，跳过续期")
             return@withContext null
         }
-        val form = listOf(
+        val form = formOf(
             "grant_type" to "refresh_token",
             "refresh_token" to rt,
             "client_id" to CLIENT_ID,
             "scope" to SCOPE,
             "audience" to AUDIENCE,
-        ).joinToString("&") { (k, v) ->
-            k + "=" + java.net.URLEncoder.encode(v, "UTF-8")
-        }
-
+        )
         val req = Request.Builder()
-            .url(ACCOUNT_BASE + EP_REFRESH)
-            .headers(
-                mapOf(
-                    "Accept" to "application/json",
-                    "Content-Type" to "application/x-www-form-urlencoded",
-                    "User-Agent" to REFRESH_UA,
-                ).toHeaders()
-            )
-            .post(form.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .url(ACCOUNT_BASE + EP_TOKEN)
+            .headers(loginHeaders().toHeaders())
+            .post(form.toRequestBody(FORM_MEDIA))
             .build()
 
         val resp = try {
             Http.client.newCall(req).execute()
         } catch (e: java.io.IOException) {
-            // 网络失败：票没发出去，可重试
-            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+            throw RefreshFailure.Network(e.message ?: "网络错误")
         }
         val text = resp.body?.string().orEmpty()
         val code = resp.code
         resp.close()
-
         if (code == 401 || code == 403) {
-            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("续期被拒 HTTP " + code)
+            throw RefreshFailure.TokenExpired("续期被拒 HTTP $code")
         }
-        if (code !in 200..299) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
-        }
+        if (code !in 200..299) throw RefreshFailure.Other("续期失败 HTTP $code")
+
         val o = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+            ?: throw RefreshFailure.Other("响应非 JSON")
         val newAccess = o.optString("access_token")
-        if (newAccess.isEmpty()) {
-            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
-        }
+        if (newAccess.isEmpty()) throw RefreshFailure.Other("响应缺少 access_token")
         val expiresIn = o.optLong("expires_in", 0L)
         account.copy(
             accessToken = newAccess,
             refreshToken = o.optString("refresh_token").ifEmpty { rt },
-            expiresAtMs = if (expiresIn > 0) {
-                TimeSource.millis() + expiresIn * 1000
-            } else {
-                account.expiresAtMs
-            },
+            expiresAtMs = if (expiresIn > 0) TimeSource.millis() + expiresIn * 1000
+            else jwtExp(newAccess).takeIf { it > 0L } ?: account.expiresAtMs,
             issuedAtMs = TimeSource.millis(),
             authInvalid = false,
         )
     }
 
-    /** 本地时区 ID（MiniMax 签到接口要带时区，否则按 UTC 算日期）。 */
-    private fun timezoneId(): String = java.util.TimeZone.getDefault().id
+    // ── 设备码登录 ────────────────────────────────────────────────────
+
+    /** 一次设备码会话。 */
+    private data class DeviceFlow(
+        val deviceCode: String,
+        val userCode: String,
+        val verifyUri: String,
+        val verifyUriComplete: String,
+        val intervalSec: Int,
+        val expiresInSec: Int,
+        val verifier: String,
+    )
+
+    /** 轮询结果。 */
+    private sealed class Poll {
+        data class Ok(val account: Account) : Poll()
+        data object Pending : Poll()
+
+        /** 上游要求放慢轮询间隔。 */
+        data object SlowDown : Poll()
+        data class Fail(val message: String) : Poll()
+    }
+
+    @Volatile private var pendingFlow: DeviceFlow? = null
+
+    /** 最近一次申请到的用户码，界面需要展示时读它。 */
+    @Volatile var lastUserCode: String = ""
+        private set
+
+    /** 最近一次申请到的授权地址，界面需要展示时读它。 */
+    @Volatile var lastVerifyUrl: String = ""
+        private set
 
     /**
-     * 今日是否已签到。
+     * POST account.minimax.cn/oauth2/device/code
      *
-     * 判据来自 days[] 面板里 `is_today == true` 那一格的 `status`：
-     * pack.js 的 MINIMAX_SIGNIN_STATUS = { Upcoming:1, Claimable:2, Claimed:3, Disabled:4 }。
-     *
-     * 响应**没有**顶层 `claimable` 布尔字段（那是按 days 统计出来的派生值），
-     * 所以不能读 optBoolean("claimable") —— 那会恒返回默认值，判据形同虚设。
+     * body（form）：client_id / scope / audience / code_challenge / code_challenge_method=S256
      */
-    private fun isTodayClaimed(statusData: JSONObject): Boolean {
-        val days = statusData.optJSONArray("days") ?: return false
-        for (i in 0 until days.length()) {
-            val day = days.optJSONObject(i) ?: continue
-            if (day.optBoolean("is_today", false)) {
-                return day.optInt("status", 0) == 3  // Claimed
+    private fun startDeviceAuthorization(): DeviceFlow {
+        val pkce = createPkce()
+        val form = formOf(
+            "client_id" to CLIENT_ID,
+            "scope" to SCOPE,
+            "audience" to AUDIENCE,
+            "code_challenge" to pkce.second,
+            "code_challenge_method" to "S256",
+        )
+        val req = Request.Builder()
+            .url(ACCOUNT_BASE + EP_DEVICE_CODE)
+            .headers(loginHeaders().toHeaders())
+            .post(form.toRequestBody(FORM_MEDIA))
+            .build()
+
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: Exception) {
+            throw IllegalStateException("设备码申请失败：" + (e.message ?: e.javaClass.simpleName))
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        if (code !in 200..299) throw IllegalStateException("设备码申请失败（HTTP $code）")
+
+        val o = runCatching { JSONObject(text) }.getOrElse {
+            throw IllegalStateException("设备码响应不是 JSON")
+        }
+        val deviceCode = o.optString("device_code")
+        if (deviceCode.isEmpty()) throw IllegalStateException("设备码响应缺少 device_code")
+        val verifyUri = o.optString("verification_uri")
+            .ifEmpty { o.optString("verification_url") }
+        if (verifyUri.isEmpty()) throw IllegalStateException("设备码响应缺少 verification_uri")
+
+        val flow = DeviceFlow(
+            deviceCode = deviceCode,
+            userCode = o.optString("user_code"),
+            verifyUri = verifyUri,
+            verifyUriComplete = o.optString("verification_uri_complete").ifEmpty { verifyUri },
+            intervalSec = o.optInt("interval", LOGIN_DEFAULT_INTERVAL_SEC)
+                .coerceIn(1, 60),
+            expiresInSec = o.optInt("expires_in", 600),
+            verifier = pkce.first,
+        )
+        pendingFlow = flow
+        lastUserCode = flow.userCode
+        lastVerifyUrl = flow.verifyUriComplete
+        return flow
+    }
+
+    /**
+     * POST account.minimax.cn/oauth2/token
+     *
+     * body（form）：grant_type=urn:ietf:params:oauth:grant-type:device_code
+     * / device_code / client_id / code_verifier
+     */
+    private fun pollDeviceToken(flow: DeviceFlow): Poll {
+        val form = formOf(
+            "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code" to flow.deviceCode,
+            "client_id" to CLIENT_ID,
+            "code_verifier" to flow.verifier,
+        )
+        val req = Request.Builder()
+            .url(ACCOUNT_BASE + EP_TOKEN)
+            .headers(loginHeaders().toHeaders())
+            .post(form.toRequestBody(FORM_MEDIA))
+            .build()
+
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: Exception) {
+            return Poll.Fail("网络错误：" + (e.message ?: e.javaClass.simpleName))
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: JSONObject()
+        val status = o.optString("status")
+        val error = o.optString("error")
+        return when {
+            status == "pending" || error == "authorization_pending" -> Poll.Pending
+            status == "slow_down" || error == "slow_down" -> Poll.SlowDown
+            status == "denied" || status == "access_denied" -> Poll.Fail("已取消授权")
+            status == "expired" || status == "expired_token" -> Poll.Fail("设备码已过期，请重新登录")
+            code !in 200..299 -> {
+                val detail = listOf("error_code", "error", "error_msg", "error_description", "message")
+                    .map { o.optString(it) }
+                    .filter { it.isNotEmpty() }
+                    .joinToString(" ")
+                Poll.Fail("授权失败 HTTP $code" + if (detail.isEmpty()) "" else " · $detail")
+            }
+            else -> {
+                val at = o.optString("access_token")
+                if (at.isEmpty()) return Poll.Fail("响应缺少 access_token")
+                val rt = o.optString("refresh_token")
+                if (rt.isEmpty()) return Poll.Fail("响应缺少 refresh_token")
+                val uid = o.optString("account_id").trim()
+                    .ifEmpty { o.optString("user_id").trim() }
+                    .ifEmpty { o.optString("uid").trim() }
+                    .ifEmpty { jwtUid(at) }
+                Poll.Ok(
+                    Account(
+                        uid = uid,
+                        provider = id,
+                        nickname = LoomyLogin.nicknameFallback(displayName, uid),
+                        accessToken = at,
+                        refreshToken = rt,
+                        expiresAtMs = o.optLong("expires_in", 0L)
+                            .let { s -> if (s > 0L) TimeSource.millis() + s * 1000 else jwtExp(at) },
+                        issuedAtMs = TimeSource.millis(),
+                        extra = JSONObject().put("login_via", "device_code"),
+                    )
+                )
             }
         }
-        return false
     }
+
+    /** 打开授权页：上游不回本机，轮询在 [complete] 里做。 */
+    override suspend fun start(): OAuthStart = withContext(Dispatchers.IO) {
+        val flow = runCatching { startDeviceAuthorization() }.getOrElse { e ->
+            throw IllegalStateException(e.message ?: "MiniMax 登录初始化失败")
+        }
+        OAuthStart(
+            authUrl = flow.verifyUriComplete,
+            callbackPrefix = "",
+            waitForCallback = false,
+        )
+    }
+
+    /** 用户在授权页确认后轮询换票，直到拿到账号或超时。 */
+    override suspend fun complete(payload: String?): Account? = withContext(Dispatchers.IO) {
+        val flow = pendingFlow ?: throw IllegalStateException("授权流程未启动")
+        val waitMs = minOf(flow.expiresInSec * 1000L, LOGIN_DEADLINE_MS)
+        val deadline = TimeSource.millis() + (if (waitMs > 0) waitMs else LOGIN_DEADLINE_MS)
+        var intervalSec = flow.intervalSec
+        while (TimeSource.millis() < deadline) {
+            when (val r = pollDeviceToken(flow)) {
+                is Poll.Fail -> throw IllegalStateException(r.message)
+                is Poll.SlowDown -> intervalSec = (intervalSec + 5).coerceAtMost(120)
+                is Poll.Pending -> Unit
+                is Poll.Ok -> {
+                    pendingFlow = null
+                    return@withContext r.account
+                }
+            }
+            delay(intervalSec * 1000L)
+        }
+        throw IllegalStateException("授权超时，请重试")
+    }
+
+    // ── 工具 ──────────────────────────────────────────────────────────
+
+    /** 生成 PKCE：verifier = base64url(随机 32 字节)，challenge = base64url(SHA-256(verifier))。 */
+    private fun createPkce(): Pair<String, String> {
+        val bytes = ByteArray(32)
+        java.security.SecureRandom().nextBytes(bytes)
+        val verifier = Pkce.b64url(bytes)
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.US_ASCII))
+        return verifier to Pkce.b64url(digest)
+    }
+
+    /** form-urlencoded 拼接。 */
+    private fun formOf(vararg pairs: kotlin.Pair<String, String>): String =
+        pairs.joinToString("&") { (k, v) ->
+            k + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+        }
+
+    /** JWT payload，解析失败返回 null。 */
+    private fun jwtPayload(token: String): JSONObject? = runCatching {
+        val parts = token.split('.')
+        if (parts.size != 3 || parts[1].isEmpty()) return null
+        val p = parts[1]
+        val padded = p + "=".repeat((4 - p.length % 4) % 4)
+        JSONObject(String(android.util.Base64.decode(padded,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP), Charsets.UTF_8))
+    }.getOrNull()
+
+    /** JWT exp（毫秒），拿不到返回 0。 */
+    private fun jwtExp(token: String): Long =
+        jwtPayload(token)?.optLong("exp", 0L)?.let { if (it > 0) it * 1000 else 0L } ?: 0L
+
+    /** 从 JWT 取账号 id，拿不到返回按 token 散列的值。 */
+    private fun jwtUid(token: String): String {
+        jwtPayload(token)?.let { p ->
+            for (k in listOf("sub", "user_id", "account_id", "uid")) {
+                val v = p.optString(k).trim()
+                if (v.isNotEmpty()) return v
+            }
+        }
+        val d = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+        return id + "-" + d.joinToString("") { "%02x".format(it) }.take(16)
+    }
+
+    /** 金额字段兼容字符串与数字。 */
+    private fun looseAmount(v: Any?): Double? = when (v) {
+        is Number -> v.toDouble().takeIf { it.isFinite() }
+        is String -> v.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+
+    /** 毫秒时间戳 → yyyy-MM-dd。 */
+    private fun formatDate(ms: Long): String = runCatching {
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(ms))
+    }.getOrDefault("")
 }

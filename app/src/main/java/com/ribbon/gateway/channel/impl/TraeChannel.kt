@@ -14,6 +14,9 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
+import com.ribbon.gateway.channel.auth.TraeLogin
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -44,10 +47,10 @@ import java.io.InputStream
  * 3. **响应是私有 SSE**：event:output / event:token_usage / event:done / event:error
  *    需要渠道内转换成 OpenAI chunk 再交出
  */
-object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
-        checkin = CheckinCapability(daily = false, autoDailyGrant = true),
+        checkin = CheckinCapability(daily = true, autoDailyGrant = true),
         // 实测续期成功：TokenExpireDuration = 1209600000ms = 14 天。
         // refresh_token 一次性，用掉即废。
         refresh = com.ribbon.gateway.channel.RefreshCapability(
@@ -65,7 +68,8 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val displayName = "TRAE"
     override val vendor = "字节 · trae.cn"
     override val brandColor = 0xFF00BFA6
-    override val loginKind = Channel.LoginKind.BROWSER
+    /** 登录走 OAuth loopback：浏览器授权后回调 127.0.0.1 换票。 */
+    override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "DeepSeek-V4-Flash-Official"
 
     /**
@@ -104,6 +108,10 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private val CLIENT_ID: String
         get() = ChannelTuning.str(id, "clientId", "en1oxy7wnw8j9n")
 
+    /** X-App-Id 用的上游应用 id（UUID 形态，不是渠道 id）。 */
+    private val APP_ID: String
+        get() = ChannelTuning.str(id, "appId", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
+
     /** 续期请求的 UA，与对话不同。 */
     private val OAUTH_UA: String
         get() = ChannelTuning.str(id, ChannelTuning.K_UA, "Trae/0.1.52")
@@ -134,6 +142,18 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private val IDE_VERSION_CODE: String
         get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION_CODE, "110701")
 
+    /** 客户端平台版本，进 X-OS-Version。 */
+    private val OS_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "macOS 15.7.4")
+
+    /** 设备 CPU 标识，进 X-Device-Cpu。 */
+    private val DEVICE_CPU: String
+        get() = ChannelTuning.str(id, "deviceCpu", "Apple M1")
+
+    /** 系统类型，进 X-System-Type。 */
+    private val SYSTEM_TYPE: String
+        get() = ChannelTuning.str(id, "systemType", "macOS")
+
     private const val FUNCTION = "solo_work_lite"
 
     // ── 各端点路径（可调参，上游改版时用户不必等 App 更新）──────────
@@ -154,31 +174,101 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
             "/trae/api/v2/ug/checkin_credits/claim")
 
+    /** 模型列表路径（对话网关上，与额度/签到不同域）。 */
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
+            "/api/ide/v1/batch_get_detail_param")
+
+    /** 拉模型列表时上报的 function 分组名。 */
+    private val TRAE_FUNCTIONS = arrayOf(
+        "ui_builder_v2", "solo_coder", "chat_v3", "solo_builder", "builder_v3",
+        "builder", "chat", "inline_chat", "git_ai", "custom_agent_generation",
+        "utils", "code_reviewer", "code_review_summary", "solo_agent",
+        "solo_agent_remote", "solo_work_remote", "solo_agent_lite",
+        "solo_work_lite", "solo_design_lite", "solo_design_remote",
+        "multimodal", "system_diagnosis",
+    )
+
+    /** 拉上游模型 id 列表：按 config_name 去重，跳过隐藏/关闭/非对话配置。 */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("functions", JSONArray(TRAE_FUNCTIONS))
+            .put("agent_type", "")
+            .put("current_config_info", JSONObject()
+                .put("config_name", "").put("is_custom_model", false))
+            .put("mode_type", 0)
+            .put("access_type", 0)
+            .put("ab_force_vids", "")
+            .put("ab_autotest_advanced_mode", 0)
+            .put("show_custom_model", true)
+        try {
+            val req = Request.Builder()
+                .url(BASE + EP_MODELS)
+                .headers(soloHeaders(account, "application/json").toHeaders())
+                .post(body.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext emptyList()
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList()
+            val groups = root.optJSONArray("function_configs")
+                ?: root.optJSONArray("FunctionConfigs")
+                ?: return@withContext emptyList()
+            val seen = LinkedHashSet<String>()
+            val out = mutableListOf<String>()
+            for (i in 0 until groups.length()) {
+                val g = groups.optJSONObject(i) ?: continue
+                val list = g.optJSONArray("config_info_list")
+                    ?: g.optJSONArray("ConfigInfoList") ?: continue
+                for (j in 0 until list.length()) {
+                    val c = list.optJSONObject(j) ?: continue
+                    val usage = c.optString("usage")
+                    if (usage.isNotEmpty() && usage != "chat_completion") continue
+                    if (!c.optBoolean("config_switch", true)) continue
+                    if (c.optBoolean("is_invisible_to_user", false)) continue
+                    val name = c.optString("config_name")
+                    if (name.isEmpty() || !seen.add(name)) continue
+                    out.add(name)
+                }
+            }
+            out
+        } catch (e: Exception) {
+            RLog.e("TRAE", "拉取模型列表失败", e)
+            emptyList()
+        }
+    }
+
     /** SOLO 头：Cloud-IDE-JWT 而非 Bearer，加一整套设备指纹。 */
-    private fun soloHeaders(account: Account): Map<String, String> {
-        val uid = account.extra.optString("uid")
+    private fun soloHeaders(account: Account, accept: String = "text/event-stream"): Map<String, String> {
+        val uid = account.uid.ifEmpty { account.extra.optString("uid") }
         val machineId = account.extra.optString("machine_id")
         val deviceId = account.extra.optString("device_id")
         return buildMap {
             put("Content-Type", "application/json")
-            put("Accept", "text/event-stream")
+            put("Accept", accept)
             put("User-Agent", SOLO_UA)
             put("Authorization", "Cloud-IDE-JWT ${account.accessToken}")
             put("X-Cloudide-Token", account.accessToken)
             put("X-Ide-Token", account.accessToken)
             put("X-Uid", uid)
-            put("X-App-Id", "trae")
+            put("X-App-Id", APP_ID)
             put("X-App-Version", "default")
             put("X-Ide-Version", IDE_VERSION)
             put("X-Ide-Version-Code", IDE_VERSION_CODE)
             put("X-App-Version-Code", IDE_VERSION_CODE)
             put("X-Ide-Version-Type", "stable")
             put("X-Device-Type", "macos")
-            put("X-OS-Version", "15.0")
+            put("X-OS-Version", OS_VERSION)
             put("X-Device-Brand", "Apple")
+            put("X-Device-Cpu", DEVICE_CPU)
+            put("X-System-Type", SYSTEM_TYPE)
+            put("X-Request-Id", uuidV4())
             put("Request-Traffic-Type", "prod")
             if (machineId.isNotEmpty()) put("X-Machine-Id", machineId)
             if (deviceId.isNotEmpty()) put("X-Device-Id", deviceId)
+            if (account.enterpriseId.isNotEmpty()) put("X-Tenant-Id", account.enterpriseId)
         }
     }
 
@@ -417,6 +507,20 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /**
+     * OAuth 登录协议。
+     *
+     * [TraeLogin] 内部持有本次登录的 state / traceId / 回调端口，
+     * 所以整个渠道共用一个实例，不能每次调用新建。
+     */
+    private val oauth: OAuthProtocol by lazy { TraeLogin.oauthProtocol() }
+
+    /** 打开授权页，返回授权地址与本机回调前缀。 */
+    override suspend fun start(): OAuthStart = oauth.start()
+
+    /** 用回调 URL（或网页登录态）换账号。 */
+    override suspend fun complete(payload: String?): Account? = oauth.complete(payload)
+
+    /**
      * 积分余额。
      *
      * 端点：GET /trae/api/v2/pay/ide_user_ent_usage
@@ -424,7 +528,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val url = UG_HOST + EP_CREDITS
-        val uid = account.extra.optString("uid").ifEmpty { account.uid }
+        val uid = account.uid.ifEmpty { account.extra.optString("uid") }
         val headers = checkinHeaders(uid, account.accessToken)
         // **POST 且必须带 body**：GET 会 404。实测确认。
         val body = JSONObject()
@@ -468,25 +572,26 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     unit = "credit",
                 )
             )
-            // 权益包单独列出（免费包、订阅包等）
+            // 权益包：额度在 entitlement_base_info.quota.credits_limit，已用在本项 usage.credits_amount
             o.optJSONArray("user_entitlement_pack_list")?.let { arr ->
                 for (i in 0 until arr.length()) {
                     val item = arr.optJSONObject(i) ?: continue
-                    val name = item.optString("display_desc")
-                    if (name.isEmpty()) continue
-                    val info = item.optJSONObject("entitlement_base_info") ?: continue
+                    val base = item.optJSONObject("entitlement_base_info") ?: continue
+                    val limit = base.optJSONObject("quota")?.optDouble("credits_limit", 0.0) ?: 0.0
+                    if (limit <= 0) continue
+                    val pkgUsed = item.optJSONObject("usage")?.optDouble("credits_amount", 0.0) ?: 0.0
+                    val name = base.optString("display_desc")
+                        .ifEmpty { item.optString("display_desc") }
+                        .ifEmpty { "资源包" }
                     packages.add(
                         CreditPackage(
                             name = name,
-                            remaining = 0.0,
-                            total = 0.0,
-                            used = 0.0,
-                            unit = "",
+                            remaining = (limit - pkgUsed).coerceAtLeast(0.0),
+                            total = limit,
+                            used = pkgUsed,
+                            unit = "credit",
                         )
                     )
-                    // 权益包只取名字做展示，额度以 total_balance 为准 ——
-                    // 权益包里的 quota 是能力开关（能否用 solo_agent 等），不是金额。
-                    if (info.length() == 0) packages.removeAt(packages.size - 1)
                 }
             }
             Credits(total = total, unit = "credit", packages = packages)
@@ -512,7 +617,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
-            val uid = account.extra.optString("uid")
+            val uid = account.uid.ifEmpty { account.extra.optString("uid") }
             if (uid.isEmpty()) return@withContext CheckinResult.NotEligible("缺少 uid，无法派生设备标识")
 
             val headers = checkinHeaders(uid, account.accessToken)
@@ -571,6 +676,11 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val claimO = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
             val bizCode = claimO.optInt("code", -1)
+            if (bizCode == 9074) {
+                return@withContext CheckinResult.NotEligible(
+                    claimO.optString("message").ifEmpty { "签到人数过多，请稍后再试" }
+                )
+            }
             if (bizCode != 0) {
                 return@withContext CheckinResult.Failed(
                     "业务码 " + bizCode + ": " + claimO.optString("message")

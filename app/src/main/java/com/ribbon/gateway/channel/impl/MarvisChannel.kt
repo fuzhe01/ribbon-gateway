@@ -5,120 +5,898 @@ import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.Credits
-import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
+import com.ribbon.gateway.channel.auth.OAuthLoopback
+import com.ribbon.gateway.channel.auth.OAuthProtocol
+import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Headers
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONObject
+import java.util.Locale
 
 /**
  * Marvis（腾讯 · 应用宝 AI）。
  *
- * ## 端点（对照 channel-roster.ts）
- * - 域名：`yybadaccess.3g.qq.com`
- * - 登录：oauth（QQ / 微信）
- * - 额度：quota（每天 1000 万计费 token，缓存免费，输入输出五折）
+ * 真源：旧项目 `ap-aggregator-open/upstream/MarvisClient.kt`（f65f476 删除前，1422 行）。
+ * 参考项目 xdpool 只有 roster 元数据，无实现。
  *
- * pack.js 里没有完整实现，只有 roster 元数据。按 OpenAI 兼容协议做基础实现。
+ * 端点：
+ * | 用途 | 方法 | 路径 |
+ * |---|---|---|
+ * | 对话 | POST | `/v1/chat/completions` |
+ * | 额度 | POST | `/v3/marvis_get_wallet` |
+ * | 登录回调换票 | GET | `/marvis_client_login/marvis_oauth?login_type=` |
+ *
+ * 登录：QQ / 微信 OAuth，回调落在 `yybadaccess.3g.qq.com/marvis_client_login/marvis_oauth`，
+ * 服务端用 Set-Cookie 下发 openid / accesstoken / refreshtoken。
+ *
+ * 对话要带设备指纹：`Ual-Access-MarvisExt` 里的 qimei36 与 uskey 由腾讯 QIMEI SDK 现算。
+ * 本项目未内置该 SDK（libqimei.so + qimei-classes.jar），取不到指纹时不发假票，只省略该头。
  */
-object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false),
-        // 续期：**未实现**。
-        // 这里原本有一段 supported = true 的占位声明（lifespanMs 与其他
-        // 12 个渠道一模一样，是复制粘贴留下的），但渠道类里没有
-        // override refresh。声明支持却不实现会让续期调度器为它排队、
-        // 每轮到点就失败一次，白占定时器槽位且日志里看不出原因。
-        // 真要做时：先拿到官方续期端点与实测响应，再一起改这两处。
+        // 续期：旧项目 2026-11-27 实测老端点 marvis_refresh_token 只验票不签新票，
+        // 新端点 /v3/mobile_marvis_refresh_token 要求请求体带 qimei36 设备指纹。
         refresh = null,
         supportsCredits = true,
         supportsStreaming = true,
+        supportsTools = true,
+        supportsImages = true,
         stickySession = false,
+        creditUnit = "tokens",
     )
 
     override val id = "marvis"
     override val displayName = "腾讯 Marvis"
     override val vendor = "腾讯 · 应用宝 AI"
+    override val region = Channel.Region.CN
     override val brandColor = 0xFF0052D9
-    override val loginKind = Channel.LoginKind.BROWSER
 
-    /** 主域名。可调参。 */
+    /** QQ / 微信 OAuth。 */
+    override val loginKind = Channel.LoginKind.OAUTH
+
+    override val defaultModel = "main-auto"
+
+    // ── 端点与常量（可调参）────────────────────────────────────────
+
+    /** 对话与业务域名。 */
     private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://yybadaccess.3g.qq.com")
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://yybadaccess.3g.qq.com").trimEnd('/')
+
+    /** 登录域名。 */
+    private val AUTH_BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://yybadaccess.3g.qq.com").trimEnd('/')
 
     private val EP_CHAT: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
 
-    private fun headers(account: Account): Map<String, String> = mapOf(
-        "Content-Type" to "application/json",
-        "Accept" to "text/event-stream",
-        "Authorization" to "Bearer ${account.accessToken}",
+    private val EP_CREDITS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/v3/marvis_get_wallet")
+
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/marvis_client_login/marvis_refresh_token")
+
+    /** 登录回调路径，同时作为 WebView 的回调前缀。 */
+    private val OAUTH_REDIRECT_PATH: String
+        get() = ChannelTuning.str(id, "oauthRedirectPath", "/marvis_client_login/marvis_oauth")
+
+    /** 客户端 UA，对话用。 */
+    private val CLIENT_UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "AsyncOpenAI/Python 2.32.0")
+
+    /** 浏览器 UA，登录与业务接口用。 */
+    private val BROWSER_UA: String
+        get() = ChannelTuning.str(id, "browserUa",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Marvis/1.60.3300.408 Chrome/152.0.7977.130 Electron/44.7.0 Safari/537.36")
+
+    private val CLIENT_VERSION: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "1.60.3300.765")
+
+    private val OS_VERSION: String
+        get() = ChannelTuning.str(id, "osVersion", "Windows-10-10.0.26200")
+
+    /** 默认登录方式：QC = QQ，WX = 微信。 */
+    private val DEFAULT_LOGIN_TYPE: String
+        get() = ChannelTuning.str(id, "loginType", "QC")
+
+    private val QQ_APP_ID: String
+        get() = ChannelTuning.str(id, "qqAppId", "1903794758")
+
+    private val WX_APP_ID: String
+        get() = ChannelTuning.str(id, "wxAppId", "wxb650708317d56f88")
+
+    private val ACCESS_KEY: String
+        get() = ChannelTuning.str(id, "accessKey", "fpzkeTlcGLVP37qiOWd29MyaOqaJYxMi")
+
+    private val BUSINESS_ID: String
+        get() = ChannelTuning.str(id, "businessId", "marvis_client")
+
+    private val SAFE_FIRST_LINE = "You are Marvis, Tencent's AI assistant."
+
+    private const val CODE_AUTH_EXPIRED = 4100403
+    private const val CODE_RISK = 4100404
+    private const val CODE_MODEL = 4100402
+    private const val CODE_MODEL_ID = 4130001
+    private const val CODE_PARAM = 3000101
+
+    private const val UID_QQ = "qq:"
+    private const val UID_WX = "wx:"
+
+    /** extra 里的键：设备 guid 与登录方式（1 = QQ，2 = 微信）。 */
+    private const val K_MACHINE_ID = "machine_id"
+    private const val K_DEVICE_ID = "device_id"
+
+    private val JSON = "application/json; charset=utf-8".toMediaType()
+
+    // ── 模型槽位 ───────────────────────────────────────────────────
+
+    private data class Slot(
+        val id: String,
+        val display: String,
+        val context: Int,
+        val vision: Boolean,
+    )
+
+    /** 上游按槽位 id 计费与路由，本地表是唯一来源（无 /models 接口）。 */
+    private val MODEL_TABLE = listOf(
+        Slot("main-auto", "deepseek-v4-1-flash-261017", 1_000_000, true),
+        Slot("deepseek-v4-pro-external", "deepseek-v4-1-flash-261017-antidowngrade", 1_000_000, true),
+        Slot("hy3-preview-agent", "deepseek-v4-flash-ga-260731", 1_000_000, false),
+        Slot("hy3-preview-agent-real", "hy3", 1_000_000, false),
+        Slot("claude-sonnet-4-6", "claude-sonnet-4-6", 1_000_000, true),
+        Slot("claude-opus-4-6", "claude-opus-4-6", 1_000_000, true),
+        Slot("gpt-5.4", "gpt-5.4-2026-03-05", 1_000_000, true),
+        Slot("hunyuan-turbos-vision", "HY-Vision-2.0-instruct", 32_000, true),
+    )
+
+    private val SLOT_BY_DISPLAY: Map<String, String> = MODEL_TABLE.associate { it.display.lowercase() to it.id }
+
+    private val LEGACY_SLOT: Map<String, String> = mapOf(
+        "deepseek-v4-pro-202606" to "deepseek-v4-pro-external",
+        "deepseek-v4-1-flash-261017 (防降级)" to "deepseek-v4-pro-external",
+        "deepseek-v4-1-flash-261017-antidowngrade" to "deepseek-v4-pro-external",
+    )
+
+    /** 已确认持续不可用的模型。 */
+    private val UNAVAILABLE_MODELS = setOf("kimi-k2.5")
+
+    /** 上游模型名/序号 → 槽位 id。 */
+    fun canonicalModelId(model: Any?): String {
+        val raw = model?.toString().orEmpty().trim()
+        if (raw.isEmpty()) return defaultModel
+        MODEL_TABLE.firstOrNull { it.id.equals(raw, ignoreCase = true) }?.let { return it.id }
+        if (raw.all { it.isDigit() }) {
+            raw.toIntOrNull()?.let { i -> MODEL_TABLE.getOrNull(i)?.let { return it.id } }
+        }
+        SLOT_BY_DISPLAY[raw.lowercase()]?.let { return it }
+        LEGACY_SLOT[raw.lowercase()]?.let { return it }
+        return raw
+    }
+
+    override suspend fun fetchModels(account: Account): List<String> =
+        MODEL_TABLE.map { it.id }
+
+    // ── 凭据 ───────────────────────────────────────────────────────
+
+    private data class Creds(
+        val openid: String,
+        val accessToken: String,
+        val guid: String,
+        val loginType: String,
+    )
+
+    private fun credsOf(account: Account): Creds = Creds(
+        openid = openidOf(account.uid),
+        accessToken = account.accessToken,
+        guid = account.extra.optString(K_MACHINE_ID).ifEmpty { account.uid },
+        loginType = account.extra.optString(K_DEVICE_ID).ifEmpty { "1" },
+    )
+
+    private fun openidOf(uid: String): String = when {
+        uid.startsWith(UID_QQ) -> uid.removePrefix(UID_QQ)
+        uid.startsWith(UID_WX) -> uid.removePrefix(UID_WX)
+        else -> uid
+    }
+
+    private fun uidOf(loginType: String, openid: String): String =
+        if (loginType == "2") UID_WX + openid else UID_QQ + openid
+
+    // ── 登录：QQ / 微信 OAuth ───────────────────────────────────────
+
+    /** 一次授权请求的参数。 */
+    data class AuthAttempt(
+        val url: String,
+        val loginType: String,
+        val guid: String,
+        val state: String,
+    )
+
+    /** 回调里取出的三件事。 */
+    data class Callback(
+        val code: String,
+        val loginType: String,
+        val state: String,
+    )
+
+    /** 登录回调地址。 */
+    private fun redirectBase(): String = AUTH_BASE + OAUTH_REDIRECT_PATH
+
+    /** 设备 guid（32 位 hex）。 */
+    private fun deviceGuid(): String = OAuthLoopback.randomHex(16)
+
+    /** 任意串归一成 32 位 hex guid。 */
+    private fun normalizeGuid(raw: String): String {
+        val t = raw.trim().lowercase()
+        if (t.matches(Regex("[0-9a-f]{32}"))) return t
+        if (t.isEmpty()) return deviceGuid()
+        val md = java.security.MessageDigest.getInstance("MD5")
+        return md.digest(t.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * 拼授权页地址。
+     *
+     * QQ：`graph.qq.com/oauth2.0/show`；微信：`open.weixin.qq.com/connect/qrconnect`。
+     * 两者回调都带 `?login_type=`，换票时原样带回。
+     */
+    fun buildAuthUrl(loginType: String = DEFAULT_LOGIN_TYPE, guid: String = deviceGuid()): AuthAttempt {
+        val kind = if (loginType.equals("WX", ignoreCase = true)) "WX" else "QC"
+        val redirect = redirectBase() + "?login_type=" + kind
+        val enc = java.net.URLEncoder.encode(redirect, "UTF-8")
+        if (kind == "WX") {
+            val url = "https://open.weixin.qq.com/connect/qrconnect?appid=" + WX_APP_ID +
+                "&redirect_uri=" + enc +
+                "&response_type=code&scope=snsapi_login&state=" + guid
+            return AuthAttempt(url, kind, guid, guid)
+        }
+        val state = String.format(Locale.US, "%.7f", Math.random() * 100.0)
+        val url = "https://graph.qq.com/oauth2.0/show?which=Login&display=pc&response_type=code" +
+            "&client_id=" + QQ_APP_ID +
+            "&redirect_uri=" + enc +
+            "&state=" + state
+        return AuthAttempt(url, kind, guid, state)
+    }
+
+    /** 从回调 URL 取 code / login_type / state。 */
+    fun parseCallback(url: String, fallback: AuthAttempt? = null): Callback {
+        val code = OAuthLoopback.queryParam(url, "code")
+        val rawType = OAuthLoopback.queryParam(url, "login_type")
+        val state = OAuthLoopback.queryParam(url, "state")
+        return Callback(
+            code = code,
+            loginType = if (rawType.equals("WX", ignoreCase = true)) "WX" else "QC",
+            state = state.ifEmpty { fallback?.state.orEmpty() },
+        )
+    }
+
+    /**
+     * 用回调 code 换登录态。
+     *
+     * GET `/marvis_client_login/marvis_oauth?login_type=&code=&state=`，
+     * 成功时服务端回 302 + Set-Cookie（openid / accesstoken / refreshtoken / logintype），
+     * 也兼容 JSON 形态（`{code:0, user_info:{access_token, openid}}`）。
+     */
+    fun exchange(cb: Callback, guid: String, nickname: String = ""): Account? {
+        val code = cb.code.trim()
+        if (code.isEmpty()) {
+            RLog.w("Marvis", "登录回调里没有 code，需重新授权")
+            return null
+        }
+        val g = normalizeGuid(guid)
+        val query = buildString {
+            append("login_type=").append(cb.loginType)
+            append("&code=").append(java.net.URLEncoder.encode(code, "UTF-8"))
+            if (cb.state.isNotEmpty()) {
+                append("&state=").append(java.net.URLEncoder.encode(cb.state, "UTF-8"))
+            }
+        }
+        val req = Request.Builder()
+            .url(redirectBase() + "?" + query)
+            .headers(
+                mapOf(
+                    "Accept" to "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
+                    "User-Agent" to BROWSER_UA,
+                    "Ual-Access-Guid" to g,
+                ).toHeaders()
+            )
+            .get()
+            .build()
+
+        val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->
+            RLog.e("Marvis", "换取登录态网络失败：" + (e.message ?: e.javaClass.simpleName))
+            return null
+        }
+        return resp.use {
+            val jar = parseSetCookies(it)
+            val status = it.code
+            val text = runCatching { it.body?.string().orEmpty() }.getOrDefault("")
+            accountFromJar(jar, cb.loginType, g, nickname)?.let { acc -> return acc }
+            if (status in 300..399) {
+                val loc = it.header("Location").orEmpty()
+                RLog.e("Marvis", "换取返回 $status 但无登录 Cookie（Location=$loc）")
+                return null
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: run {
+                RLog.e("Marvis", "登录接口既非 302+Cookie 也非 JSON（HTTP $status）")
+                return null
+            }
+            val biz = root.optInt("code", 0)
+            val info = root.optJSONObject("user_info") ?: root.optJSONObject("data")
+            val access = str(info, "access_token", "accessToken")
+            val openid = str(info, "openid", "openId", "open_id")
+            if (biz == 0 && access.isNotEmpty() && openid.isNotEmpty()) {
+                val lt = if (cb.loginType == "WX") "2" else "1"
+                return buildAccount(
+                    openid = openid,
+                    accessToken = access,
+                    refreshToken = str(info, "refresh_token", "refreshToken"),
+                    loginType = lt,
+                    guid = g,
+                    nickname = nickname.ifEmpty { str(info, "nick_name", "nickname") },
+                    absExpire = str(info, "access_token_expire_time"),
+                    relSec = num(info, "expires_in"),
+                )
+            }
+            RLog.e("Marvis", "换票失败 code=$biz " + root.optString("msg").take(100))
+            null
+        }
+    }
+
+    /** 登录态 Cookie → 账号。 */
+    private fun accountFromJar(
+        jar: Map<String, String>,
+        loginType: String,
+        guid: String,
+        nickname: String,
+    ): Account? {
+        val openid = jar["openid"].orEmpty()
+        val access = jar["accesstoken"].orEmpty().ifEmpty { jar["access_token"].orEmpty() }
+        if (openid.isEmpty() || access.isEmpty()) return null
+        val cookieType = jar["logintype"].orEmpty()
+        val lt = if (loginType == "WX" || cookieType == "2" || cookieType.startsWith("WX", true)) "2" else "1"
+        return buildAccount(
+            openid = openid,
+            accessToken = access,
+            refreshToken = jar["refreshtoken"].orEmpty(),
+            loginType = lt,
+            guid = guid,
+            nickname = nickname.ifEmpty { decode(jar["nickname"].orEmpty()) },
+            absExpire = jar["access_token_expire_time"].orEmpty(),
+            relSec = null,
+        )
+    }
+
+    private fun buildAccount(
+        openid: String,
+        accessToken: String,
+        refreshToken: String,
+        loginType: String,
+        guid: String,
+        nickname: String,
+        absExpire: String,
+        relSec: Double?,
+    ): Account {
+        val lt = if (loginType == "2") "2" else "1"
+        val exp = expiresAtOf(absExpire, relSec)
+        return Account(
+            uid = uidOf(lt, openid),
+            provider = id,
+            nickname = nickname.ifEmpty { "Marvis " + openid.take(6) },
+            accessToken = accessToken,
+            refreshToken = refreshToken,
+            expiresAtMs = exp,
+            issuedAtMs = TimeSource.millis(),
+            enabled = true,
+            extra = JSONObject()
+                .put(K_MACHINE_ID, guid)
+                .put(K_DEVICE_ID, lt),
+        )
+    }
+
+    /** 授权入口：QQ 或微信授权页。 */
+    override suspend fun start(): OAuthStart = withContext(Dispatchers.IO) {
+        val at = buildAuthUrl(DEFAULT_LOGIN_TYPE)
+        pending = at
+        OAuthStart(
+            authUrl = at.url,
+            callbackPrefix = redirectBase(),
+            waitForCallback = true,
+        )
+    }
+
+    /** 授权完成：解析回调并换票。 */
+    override suspend fun complete(payload: String?): Account? = withContext(Dispatchers.IO) {
+        val url = payload.orEmpty()
+        if (url.isEmpty()) {
+            RLog.w("Marvis", "授权结束但没有回调地址")
+            return@withContext null
+        }
+        val at = pending
+        val cb = parseCallback(url, at)
+        if (cb.code.isEmpty()) {
+            RLog.w("Marvis", "回调地址里没有 code")
+            return@withContext null
+        }
+        exchange(cb, at?.guid ?: deviceGuid())
+    }
+
+    /** 最近一次授权请求，供回调缺 state / guid 时兜底。 */
+    @Volatile private var pending: AuthAttempt? = null
+
+    // ── 对话 ───────────────────────────────────────────────────────
+
+    /** 一次请求内共用的 id 套：签 uskey 与请求头必须是同一套。 */
+    private data class MarvisIds(val nonce: String, val conv: String, val resp: String) {
+        fun busInfo(model: String, openid: String): String = listOf(
+            "marvisAgentTag=main",
+            "marvisConversationID=$conv",
+            "marvisResponseID=$resp",
+            "marvisScene=agent_chat",
+            "model=$model",
+            "nonce=$nonce",
+            "originOpenID=$openid",
+        ).joinToString("&")
+    }
+
+    private fun newIds(): MarvisIds = MarvisIds(
+        nonce = java.util.UUID.randomUUID().toString(),
+        conv = "conv_" + java.util.UUID.randomUUID().toString().replace("-", ""),
+        resp = "resp_" + java.util.UUID.randomUUID().toString().replace("-", ""),
     )
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$BASE$EP_CHAT"
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
-        val req = Request.Builder()
-            .url(url)
-            .headers(headers(account).toHeaders())
-            .post(raw.toRequestBody("application/json".toMediaType()))
-            .build()
+        val creds = credsOf(account)
+        if (creds.accessToken.isEmpty() || creds.openid.isEmpty()) {
+            return ChatResult.Failed(-1, ErrorKind.AuthInvalid, "这个 Marvis 账号没有登录态，请重新登录")
+        }
+        val slot = canonicalModelId(body.optString("model"))
+        if (UNAVAILABLE_MODELS.contains(slot.lowercase())) {
+            return ChatResult.Failed(
+                404, ErrorKind.ModelGone,
+                "模型「${slot.take(60)}」在 Marvis 上已确认持续不可用，请换一个槽位")
+        }
+        body.put("model", slot)
+        ensureToolTypes(body)
+
+        val url = BASE + EP_CHAT
+        var ids = newIds()
+        var retriedRisk = false
+        var retriedFilter = false
+        var httpCode = -1
+        var text = ""
 
         return withContext(Dispatchers.IO) {
-            try {
-                val resp = Http.client.newCall(req).execute()
-                if (!resp.isSuccessful) {
-                    val text = resp.body?.string().orEmpty()
-                    resp.close()
+            while (true) {
+                val req = Request.Builder()
+                    .url(url)
+                    .headers(llmHeaders(creds, slot, ids).toHeaders())
+                    .post(body.toString().toRequestBody(JSON))
+                    .build()
+                val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->
                     return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
-                        message = "HTTP ${resp.code}: ${text.take(200)}",
-                        raw = text,
+                        -1, ErrorKind.Unknown, e.message ?: "网络请求失败")
+                }
+                if (resp.isSuccessful) {
+                    val stream = resp.body?.byteStream()
+                    if (stream == null) {
+                        resp.close()
+                        return@withContext ChatResult.Failed(
+                            resp.code, ErrorKind.Unknown, "上游返回成功但没有响应体")
+                    }
+                    return@withContext ChatResult.Streaming(
+                        stream = stream,
+                        contentType = resp.header("Content-Type"),
+                        headers = resp.headers.toMap(),
                     )
                 }
-                val respBody = resp.body
-                if (respBody == null) {
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
+                httpCode = resp.code
+                text = readBody(resp)
+                if (!retriedRisk && isRiskBlock(text)) {
+                    retriedRisk = true
+                    ids = newIds()
+                    continue
                 }
-                ChatResult.Streaming(
-                    stream = respBody.byteStream(),
-                    contentType = resp.header("Content-Type"),
-                    headers = resp.headers.toMap(),
-                )
-            } catch (e: Exception) {
-                RLog.e("Marvis", "请求失败", e)
-                ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
+                if (!retriedFilter && isContentFilter(httpCode, text) && rewriteFirstLine(body)) {
+                    retriedFilter = true
+                    ids = newIds()
+                    continue
+                }
+                break
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull()
+            val bizCode = codeOf(root?.opt("code"))
+                .let { if (it != 0) it else codeOf(root?.optJSONObject("error")?.opt("code")) }
+            val msg = (root?.optString("msg").orEmpty())
+                .ifEmpty { root?.optString("message").orEmpty() }
+                .ifEmpty { root?.optJSONObject("error")?.optString("message").orEmpty() }
+                .ifEmpty { text.take(300) }
+            val kind = kindOf(bizCode, httpCode, text)
+            RLog.w("Marvis", "请求失败 HTTP $httpCode code=$bizCode: " + msg.take(150))
+            ChatResult.Failed(code = httpCode, kind = kind, message = msg, raw = text)
+        }
+    }
+
+    /** 业务码优先，其次 HTTP 码，最后通用分类。 */
+    private fun kindOf(bizCode: Int, httpCode: Int, text: String): ErrorKind = when {
+        bizCode == CODE_AUTH_EXPIRED -> ErrorKind.AuthInvalid
+        bizCode == CODE_RISK -> ErrorKind.PolicyBlocked
+        bizCode == CODE_MODEL || bizCode == CODE_MODEL_ID -> ErrorKind.ModelGone
+        bizCode == CODE_PARAM -> ErrorKind.ParamError
+        httpCode == 401 -> ErrorKind.AuthInvalid
+        httpCode == 403 -> ErrorKind.PolicyBlocked
+        httpCode == 402 -> ErrorKind.Quota
+        httpCode == 429 -> ErrorKind.ModelRateLimited
+        httpCode == 400 || httpCode == 422 -> ErrorKind.ParamError
+        else -> ErrorClassifier.classify(httpCode, text)
+    }
+
+    /** 对话请求头。 */
+    private fun llmHeaders(creds: Creds, model: String, ids: MarvisIds): Headers {
+        val b = Headers.Builder()
+            .add("Accept", "application/json")
+            .add("Content-Type", "application/json")
+            .add("User-Agent", CLIENT_UA)
+            .add("X-Stainless-Lang", "python")
+            .add("X-Stainless-Package-Version", "2.32.0")
+            .add("X-Stainless-OS", "Windows")
+            .add("X-Stainless-Arch", "other:amd64")
+            .add("X-Stainless-Runtime", "CPython")
+            .add("X-Stainless-Runtime-Version", "3.11.9")
+            .add("X-Stainless-Async", "async:asyncio")
+            .add("X-Stainless-Raw-Response", "true")
+            .add("X-Stainless-Read-Timeout", "600.0")
+            .add("X-Stainless-Retry-Count", "0")
+            .add("Authorization", "Bearer placeholder")
+            .add("Ual-Access-Openid", creds.openid)
+            .add("Ual-Access-Access-Token", creds.accessToken)
+            .add("Ual-Access-Login-Type", creds.loginType)
+            .add("Ual-Access-Guid", creds.guid)
+            .add("Ual-Access-Requestid", ids.resp)
+            .add("Marvis-AgentTag", "main")
+            .add("Marvis-Conversation-ID", ids.conv)
+            .add("Marvis-Response-ID", ids.resp)
+            .add("Marvis-Scene", "agent_chat")
+            .add("Marvis-Protocol-Version", "1000")
+            .add("Marvis-Model-Level", "1")
+            .add("X-Device-GUID", creds.guid)
+        marvisExt(creds, model, ids)?.let { b.add("Ual-Access-MarvisExt", it) }
+        return b.build()
+    }
+
+    /**
+     * `Ual-Access-MarvisExt`：设备指纹。
+     *
+     * uskey 由 QIMEI SDK 的 `X.uk(appKey, bus_info, businessId, q36, appVersion)` 现算，
+     * 与 bus_info 里的 nonce/conv/resp 一一对应。取不到就返回 null（不发假票）。
+     */
+    private fun marvisExt(creds: Creds, model: String, ids: MarvisIds): String? {
+        val ticket = newUskey(ids.busInfo(model, creds.openid)) ?: return null
+        val q36 = qimei36() ?: return null
+        return JSONObject()
+            .put("osVersion", OS_VERSION)
+            .put("guid", creds.guid)
+            .put("uskey", ticket)
+            .put("qimei36", q36)
+            .put("nonce", ids.nonce)
+            .put("reqScene", 1)
+            .put("taskType", "user")
+            .put("clientVersion", CLIENT_VERSION)
+            .put("isIoa", false)
+            .toString()
+    }
+
+    /** QIMEI 设备指纹 q36。取不到返回 null（不编造）。 */
+    private fun qimei36(): String? {
+        q36Cache?.let { if (it.isNotEmpty()) return it }
+        val ctx = appContext() ?: return null
+        return runCatching {
+            val sdkClass = Class.forName("com.tencent.qimei.sdk.QimeiSDK")
+            val sdk = sdkClass.getMethod("getInstance", String::class.java)
+                .invoke(null, QIMEI_APP_KEY) ?: return null
+            runCatching {
+                val strategy = sdk.javaClass.getMethod("getStrategy").invoke(sdk)
+                strategy?.javaClass
+                    ?.getMethod("setUserAgreePrivacy", Boolean::class.javaPrimitiveType)
+                    ?.invoke(strategy, true)
+            }
+            sdk.javaClass.getMethod("init", android.content.Context::class.java).invoke(sdk, ctx)
+            // SDK 自己会把算好的值落在 qm_global_sp，q36 是 36 位 hex
+            ctx.getSharedPreferences("qm_global_sp", android.content.Context.MODE_PRIVATE)
+                .all.values
+                .filterIsInstance<String>()
+                .firstOrNull { it.length == 36 && it.all { c -> c.isDigit() || c in 'a'..'f' } }
+                ?.let { q36Cache = it; return it }
+            val q = Class.forName("com.tencent.qimei.ao.d").getMethod("a", String::class.java)
+                .invoke(null, QIMEI_APP_KEY) ?: return null
+            val v = q.javaClass.getMethod("getQimei36").invoke(q) as? String ?: return null
+            if (v.isEmpty()) null else v.also { q36Cache = it }
+        }.getOrElse { e ->
+            RLog.w("Marvis", "qimei36 取不到（QIMEI SDK 未内置）：" + e.javaClass.simpleName)
+            null
+        }
+    }
+
+    /** 设备指纹票据。取不到返回 null。 */
+    private fun newUskey(busInfo: String): String? {
+        val q36 = qimei36() ?: return null
+        return runCatching {
+            val x = Class.forName("com.tencent.qimei.codez.jni.X")
+            val t = x.getMethod(
+                "uk",
+                String::class.java, String::class.java, String::class.java,
+                String::class.java, String::class.java,
+            ).invoke(null, QIMEI_APP_KEY, busInfo, QIMEI_BUSINESS_ID, q36, QIMEI_APP_VERSION) as? String
+            if (t.isNullOrEmpty() || t.startsWith("ERR_")) null else t
+        }.getOrElse { e ->
+            RLog.w("Marvis", "uskey 取不到：" + e.javaClass.simpleName)
+            null
+        }
+    }
+
+    /** 进程 Context，供 QIMEI SDK 初始化用。 */
+    private fun appContext(): android.content.Context? = runCatching {
+        val clazz = Class.forName("android.app.ActivityThread")
+        val thread = clazz.getMethod("currentActivityThread").invoke(null)
+        clazz.getMethod("getApplication").invoke(thread) as? android.content.Context
+    }.getOrNull()
+
+    @Volatile private var q36Cache: String? = null
+
+    private const val QIMEI_APP_KEY = "0AND06Y3ZQ1G2QP2"
+    private const val QIMEI_BUSINESS_ID = "7800255"
+    private const val QIMEI_APP_VERSION = "9321390"
+
+    /** 工具参数补 `type: object`，上游 schema 校验要求。 */
+    private fun ensureToolTypes(body: JSONObject) {
+        val tools = body.optJSONArray("tools") ?: return
+        for (i in 0 until tools.length()) {
+            val params = tools.optJSONObject(i)?.optJSONObject("function")?.optJSONObject("parameters")
+                ?: continue
+            withObjectType(params)
+        }
+    }
+
+    private fun withObjectType(schema: JSONObject) {
+        if (!schema.has("type") && schema.optJSONObject("properties") != null) {
+            schema.put("type", "object")
+        }
+        schema.optJSONObject("properties")?.let { props ->
+            for (k in props.keys()) {
+                props.optJSONObject(k)?.let { withObjectType(it) }
+            }
+        }
+        for (key in arrayOf("items", "additionalProperties", "not", "if", "then", "else")) {
+            schema.optJSONObject(key)?.let { withObjectType(it) }
+        }
+        for (key in arrayOf("anyOf", "oneOf", "allOf", "prefixItems")) {
+            val arr = schema.optJSONArray(key) ?: continue
+            for (i in 0 until arr.length()) {
+                arr.optJSONObject(i)?.let { withObjectType(it) }
             }
         }
     }
 
-    /**
-     * 额度查询。
-     *
-     * ⚠️ **参考实现缺失**：pack.js 里没有本渠道的模块（已全文件检索确认）。
-     * roster 标注 credits: {'quota':true}，说明业务上存在，但端点未知。
-     *
-     * 返回 null 而不是编造端点 —— 编造的端点会发出真实请求、拿到 404，
-     * 比「不显示额度」更难排查。需要实测抓包后补实现。
-     */
-    override suspend fun credits(account: Account): Credits? = null
+    /** 首条 system 换成上游允许的第一行，规避内容过滤。 */
+    private fun rewriteFirstLine(body: JSONObject): Boolean {
+        val msgs = body.optJSONArray("messages")
+        if (msgs != null) {
+            for (i in 0 until msgs.length()) {
+                val m = msgs.optJSONObject(i) ?: continue
+                if (m.optString("role") != "system") continue
+                val content = m.opt("content")
+                if (content !is String || content.isEmpty()) return false
+                if (content.startsWith(SAFE_FIRST_LINE)) return false
+                m.put("content", SAFE_FIRST_LINE + tailOf(content))
+                return true
+            }
+        }
+        val sys = body.opt("system")
+        if (sys is String && sys.isNotEmpty() && !sys.startsWith(SAFE_FIRST_LINE)) {
+            body.put("system", SAFE_FIRST_LINE + tailOf(sys))
+            return true
+        }
+        return false
+    }
 
-    /** 每日签到。同上，参考实现缺失，端点待实测。 */
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    private fun tailOf(content: String): String {
+        val cut = content.indexOf('\n')
+        return if (cut < 0) "" else content.substring(cut)
+    }
+
+    /** 内容过滤：403 + 上游文案。 */
+    private fun isContentFilter(httpCode: Int, text: String): Boolean {
+        if (httpCode != 403) return false
+        val t = text.lowercase()
+        return t.contains("非法请求") || t.contains("permission_error") || t.contains("content_filter")
+    }
+
+    /** 风控拦截。 */
+    private fun isRiskBlock(text: String): Boolean {
+        val t = text.lowercase()
+        return t.contains(CODE_RISK.toString()) || t.contains("风控拦截")
+    }
+
+    // ── 额度 ───────────────────────────────────────────────────────
+
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val creds = credsOf(account)
+        if (creds.accessToken.isEmpty() || creds.openid.isEmpty()) return@withContext null
+        val payload = "{}"
+        val req = Request.Builder()
+            .url(BASE + EP_CREDITS)
+            .headers(businessHeaders(creds, payload).toHeaders())
+            .post(payload.toRequestBody(JSON))
+            .build()
+        val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->
+            RLog.w("Marvis", "额度查询网络失败：" + (e.message ?: e.javaClass.simpleName))
+            return@withContext null
+        }
+        resp.use {
+            val text = runCatching { it.body?.string().orEmpty() }.getOrDefault("")
+            if (!it.isSuccessful) {
+                RLog.w("Marvis", "额度查询 HTTP ${it.code}: " + text.take(120))
+                return@withContext null
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            val code = root.optInt("code", 0)
+            if (code != 0) {
+                RLog.w("Marvis", "额度查询 code=$code " + root.optString("msg").take(80))
+                return@withContext null
+            }
+            val data = root.optJSONObject("data") ?: root.optJSONObject("wallet")
+                ?: return@withContext null
+            buildCredits(data)
+        }
+    }
+
+    /** 钱包字段 → 额度快照。 */
+    private fun buildCredits(data: JSONObject): Credits? {
+        val total = numOrNull(data, "total_tokens", "totalTokens") ?: return null
+        val used = num(data, "used_tokens", "usedTokens")
+        val frozen = num(data, "frozen_tokens", "frozenTokens")
+        val avail = numOrNull(data, "avail_tokens", "availTokens").takeIf { it != null && it > 0.0 }
+            ?: (total - used).coerceAtLeast(0.0)
+        val pkgs = ArrayList<CreditPackage>(2)
+        pkgs.add(
+            CreditPackage(
+                name = "令牌钱包",
+                remaining = avail,
+                total = total,
+                used = used,
+                unit = "tokens",
+            )
+        )
+        if (frozen > 0.0) {
+            pkgs.add(
+                CreditPackage(
+                    name = "冻结中",
+                    remaining = frozen,
+                    total = frozen,
+                    used = frozen,
+                    unit = "tokens",
+                )
+            )
+        }
+        return Credits(total = avail, unit = "tokens", packages = pkgs)
+    }
+
+    // ── 业务接口签名 ───────────────────────────────────────────────
+
+    /** 业务接口头：timestamp + nonce + MD5(query + ts + accessKey + nonce)。 */
+    private fun businessHeaders(creds: Creds, query: String): Headers {
+        val ts = TimeSource.millis().toString()
+        val nonce = (1000 + (Math.random() * 9000).toInt()).toString()
+        return Headers.Builder()
+            .add("Accept", "*/*")
+            .add("Content-Type", "application/json; charset=utf-8")
+            .add("User-Agent", BROWSER_UA)
+            .add("Ual-Access-Businessid", BUSINESS_ID)
+            .add("Ual-Access-Timestamp", ts)
+            .add("Ual-Access-Nonce", nonce)
+            .add("Ual-Access-Signature", ualSignature(query, ts, nonce))
+            .add("Ual-Access-Guid", creds.guid)
+            .add("Ual-Access-Access-Token", creds.accessToken)
+            .add("Ual-Access-Login-Type", creds.loginType)
+            .add("Ual-Access-Openid", creds.openid)
+            .build()
+    }
+
+    private fun ualSignature(query: String, timestamp: String, nonce: String): String {
+        val md = java.security.MessageDigest.getInstance("MD5")
+        val d = md.digest((query + timestamp + ACCESS_KEY + nonce).toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { "%02x".format(it) }
+    }
+
+    /** 续期端点（当前不启用，见 capabilities）。 */
+    @Suppress("unused")
+    private val refreshUrl: String get() = BASE + EP_REFRESH
+
+    // ── 小工具 ─────────────────────────────────────────────────────
+
+    private fun parseSetCookies(resp: Response): Map<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for (name in resp.headers.names()) {
+            if (!name.equals("Set-Cookie", ignoreCase = true)) continue
+            for (line in resp.headers.values(name)) {
+                val pair = line.substringBefore(';')
+                val i = pair.indexOf('=')
+                if (i <= 0) continue
+                val k = pair.substring(0, i).trim()
+                val v = pair.substring(i + 1).trim()
+                if (k.isEmpty() || out.containsKey(k)) continue
+                out[k] = v
+            }
+        }
+        return out
+    }
+
+    private fun str(o: JSONObject?, vararg keys: String): String {
+        if (o == null) return ""
+        for (k in keys) {
+            val v = o.optString(k)
+            if (v.isNotEmpty()) return v
+        }
+        return ""
+    }
+
+    private fun numOrNull(o: JSONObject?, vararg keys: String): Double? {
+        if (o == null) return null
+        for (k in keys) {
+            if (!o.has(k)) continue
+            val v = o.optDouble(k, Double.NaN)
+            if (!v.isNaN()) return v
+        }
+        return null
+    }
+
+    private fun num(o: JSONObject?, vararg keys: String): Double =
+        numOrNull(o, *keys) ?: 0.0
+
+    private fun codeOf(v: Any?): Int = when (v) {
+        is Number -> v.toInt()
+        is String -> v.trim().toIntOrNull() ?: 0
+        else -> 0
+    }
+
+    private fun expiresAtOf(rawAbs: String, relSec: Double?): Long {
+        val abs = rawAbs.trim().toLongOrNull() ?: 0L
+        if (abs > 0L) return if (abs > 1_000_000_000_000L) abs else abs * 1000L
+        if (relSec != null && relSec > 0.0) {
+            return TimeSource.millis() + (relSec * 1000.0).toLong()
+        }
+        return 0L
+    }
+
+    private fun decode(raw: String): String {
+        if (raw.isEmpty()) return ""
+        return runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+    }
+
+    private fun readBody(resp: Response): String {
+        val t = runCatching { resp.body?.string().orEmpty() }.getOrElse { e ->
+            RLog.w("Marvis", "读响应体失败（HTTP ${resp.code}）：" + (e.message ?: e.javaClass.simpleName))
+            ""
+        }
+        runCatching { resp.close() }
+        return t
+    }
 }

@@ -13,8 +13,10 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
+import com.ribbon.gateway.net.Crypto
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +35,7 @@ import com.ribbon.gateway.channel.CreditPackage
  * 与 [AutoClawChannel] 同构，端点和账号体系独立。
  * 端点：`https://autoglm-acceleration-api.zhipuai.cn`
  */
-object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
+object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
@@ -54,9 +56,8 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val displayName = "AutoClaw 国内"
     override val vendor = "智谱 · OpenClaw"
     override val brandColor = 0xFF60A5FA
-    // 实际是网页登录（roster 标 paste，粘贴被禁用）。
-    // 标 SMS 但无实现会让点登录直接报错。
-    override val loginKind = Channel.LoginKind.BROWSER
+    // 旧项目 AutoClawClient.kt:46 loginKind = SMS，sendSmsCode/smsLogin 在 :713/:739。
+    override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
     /** 主域名。可调参。 */
@@ -83,6 +84,12 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
             "/agent-assetmgr/api/v2/wallets")
 
+    private val EP_SMS_SEND: String
+        get() = ChannelTuning.str(id, "epSmsSend", "/userapi/v1/agent-send-code")
+
+    private val EP_SMS_LOGIN: String
+        get() = ChannelTuning.str(id, "epSmsLogin", "/userapi/v1/agent-login")
+
     private val UA: String
         get() = ChannelTuning.str(id, ChannelTuning.K_UA, "autoglm_app/1.0")
 
@@ -91,7 +98,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         get() = ChannelTuning.str(id, "sourceId", "autoclaw")
 
     private val CLIENT_VERSION: String
-        get() = ChannelTuning.str(id, "clientVersion", "1.0.0")
+        get() = ChannelTuning.str(id, "clientVersion", "1.18.5")
 
     private val APP_ID: String
         get() = ChannelTuning.str(id, "appId", "100001")
@@ -120,15 +127,16 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
-    private fun chatHeaders(): Map<String, String> {
+    /** 无账号接口的头：SHA-256 签名 + 秒时间戳（旧项目 baseHeaders）。 */
+    private fun baseHeaders(): Map<String, String> {
         val ts = (TimeSource.millis() / 1000L).toString()
         return mapOf(
             "Content-Type" to "application/json",
-            "Accept" to "text/event-stream, application/json",
+            "Accept" to "application/json, text/plain, */*",
             "User-Agent" to UA,
-            "X-Version" to "1.18.5",
+            "X-Version" to CLIENT_VERSION,
             "X-Tm" to "mac",
-            "X-Product" to "autoclaw",
+            "X-Product" to SOURCE_ID,
             "X-Client-Type" to "pc",
             "X-Channel" to "official",
             "X-Lang" to "zh-CN",
@@ -137,6 +145,10 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             "X-Auth-Sign" to sha256Hex("$APP_ID&$ts&$SIGN_SECRET"),
         )
     }
+
+    /** 对话的头：baseHeaders 换 Accept 为流式。 */
+    private fun chatHeaders(): Map<String, String> =
+        baseHeaders() + mapOf("Accept" to "text/event-stream, application/json")
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = BASE + EP_CHAT
@@ -204,8 +216,9 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         val url = BASE + EP_REFRESH
         val ts = TimeSource.millis().toString()
         // 实测：这套头缺一个就 400001 Request data error
+        // device_id 用登录时落盘的那个，没有才现生成 32 位 hex（旧项目 randomHex(32)）
         val deviceId = account.extra.optString("device_id")
-            .ifEmpty { com.ribbon.gateway.net.Crypto.randomHex(32) }
+            .ifEmpty { Crypto.randomHex(16) }
         val headers = mapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json, text/plain, */*",
@@ -409,11 +422,153 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     /**
      * 带鉴权的请求头。
      *
-     * 复用 [chatHeaders] 的签名头，额外加 Authorization。
-     * 钱包和任务端点走 /userapi 和 /autoclaw-proxy 两个前缀，
-     * 前者要 MD5 签名、后者要 SHA256 —— 这两个端点都在 /autoclaw-proxy 下，
-     * 所以用 chatHeaders 的 SHA256 签名即可。
+     * 对齐旧项目 userHeaders：baseHeaders + Authorization + X-Authorization。
+     * 钱包和任务都在 /autoclaw-proxy 下，用 SHA-256 秒级签名。
      */
-    private fun authHeaders(account: Account): Map<String, String> =
-        chatHeaders() + mapOf("Authorization" to account.accessToken)
+    private fun authHeaders(account: Account): Map<String, String> = baseHeaders() + mapOf(
+        "Authorization" to account.accessToken,
+        "X-Authorization" to account.accessToken,
+    )
+
+    // ── 短信登录 ──────────────────────────────────────────────────────
+
+    private val JSON = "application/json".toMediaType()
+
+    /** 发码时生成的 device_id，[submit] 必须原样回传。 */
+    @Volatile
+    private var pendingDeviceId: String = ""
+
+    /** 发码时的手机号，[submit] 拿到空手机号时用它。 */
+    @Volatile
+    private var pendingPhone: String = ""
+
+    /**
+     * 发送短信验证码。
+     *
+     * 端点：POST /userapi/v1/agent-send-code
+     * 请求体：`{phone, source_id, device_id}`
+     */
+    override suspend fun sendCode(phone: String) {
+        withContext(Dispatchers.IO) {
+            val p = phone.trim()
+            if (p.isEmpty()) throw IllegalStateException("请填写手机号")
+            // 旧项目 randomHex(32) 是 32 位 hex
+            val deviceId = Crypto.randomHex(16)
+            val body = JSONObject()
+                .put("phone", p)
+                .put("source_id", SOURCE_ID)
+                .put("device_id", deviceId)
+            val (httpCode, text, loc) = postJson(EP_SMS_SEND, body, baseHeaders())
+            if (httpCode !in 200..299) {
+                val hint = if (loc.isEmpty()) "" else "（被重定向到 $loc）"
+                throw IllegalStateException("HTTP $httpCode$hint ${text.take(120)}".trim())
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull()
+                ?: throw IllegalStateException("响应不是 JSON")
+            val biz = codeOf(root)
+            if (biz != 0) {
+                throw IllegalStateException(root.optString("msg").ifEmpty { "code=$biz" })
+            }
+            pendingPhone = p
+            pendingDeviceId = deviceId
+        }
+    }
+
+    /**
+     * 提交验证码换账号。
+     *
+     * 端点：POST /userapi/v1/agent-login
+     * 请求体：`{phone, code:Int, platform:"web", source_id, device_id}`
+     */
+    override suspend fun submit(phone: String, code: String): Account =
+        withContext(Dispatchers.IO) {
+            val p = phone.trim().ifEmpty { pendingPhone }
+            val codeNum = code.trim().toIntOrNull()
+                ?: throw IllegalStateException("验证码要填 6 位数字")
+            val deviceId = pendingDeviceId
+            if (deviceId.isEmpty()) throw IllegalStateException("请先获取验证码")
+            val body = JSONObject()
+                .put("phone", p)
+                .put("code", codeNum)
+                .put("platform", "web")
+                .put("source_id", SOURCE_ID)
+                .put("device_id", deviceId)
+            val (httpCode, text, loc) = postJson(EP_SMS_LOGIN, body, baseHeaders())
+            if (httpCode !in 200..299) {
+                val hint = if (loc.isEmpty()) "" else "（被重定向到 $loc）"
+                throw IllegalStateException("HTTP $httpCode$hint ${text.take(120)}".trim())
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull()
+                ?: throw IllegalStateException("响应不是 JSON")
+            val biz = codeOf(root)
+            if (biz != 0) {
+                throw IllegalStateException(root.optString("msg").ifEmpty { "code=$biz" })
+            }
+            val data = root.optJSONObject("data")
+                ?: throw IllegalStateException("响应缺少 data")
+            val token = data.optString("access_token").ifEmpty { data.optString("token") }
+            if (token.isEmpty()) throw IllegalStateException("响应缺少 access_token")
+            val uid = data.optString("user_id")
+                .ifEmpty { data.optString("uid") }
+                .ifEmpty { p }
+            val nick = data.optString("user_name")
+                .ifEmpty { data.optString("userName") }
+                .ifEmpty { p }
+            // expires_at 有秒和毫秒两种形态
+            val rawExp = numOf(data.opt("expires_at")) ?: 0.0
+            val expiresMs = when {
+                rawExp > 1_000_000_000_000.0 -> rawExp.toLong()
+                rawExp > 0.0 -> (rawExp * 1000.0).toLong()
+                else -> 0L
+            }
+            Account(
+                uid = uid,
+                provider = id,
+                nickname = nick,
+                accessToken = token,
+                refreshToken = data.optString("refresh_token"),
+                expiresAtMs = expiresMs,
+                issuedAtMs = TimeSource.millis(),
+                // 续期要用登录时的同一个 device_id
+                extra = JSONObject().put("device_id", deviceId),
+            )
+        }
+
+    /** POST 一个 JSON 体，返回 (HTTP 码, 响应文本, Location 头)。 */
+    private fun postJson(
+        path: String,
+        body: JSONObject,
+        headers: Map<String, String>,
+    ): Triple<Int, String, String> {
+        val req = Request.Builder()
+            .url(BASE + path)
+            .headers(headers.toHeaders())
+            .post(body.toString().toRequestBody(JSON))
+            .build()
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            throw IllegalStateException("网络错误：" + (e.message ?: e.javaClass.simpleName))
+        }
+        resp.use {
+            return Triple(it.code, it.body?.string().orEmpty(), it.header("Location").orEmpty())
+        }
+    }
+
+    /** 读上游业务码，缺失返回 -1（0 表示成功，不能混）。 */
+    private fun codeOf(root: JSONObject): Int {
+        if (!root.has("code")) return -1
+        return when (val c = root.opt("code")) {
+            is Number -> c.toInt()
+            is String -> c.trim().toIntOrNull() ?: -1
+            else -> -1
+        }
+    }
+
+    /** 数字或数字字符串转 Double，非数字返回 null。 */
+    private fun numOf(v: Any?): Double? = when (v) {
+        is Number -> v.toDouble().takeIf { it.isFinite() }
+        is String -> v.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
 }

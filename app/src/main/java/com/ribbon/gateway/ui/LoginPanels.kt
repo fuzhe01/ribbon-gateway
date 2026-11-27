@@ -121,8 +121,8 @@ fun BrowserLoginPanel(
 fun SmsLoginPanel(
     channel: Channel,
     onSendCode: suspend (phone: String) -> Result<Unit>,
-    onSubmit: suspend (phone: String, code: String) -> Result<String>,
-    onResult: (String) -> Unit,
+    onSubmit: suspend (phone: String, code: String) -> Result<com.ribbon.gateway.store.Account>,
+    onResult: (com.ribbon.gateway.store.Account) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var phone by remember { mutableStateOf("") }
@@ -215,14 +215,14 @@ fun SmsLoginPanel(
 @Composable
 fun DeviceCodeLoginPanel(
     channel: Channel,
-    onStart: suspend () -> Result<Pair<String, () -> Result<String?>>>,
-    onResult: (String) -> Unit,
+    onStart: suspend () -> Result<com.ribbon.gateway.channel.auth.DeviceCodeSession>,
+    onResult: (com.ribbon.gateway.store.Account) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("正在生成设备码…") }
     var statusBad by remember { mutableStateOf(false) }
-    var poll: (() -> Result<String?>)? by remember { mutableStateOf(null) }
+    var poll: (suspend () -> com.ribbon.gateway.store.Account?)? by remember { mutableStateOf(null) }
     // onStart 是 suspend 函数，onClick 是普通 lambda，必须在协程里调
     val scope = rememberCoroutineScope()
 
@@ -230,11 +230,14 @@ fun DeviceCodeLoginPanel(
     // （onStart 的 onSuccess 闭包不是 Composable 作用域）。
     LaunchedEffect(poll) {
         val pollFn = poll ?: return@LaunchedEffect
-        pollFn()
-            .onSuccess { result ->
-                if (result != null) onResult(result)
+        while (true) {
+            val account = runCatching { pollFn() }.getOrNull()
+            if (account != null) {
+                onResult(account)
+                return@LaunchedEffect
             }
-            .onFailure { status = it.message ?: "轮询失败"; statusBad = true }
+            kotlinx.coroutines.delay(5000L)
+        }
     }
 
     AlertDialog(
@@ -273,9 +276,9 @@ fun DeviceCodeLoginPanel(
                     onClick = {
                         scope.launch {
                         onStart()
-                            .onSuccess { (userCode, pollFn) ->
-                                code = userCode
-                                poll = pollFn
+                            .onSuccess { session ->
+                                code = session.userCode
+                                poll = session.poll
                                 status = "等待用户输入…"
                                 statusBad = false
                             }
@@ -289,5 +292,18 @@ fun DeviceCodeLoginPanel(
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
         },
+    )
+}
+
+/**
+ * 等待提示面板。授权地址还没拿到时显示。
+ */
+@Composable
+fun BusyLoginPanel(title: String, status: String) {
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(title) },
+        text = { Text(status, style = MaterialTheme.typography.bodyMedium) },
+        confirmButton = {},
     )
 }
