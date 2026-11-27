@@ -1,5 +1,6 @@
 package com.ribbon.gateway.ui
 
+import kotlinx.coroutines.launch
 import android.app.Activity
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -90,8 +91,8 @@ fun BrowserLoginPanel(
 @Composable
 fun SmsLoginPanel(
     channel: Channel,
-    onSendCode: (phone: String) -> Result<Unit>,
-    onSubmit: (phone: String, code: String) -> Result<String>,
+    onSendCode: suspend (phone: String) -> Result<Unit>,
+    onSubmit: suspend (phone: String, code: String) -> Result<String>,
     onResult: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -128,25 +129,43 @@ fun SmsLoginPanel(
                     color = if (statusBad) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.primary,
                 )
+                // 网络请求在协程里跑，不阻塞 UI 线程
+                val scope = androidx.compose.runtime.rememberCoroutineScope()
+                var sending by remember { mutableStateOf(false) }
+                var submitting by remember { mutableStateOf(false) }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 发送验证码
                     Button(
                         onClick = {
-                            onSendCode(phone)
-                                .onSuccess { status = "验证码已发送"; statusBad = false }
-                                .onFailure { status = it.message ?: "发送失败"; statusBad = true }
+                            if (sending) return@Button
+                            sending = true
+                            status = "正在发送…"
+                            statusBad = false
+                            scope.launch {
+                                onSendCode(phone)
+                                    .onSuccess { status = "验证码已发送"; statusBad = false }
+                                    .onFailure { status = it.message ?: "发送失败"; statusBad = true }
+                                sending = false
+                            }
                         },
-                        enabled = phone.length >= 11,
-                    ) { Text("发送验证码") }
+                        enabled = phone.length >= 11 && !sending,
+                    ) { Text(if (sending) "发送中…" else "发送验证码") }
                     // 提交
                     Button(
                         onClick = {
-                            onSubmit(phone, code)
-                                .onSuccess { onResult(it) }
-                                .onFailure { status = it.message ?: "登录失败"; statusBad = true }
+                            if (submitting) return@Button
+                            submitting = true
+                            status = "正在登录…"
+                            statusBad = false
+                            scope.launch {
+                                onSubmit(phone, code)
+                                    .onSuccess { onResult(it) }
+                                    .onFailure { status = it.message ?: "登录失败"; statusBad = true }
+                                submitting = false
+                            }
                         },
-                        enabled = code.length > 0,
-                    ) { Text("登录") }
+                        enabled = code.length > 0 && !submitting,
+                    ) { Text(if (submitting) "登录中…" else "登录") }
                 }
             }
         },
@@ -167,7 +186,7 @@ fun SmsLoginPanel(
 @Composable
 fun DeviceCodeLoginPanel(
     channel: Channel,
-    onStart: () -> Result<Pair<String, () -> Result<String?>>>,
+    onStart: suspend () -> Result<Pair<String, () -> Result<String?>>>,
     onResult: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {

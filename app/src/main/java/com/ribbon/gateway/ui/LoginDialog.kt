@@ -53,25 +53,12 @@ fun StLoginDialog(
         Channel.LoginKind.SMS -> {
             // LocalContext 必须在 Composable 作用域取，闭包里取会编译失败
             val context = LocalContext.current
-            // 网络请求在协程里跑，不阻塞 UI 线程
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
             SmsLoginPanel(
                 channel = channel,
-                onSendCode = { phone ->
-                    // SmsLoginPanel 的签名是同步返回 Result，
-                    // 这里用 scope.launch 起协程后立即返回「已提交」
-                    scope.launch {
-                        runCatching { sendSmsCode(channel, phone) }
-                    }
-                    Result.success(Unit)
-                },
+                // 面板内部用协程执行，这里只传 suspend lambda
+                onSendCode = { phone -> runCatching { sendSmsCode(channel, phone) } },
                 onSubmit = { phone, code ->
-                    // 提交也是异步的，先返回占位，真实结果通过 onResult 回调
-                    scope.launch {
-                        runCatching { submitSmsLogin(channel, phone, code) }
-                            .onSuccess { token -> onResult(token) }
-                    }
-                    Result.success("")
+                    runCatching { submitSmsLogin(channel, phone, code) }
                 },
                 onResult = { token ->
                     val account = saveToken(context, channel, token)
@@ -83,16 +70,9 @@ fun StLoginDialog(
 
         Channel.LoginKind.DEVICE_CODE -> {
             val context = LocalContext.current
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
             DeviceCodeLoginPanel(
                 channel = channel,
-                onStart = {
-                    // 设备码启动是异步的
-                    scope.launch {
-                        runCatching { startDeviceCode(channel) }
-                    }
-                    Result.success("" to { Result.success<String?>(null) })
-                },
+                onStart = { runCatching { startDeviceCode(channel) } },
                 onResult = { token ->
                     val account = saveToken(context, channel, token)
                     onDone()
