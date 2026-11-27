@@ -12,6 +12,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
@@ -56,8 +57,25 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val brandColor = 0xFF8B5CF6
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://xiaohuanxiong.com"
-    private const val EP_CHAT = "/api/web/desktop/v1/chat/completions"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://xiaohuanxiong.com")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
+            "/api/web/desktop/v1/chat/completions")
+
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
+            "/api/web/auth/v1/refresh")
+
+    private val EP_BALANCE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/api/web/points/v1/balance")
+
+    private val EP_LOGIN_GRANT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/api/web/desktop/v1/login/points/grant")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
@@ -66,7 +84,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     )
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$BASE$EP_CHAT"
+        val url = BASE + EP_CHAT
         val raw = body.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
@@ -154,7 +172,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
 
         val req = Request.Builder()
-            .url("$BASE/api/web/auth/v1/refresh")
+            .url(BASE + EP_REFRESH)
             .headers(hb.toHeaders())
             .post(body.toRequestBody("application/json".toMediaType()))
             .build()
@@ -238,7 +256,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * 服务端只给 total 不给分项时，也要有一个「可用积分」包，否则 UI 空列表。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/api/web/points/v1/balance"
+        val url = BASE + EP_BALANCE
         try {
             val req = Request.Builder()
                 .url(url)
@@ -288,7 +306,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * granted != true → 已领取（每号一次，不是每日）
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
-        val url = "$BASE/api/web/desktop/v1/login/points/grant"
+        val url = BASE + EP_LOGIN_GRANT
         try {
             val req = Request.Builder()
                 .url(url)
