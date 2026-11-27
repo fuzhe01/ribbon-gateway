@@ -1,5 +1,6 @@
 package com.ribbon.gateway.server
 
+import kotlinx.coroutines.runBlocking
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.store.AccountPool
 import java.io.BufferedInputStream
@@ -32,6 +33,8 @@ import org.json.JSONObject
  */
 class GatewayServer(
     private val pool: AccountPool,
+    private val router: Router,
+    private val forwarder: Forwarder,
     private val port: Int = 8790,
     private val bindAddress: String = "127.0.0.1",
     private val apiKey: () -> String = { "" },
@@ -138,8 +141,42 @@ class GatewayServer(
     ) {
         when {
             path == "/v1/chat/completions" && method == "POST" -> {
-                // TODO: 交给 Router + Forwarder
-                writeJson(out, 501, errorJson("not_implemented", "对话功能待实现"))
+                // 解析请求体
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (json == null) {
+                    writeJson(out, 400, errorJson("invalid_request", "请求体不是合法 JSON"))
+                    return
+                }
+                // 取模型名
+                val modelRaw = json.optString("model")
+                if (modelRaw.isEmpty()) {
+                    writeJson(out, 400, errorJson("invalid_request", "缺少 model 字段"))
+                    return
+                }
+                // 会话标识（用于粘性路由）
+                val sessionKey = headers["x-session-id"].orEmpty()
+                // 路由选号
+                val resolution = router.resolve(modelRaw, sessionKey)
+                if (resolution.candidates.isEmpty()) {
+                    writeJson(out, 404, errorJson("model_not_found", "没有渠道提供模型「$modelRaw」"))
+                    return
+                }
+                val account = router.pick(resolution.candidates, sessionKey) ?: run {
+                    writeJson(out, 503, errorJson("no_available_account", "所有账号均不可用"))
+                    return
+                }
+                // 找渠道实现
+                val channel = com.ribbon.gateway.channel.ChannelRegistry.byId(account.provider)
+                    as? com.ribbon.gateway.channel.ChatChannel
+                if (channel == null) {
+                    writeJson(out, 501, errorJson("not_implemented",
+                        "渠道「${account.provider}」不支持对话"))
+                    return
+                }
+                // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
+                runBlocking {
+                    forwarder.forward(channel, account, json, out)
+                }
             }
             path == "/v1/models" && method == "GET" -> {
                 // TODO: 交给 ModelCatalog
