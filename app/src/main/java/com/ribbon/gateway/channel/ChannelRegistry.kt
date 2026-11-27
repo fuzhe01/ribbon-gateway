@@ -41,6 +41,7 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.ZCodeChannel)
         register(com.ribbon.gateway.channel.impl.LobsteraiChannel)
         register(com.ribbon.gateway.channel.impl.QoderChannel)
+        register(com.ribbon.gateway.channel.impl.QwenOfficeChannel)
         register(com.ribbon.gateway.channel.impl.RaccoonChannel)
         register(com.ribbon.gateway.channel.impl.TraeChannel)
         register(com.ribbon.gateway.channel.impl.WorkBuddyChannel)
@@ -54,6 +55,22 @@ object ChannelRegistry {
 
     /** 按 id 查找。找不到返回 null。 */
     fun byId(id: String): Channel? = byId[id]
+
+    /**
+     * 按账号查渠道。
+     *
+     * 旧项目的写法，UI 大量在用（`ChannelRegistry.of(acc)?.supportsCredits`）。
+     * 与 [byId] 的区别只是入参形态，语义一致。
+     */
+    fun of(account: com.ribbon.gateway.store.Account): Channel? = byId[account.provider]
+
+    /**
+     * 按渠道对象查渠道（归一化）。
+     *
+     * 有些调用点手里已经有 Channel 了（如从 `byProvider` 拿的），
+     * 但可能是旧实例。这里按 id 重新查一次，保证拿到的是注册表里的那个。
+     */
+    fun of(channel: Channel): Channel? = byId[channel.id]
 
     /** 列出所有已注册渠道。 */
     fun all(): List<Channel> = byId.values.sortedBy { it.id }
