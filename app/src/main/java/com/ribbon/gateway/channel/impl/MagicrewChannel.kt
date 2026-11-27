@@ -24,16 +24,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 /**
- * Magicrew（超级麦吉）。
+ * Magicrew（超级麦吉），国内站。
  *
- * ## 端点（对照 channel-roster.ts）
- * - 域名：`letsmagic.cn`（国内）/ `magicrew.ai`（国际）
- * - 登录：网页登录
- * - 额度：积分，每日登录可领
+ * 登录方式：网页登录（BROWSER）。
+ * 依据：pack.js 无 magicrew 模块（全文件 0 命中，其余渠道均有
+ * `// vendor/channel-pack/src/<渠道>-auth.ts` 标记），无 OAuth loopback
+ * 或 cookie 通道证据；唯一事实源是 channel-roster.ts:195 login:'browser'。
  *
- * ## 说明
- * pack.js 里没有完整实现，只有 roster 元数据。按 OpenAI 兼容协议做基础实现。
- * 实际端点路径待实测确认。
+ * 端点：`letsmagic.cn/v1/chat/completions`，OpenAI 兼容，流式。
+ * 额度/签到：roster 标 credits { claim:true, unit:'积分' } 且「每日登录可领积分」，
+ * 无端点，返回 null，不编造。
  */
 object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
 
@@ -55,6 +55,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val displayName = "超级麦吉"
     override val vendor = "Magicrew · 国内"
     override val brandColor = 0xFF7C5CFF
+    override val region = Channel.Region.CN
     override val loginKind = Channel.LoginKind.BROWSER
 
     /** 主域名。可调参。 */
