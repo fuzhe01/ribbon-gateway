@@ -45,7 +45,32 @@ import org.json.JSONObject
  * - 旧项目（`CodeArtsClient.kt`）1886 行，签名、登录、续期、对话、签到混在一起
  * - 这里拆成四个部分：对话、账号信息、签到、模型表（模型表在另一个文件）
  */
-object CodeArtsChannel : Channel, ChatChannel, CredentialChannel {
+object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
+    com.ribbon.gateway.channel.ChannelWithCapabilities {
+
+    override val capabilities = com.ribbon.gateway.channel.ChannelCapabilities(
+        checkin = com.ribbon.gateway.channel.CheckinCapability(
+            daily = true,
+            repeatable = false,
+            activityScoped = true,  // 活动按账号灰度下发
+            autoDailyGrant = false,
+            claimableTasks = true,  // 有任务中心
+        ),
+        refresh = com.ribbon.gateway.channel.RefreshCapability(
+            supported = true,
+            oneShot = true,         // refresh_token 一次性
+            lifespanMs = 2 * 3600_000L,  // 2 小时
+            renewAtPercent = 50,
+            mode = com.ribbon.gateway.channel.RefreshCapability.RefreshMode.STS,
+        ),
+        supportsCredits = true,
+        supportsModelList = true,
+        supportsStreaming = true,
+        supportsTools = true,
+        supportsImages = false,
+        supportsReasoningEffort = false,
+        stickySession = true,       // 会话按账号隔离
+    )
 
     override val id = "codearts"
     override val displayName = "CodeArts"
