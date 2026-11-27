@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.channel.impl.DumateChannel
+import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
 import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.ui.core.ChText
@@ -59,6 +60,7 @@ fun AutomationPage(
         when (channelId) {
             "buddy" -> BuddyAutomation(accounts)
             "dumate" -> DumateAutomation(accounts)
+            "raccoon" -> RaccoonAutomation(accounts)
             else -> EmptyBlock("该渠道暂无活动任务")
         }
     }
@@ -264,4 +266,115 @@ private fun DumateAutomation(accounts: List<Account>) {
             }
         }
     }
+}
+
+/**
+ * Raccoon 新用户任务：桌面端与移动端登录奖励。
+ */
+@Composable
+private fun RaccoonAutomation(accounts: List<Account>) {
+    val scope = rememberCoroutineScope()
+    val ch = remember { ChannelRegistry.byId("raccoon") as? RaccoonChannel }
+    var tasks by remember { mutableStateOf<List<RaccoonChannel.LoginTask>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+
+    val acc = accounts.firstOrNull()
+
+    suspend fun reload() {
+        if (ch == null || acc == null) return
+        busy = true
+        message = "查询中…"
+        val list = ch.fetchLoginTasks(acc)
+        tasks = list.orEmpty()
+        message = when {
+            list == null -> "查询失败：" + ch.lastTaskError
+            tasks.all { it.claimed } -> "全部已领取"
+            else -> tasks.count { !it.claimed }.toString() + " 个可领取"
+        }
+        busy = false
+    }
+
+    LaunchedEffect(acc) { reload() }
+
+    if (acc == null) {
+        EmptyBlock("该渠道没有账号，请先登录")
+        return
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(WbTheme.dimens.md),
+        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+    ) {
+        item {
+            ChCard {
+                ChText(text = message, weight = FontWeight.Medium)
+            }
+        }
+        items(tasks) { t ->
+            ChCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        ChText(text = taskTitle(t.key), weight = FontWeight.Medium)
+                        ChText(
+                            text = if (t.claimed) {
+                                "已领取"
+                            } else {
+                                "+" + t.points + " 积分"
+                            },
+                            style = WbTheme.type.caption,
+                            color = if (t.claimed) {
+                                WbTheme.colors.textSecondary
+                            } else {
+                                WbTheme.colors.textPrimary
+                            },
+                        )
+                    }
+                    if (!t.claimed) {
+                        ChTextButton(
+                            text = "领取",
+                            tone = ChTone.ACCENT,
+                            enabled = !busy,
+                            bold = true,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    val platform = if (t.key.startsWith("mobile")) {
+                                        "mobile"
+                                    } else {
+                                        "desktop"
+                                    }
+                                    val r = ch?.claimLoginReward(acc, platform)
+                                    message = when (r) {
+                                        is com.ribbon.gateway.channel.CheckinResult.Claimed ->
+                                            "领取成功，获得 " + r.credit.toInt() + " 积分"
+                                        is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed ->
+                                            "已经领过了"
+                                        is com.ribbon.gateway.channel.CheckinResult.NotEligible ->
+                                            "该任务还不满足条件"
+                                        is com.ribbon.gateway.channel.CheckinResult.Failed ->
+                                            "领取失败：" + r.message
+                                        null -> "领取失败"
+                                    }
+                                    busy = false
+                                    reload()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 任务 key 转中文名。 */
+private fun taskTitle(key: String): String = when (key) {
+    "register_pack" -> "注册奖励"
+    "desktop_login" -> "桌面端登录"
+    "mobile_login" -> "移动端登录"
+    "active_7d" -> "连续活跃 7 天"
+    "first_payment" -> "首次付费"
+    else -> key
 }
