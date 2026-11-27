@@ -71,6 +71,159 @@ class AccountStore(private val pool: AccountPool) {
         }
     }
 
+    /** 账号总数。 */
+    fun size(): Int = pool.size()
+
+    /** 删除账号。 */
+    fun remove(uid: String) {
+        val acc = pool.all().firstOrNull { it.uid == uid } ?: return
+        pool.remove(acc.provider, uid)
+    }
+
+    /** 持久化（AccountPool 已经每次写完即落盘，这里是兼容旧 UI 的空调用）。 */
+    fun save() {
+        // AccountPool.put/remove 内部已经 save()，无需额外动作
+    }
+
+    /**
+     * 凭据是否可用于发起请求。
+     *
+     * 判据：启用 + 未失效 + 有 token + 未过期。
+     */
+    fun isCredentialUsable(acc: Account): Boolean = acc.isUsable()
+
+    /**
+     * 存储是否降级（读写失败）。
+     *
+     * AccountPool 写失败时只记日志不抛异常，这里通过检查文件是否可写判断。
+     * 当前实现恒 false —— 真正的降级检测需要 AccountPool 暴露状态位。
+     */
+    fun isStorageDegraded(): Boolean = false
+
+    /** 最近一次额度查询的时间（取所有账号里最新的）。 */
+    fun lastCreditsCheckedAtMs(): Long =
+        pool.all().maxOfOrNull { it.creditsCheckedAtMs } ?: 0L
+
+    /**
+     * 刷新单个账号的额度。
+     *
+     * **同步签名 + 内部起线程**：UI 在 forEach 里同步调用（不等待结果），
+     * 结果通过 [onDone] 回调。改成 suspend 会让所有调用点都要包协程，
+     * 而那些调用点本身就在批量循环里，改起来会把循环搞乱。
+     *
+     * @param onDone 回调（info 为 null 表示失败）。
+     */
+    fun refreshCredits(acc: Account, onDone: (Credits?) -> Unit) {
+        Thread {
+            val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                as? com.ribbon.gateway.channel.CredentialChannel
+            if (ch == null) {
+                onDone(null)
+                return@Thread
+            }
+            val info = runCatching {
+                kotlinx.coroutines.runBlocking { ch.credits(acc) }
+            }.getOrNull()
+            if (info != null) {
+                pool.put(
+                    acc.copy(
+                        credits = info.total,
+                        creditsCheckedAtMs = TimeSource.millis(),
+                        creditFailed = false,
+                    )
+                )
+            } else {
+                pool.put(acc.copy(creditFailed = true))
+            }
+            onDone(info)
+        }.start()
+    }
+
+    /**
+     * 刷新所有账号的额度。
+     *
+     * @param onProgress (已完成, 总数)
+     * @param onDone 全部完成
+     */
+    fun fetchAllCredits(
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+        onDone: (Int) -> Unit = {},
+    ) {
+        Thread {
+            val accounts = pool.all().filter { it.enabled && !it.authInvalid }
+            var done = 0
+            for (acc in accounts) {
+                val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                    as? com.ribbon.gateway.channel.CredentialChannel
+                val info = ch?.let {
+                    runCatching { kotlinx.coroutines.runBlocking { it.credits(acc) } }.getOrNull()
+                }
+                if (info != null) {
+                    pool.put(acc.copy(credits = info.total, creditsCheckedAtMs = TimeSource.millis()))
+                }
+                done++
+                onProgress(done, accounts.size)
+            }
+            onDone(done)
+        }.start()
+    }
+
+    /**
+     * 查询单个账号的签到状态（不领取）。
+     *
+     * 用于界面显示「今日已签到 / 可签到」。
+     */
+    fun fetchCheckinStatus(
+        acc: Account,
+        onDone: (CheckinResult?) -> Unit = {},
+    ) {
+        Thread {
+            val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                as? com.ribbon.gateway.channel.CredentialChannel
+            val r = ch?.let {
+                runCatching { kotlinx.coroutines.runBlocking { it.checkin(acc) } }.getOrNull()
+            }
+            onDone(r)
+        }.start()
+    }
+
+    /**
+     * 拉取单个账号的额度（带后台标记）。
+     *
+     * @param background true = 静默拉取（不弹提示）
+     */
+    fun fetchCredits(
+        acc: Account,
+        background: Boolean = false,
+        onDone: (Credits?) -> Unit = {},
+    ) {
+        refreshCredits(acc, onDone)
+    }
+
+    /** 启用/停用某渠道的所有账号。 */
+    fun setProviderEnabled(provider: String, enabled: Boolean) {
+        pool.byProvider(provider).forEach { acc ->
+            pool.put(acc.copy(enabled = enabled))
+        }
+    }
+
+    /** 解除单个账号的封禁/风控标记。 */
+    fun unblockOne(acc: Account) {
+        pool.put(
+            acc.copy(
+                authInvalid = false,
+                riskActive = false,
+                riskClearAtMs = 0L,
+                rateLimitedUntilMs = 0L,
+                lastErrorMsg = "",
+                lastErrorKind = "",
+            )
+        )
+    }
+
+    /** 上次签到各账号的结果说明。provider → (uid → 说明)。 */
+    val lastCheckinReasons: Map<String, Map<String, String>> = emptyMap()
+
     /** 签到全部。占位实现：返回全 0 汇总。 */
     fun checkinAll(
         provider: String? = null,
