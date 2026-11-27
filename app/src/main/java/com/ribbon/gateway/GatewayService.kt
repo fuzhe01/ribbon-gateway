@@ -31,6 +31,18 @@ object GatewayService {
     /** 网关实例引用（启停用）。 */
     private var gateway: com.ribbon.gateway.server.GatewayServer? = null
 
+    /**
+     * 状态变化监听器。UI 在 DisposableEffect 里 add/remove。
+     *
+     * 状态是全局单例，UI 通过它感知刷新，所以注册也是全局的。
+     */
+    val stateListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
+
+    /** 通知所有监听器状态变了。 */
+    fun notifyStateChanged() {
+        stateListeners.forEach { runCatching { it() } }
+    }
+
     fun attach(runtime: GatewayRuntime, gateway: com.ribbon.gateway.server.GatewayServer) {
         this.runtime = runtime
         this.gateway = gateway
@@ -75,6 +87,32 @@ object GatewayService {
     fun stop(context: Context) {
         gateway?.stop()
         runtime.markStopped()
+        notifyStateChanged()
+    }
+
+    /** 重启网关（先停再起）。 */
+    fun restart(context: Context) {
+        stop(context)
+        start(context)
+    }
+
+    /**
+     * 应用 WiFi 锁设置。
+     *
+     * WiFi 锁是保活手段之一，防止息屏后网关被系统冻结。
+     * 这里只记录设置，实际的锁获取在保活模块里做。
+     */
+    fun applyWifiLockSetting(context: Context, enabled: Boolean) {
+        com.ribbon.gateway.data.KeepAlivePrefs.setBool(
+            context,
+            com.ribbon.gateway.data.KeepAlivePrefs.KEY_WIFI_LOCK,
+            enabled,
+        )
+    }
+
+    /** 清空详情视图缓存（账号详情页切换账号时调用）。 */
+    fun clearDetailViews() {
+        // 当前无缓存，空实现
     }
 
     fun clearLogs() {

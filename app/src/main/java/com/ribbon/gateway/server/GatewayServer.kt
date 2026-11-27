@@ -43,6 +43,61 @@ class GatewayServer(
     companion object {
         /** 请求体上限 32MB。超出直接 413，不读进内存。 */
         const val MAX_BODY_BYTES = 32L * 1024 * 1024
+
+        /** 最大失败重试次数上限。 */
+        const val MAX_ATTEMPTS_LIMIT = 10
+
+        /** 默认请求超时（毫秒）。 */
+        const val DEFAULT_REQUEST_TIMEOUT_MS = 120_000L
+
+        /**
+         * 最大重试次数。从偏好读取，未设时用默认值。
+         *
+         * 与旧项目 GatewayServer 一致：这是**故障转移**时的重试次数，
+         * 不是单次请求的超时。
+         */
+        val maxAttempts: Int
+            get() = com.ribbon.gateway.data.StrategyPrefs.breakerFailureThreshold
+
+        /**
+         * 请求超时（毫秒）。
+         *
+         * 控制单次上游请求的最长等待时间。流式响应不受此约束
+         * （已在 OkHttp 的 readTimeout 里单独设了 60s）。
+         */
+        val requestTimeoutMs: Long
+            get() = com.ribbon.gateway.data.StrategyPrefs.queueTimeoutMs
+
+        /** 保存最大重试次数。 */
+        fun saveMaxAttempts(ctx: android.content.Context, v: Int) {
+            // 写进 StrategyPrefs 的 breaker 阈值
+            com.ribbon.gateway.data.StrategyPrefs.setBreakerThreshold(ctx, v.coerceIn(1, MAX_ATTEMPTS_LIMIT))
+        }
+
+        /** 保存请求超时。 */
+        fun saveRequestTimeout(ctx: android.content.Context, ms: Long) {
+            com.ribbon.gateway.data.StrategyPrefs.setQueueTimeoutSec(ctx, (ms / 1000).coerceAtLeast(1))
+        }
+
+        /** 在途请求快照。 */
+        fun inFlightSnapshot(): List<com.ribbon.gateway.server.InFlight> =
+            runtime.inFlightSnapshot()
+
+        /**
+         * 模型名 → 渠道 id。
+         *
+         * 用于日志页显示请求实际走的渠道。裸名时返回空串（路由时才知道）。
+         */
+        fun providerOfModel(model: String): String {
+            val idx = model.indexOf('/')
+            if (idx > 0) return model.substring(0, idx)
+            return ""
+        }
+
+        /** 清空模型缓存。路由组变更后调用。 */
+        fun invalidateModelsCache() {
+            // 当前 ModelCatalog 无持久缓存，无需清理
+        }
     }
 
     @Volatile private var running = false
