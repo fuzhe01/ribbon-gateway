@@ -56,7 +56,10 @@ class GatewayServer(
          * 按 渠道+模型 分桶：只对声明 serializeUpstream 的渠道生效，
          * 同一渠道同一模型排队，避免撞上游并发限流。
          */
-        private val serialLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+        private val serialLocks =
+            java.util.concurrent.ConcurrentHashMap<
+                String, java.util.concurrent.locks.ReentrantLock
+            >()
 
         fun serializeLockOf(provider: String, model: String): java.util.concurrent.locks.ReentrantLock {
             val key = provider + "/" + model
@@ -298,6 +301,9 @@ class GatewayServer(
                 }
                 // 槽位必须释放，用 finally 保证上游异常/客户端断开都不漏 ——
                 // 漏一次就永久占死一个槽位，跑久了并发上限会归零。
+                // 串行锁的声明必须在 try 之外：Kotlin 的 try 是块作用域，
+                // try 内声明的局部变量在 finally 里不可见。
+                var serialLock: java.util.concurrent.locks.ReentrantLock? = null
                 try {
                     // 找渠道实现
                     val channel = com.ribbon.gateway.channel.ChannelRegistry.byId(account.provider)
@@ -311,7 +317,7 @@ class GatewayServer(
                     // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
                     json.put("model", resolution.model)
                     // 声明串行发车的渠道，同模型必须排队，否则撞上游并发限流
-                    val serialLock = if (channel.serializeUpstream) {
+                    serialLock = if (channel.serializeUpstream) {
                         serializeLockOf(account.provider, resolution.model)
                     } else null
                     serialLock?.lock()

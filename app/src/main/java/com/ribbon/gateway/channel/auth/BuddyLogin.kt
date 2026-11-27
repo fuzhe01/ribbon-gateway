@@ -41,6 +41,12 @@ object BuddyLogin {
         "workbuddy" to "workbuddy-ai",
     )
 
+    /** 没在分派表里的 provider 的兜底值。 */
+    private const val ENDPOINT_DEFAULT = "https://copilot.tencent.com"
+    private const val DOMAIN_DEFAULT = "copilot.tencent.com"
+    private const val UA_DEFAULT = "CodeBuddyIDE/1.106.1"
+    private const val PLATFORM_DEFAULT = "ide"
+
     /** 上游「token 还没好」的业务码。 */
     private const val CODE_TOKEN_NOT_READY = 11217
 
@@ -100,14 +106,14 @@ object BuddyLogin {
 
     /** 取登录 state 与授权地址。 */
     fun fetchState(provider: String): Start {
-        val url = endpointOf(provider) + "/v2/plugin/auth/state?platform=" + PLATFORM
+        val url = endpointOf(provider) + "/v2/plugin/auth/state?platform=" + platformOf(provider)
         val headers = Headers.Builder()
             .add(H_DOMAIN, domainOf(provider))
             .add(H_NO_AUTH, "true")
             .add(H_NO_UID, "true")
             .add(H_NO_ENT, "true")
             .add(H_NO_DEPT, "true")
-            .add("User-Agent", UA)
+            .add("User-Agent", userAgentOf(provider))
             .build()
         val req = Request.Builder()
             .url(url).headers(headers)
@@ -139,7 +145,7 @@ object BuddyLogin {
             "/v2/plugin/auth/token?state=" + enc(state)
         val headers = Headers.Builder()
             .add(H_NO_AUTH, "true")
-            .add("User-Agent", UA)
+            .add("User-Agent", userAgentOf(provider))
             .build()
         val req = Request.Builder().url(url).headers(headers).get().build()
         return try {
@@ -191,7 +197,7 @@ object BuddyLogin {
             .add("Authorization", "Bearer " + token.accessToken)
             .add(H_NO_UID, "true")
             .add(H_NO_ENT, "true")
-            .add("User-Agent", UA)
+            .add("User-Agent", userAgentOf(provider))
             .build()
         val req = Request.Builder().url(url).headers(headers).get().build()
         return try {
@@ -298,6 +304,14 @@ object BuddyLogin {
     }
 
     // ── 内部 ──────────────────────────────────────────────────────────
+
+    /** 按 provider 取平台标识，表里没有用兜底值。 */
+    private fun platformOf(provider: String): String =
+        PLATFORM_BY_PROVIDER[provider] ?: PLATFORM_DEFAULT
+
+    /** 按 provider 取 User-Agent，表里没有用兜底值。 */
+    private fun userAgentOf(provider: String): String =
+        UA_BY_PROVIDER[provider] ?: UA_DEFAULT
 
     private fun endpointOf(provider: String): String =
         ChannelTuning.str(provider, ChannelTuning.K_HOST, ENDPOINT_DEFAULT)
