@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -57,20 +58,49 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val brandColor = 0xFFFF6B00
     override val loginKind = Channel.LoginKind.BROWSER
 
-    // 对照 pack.js MINIMAX.apiHost
-    private const val BASE = "https://agent.minimax.cn"
-    // 对话走 /mavis/api/v1/llm/v1/messages（不是 /v1/chat/completions）
-    private const val EP_CHAT = "/mavis/api/v1/llm/v1/messages"
-    private const val EP_SIGNIN_STATUS = "/minimax-cloud/api/v1/signin/status"
-    private const val EP_SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
+    /** agent 服务域名：对话 / 额度 / 签到都在这。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://agent.minimax.cn")
 
-    /** 续期走 account 域名 + /oauth2/token，不是 agent 域名。 */
-    private const val ACCOUNT_BASE = "https://account.minimax.cn"
-    private const val EP_REFRESH = "/oauth2/token"
-    private const val CLIENT_ID = "mcode-public"
-    private const val SCOPE = "agent.default"
-    private const val AUDIENCE = "agent-backend"
-    private const val EP_CREDIT_DETAILS = "/minimax-cloud/api/v1/credit/details"
+    /** 对话走 /mavis/api/v1/llm/v1/messages（不是 /v1/chat/completions）。 */
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/mavis/api/v1/llm/v1/messages")
+
+    private val EP_SIGNIN_STATUS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
+            "/minimax-cloud/api/v1/signin/status")
+
+    private val EP_SIGNIN_CLAIM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/minimax-cloud/api/v1/signin/claim")
+
+    /**
+     * 续期走 account 域名 + /oauth2/token，**不是 agent 域名**。
+     *
+     * 两个域名必须能各改各的，所以走 authHost 键。
+     */
+    private val ACCOUNT_BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://account.minimax.cn")
+
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/oauth2/token")
+
+    private val CLIENT_ID: String
+        get() = ChannelTuning.str(id, "clientId", "mcode-public")
+
+    private val SCOPE: String
+        get() = ChannelTuning.str(id, "scope", "agent.default")
+
+    private val AUDIENCE: String
+        get() = ChannelTuning.str(id, "audience", "agent-backend")
+
+    private val EP_CREDIT_DETAILS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/minimax-cloud/api/v1/credit/details")
+
+    /** 续期请求的 UA。上游按它判客户端类型。 */
+    private val REFRESH_UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "MiniMaxAgent")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
@@ -79,7 +109,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     )
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$BASE$EP_CHAT"
+        val url = BASE + EP_CHAT
         val raw = body.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
@@ -125,7 +155,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * 响应包在 data 字段里（unwrapEnvelopeData）。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE$EP_CREDIT_DETAILS"
+        val url = BASE + EP_CREDIT_DETAILS
         try {
             val req = Request.Builder()
                 .url(url)
@@ -199,7 +229,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             // ① 查签到状态
             // 参数名是 timezone_id，写错会返回 status_code 1406010011
             // "invalid timezone_id"（HTTP 仍是 200，容易误判成签到不可用）
-            val statusUrl = "$BASE$EP_SIGNIN_STATUS?timezone_id=" + timezoneId()
+            val statusUrl = BASE + EP_SIGNIN_STATUS + "?timezone_id=" + timezoneId()
             val statusReq = Request.Builder()
                 .url(statusUrl)
                 .headers(headers(account).toHeaders())
@@ -234,7 +264,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             }
 
             // ② 领取
-            val claimUrl = "$BASE$EP_SIGNIN_CLAIM?timezone_id=" + timezoneId()
+            val claimUrl = BASE + EP_SIGNIN_CLAIM + "?timezone_id=" + timezoneId()
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(headers(account).toHeaders())
@@ -310,12 +340,12 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
 
         val req = Request.Builder()
-            .url("$ACCOUNT_BASE$EP_REFRESH")
+            .url(ACCOUNT_BASE + EP_REFRESH)
             .headers(
                 mapOf(
                     "Accept" to "application/json",
                     "Content-Type" to "application/x-www-form-urlencoded",
-                    "User-Agent" to "MiniMaxAgent",
+                    "User-Agent" to REFRESH_UA,
                 ).toHeaders()
             )
             .post(form.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
