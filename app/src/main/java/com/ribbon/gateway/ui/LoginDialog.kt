@@ -185,20 +185,40 @@ private fun saveAccount(context: android.content.Context, account: Account) {
     RLog.i("Login", "${account.provider} 账号已保存：${account.uid}")
 }
 
-/** 发送短信验证码。渠道没实现时返回失败。 */
+/**
+ * 取渠道的短信登录实现。
+ *
+ * 渠道实现了 [com.ribbon.gateway.channel.auth.SmsProtocol] 才支持短信登录。
+ * 没实现的给出明确提示，不静默失败。
+ */
+private fun smsProtocolOf(channel: Channel): com.ribbon.gateway.channel.auth.SmsProtocol? =
+    channel as? com.ribbon.gateway.channel.auth.SmsProtocol
+
+/** 发送短信验证码。 */
 private fun sendSmsCode(channel: Channel, phone: String) {
-    // TODO: 渠道实现 sendSmsCode
-    RLog.w("Login", "${channel.id} 短信登录未实现")
+    val proto = smsProtocolOf(channel)
+    if (proto == null) {
+        error("${channel.displayName} 暂不支持短信登录，请改用浏览器登录")
+    }
+    kotlinx.coroutines.runBlocking { proto.sendCode(phone) }
 }
 
-/** 提交短信验证码登录。渠道没实现时返回失败。 */
+/** 提交短信验证码登录，返回凭据。 */
 private fun submitSmsLogin(channel: Channel, phone: String, code: String): String {
-    // TODO: 渠道实现 submitSmsLogin
-    error("${channel.id} 短信登录未实现")
+    val proto = smsProtocolOf(channel)
+        ?: error("${channel.displayName} 暂不支持短信登录，请改用浏览器登录")
+    return kotlinx.coroutines.runBlocking { proto.submit(phone, code) }
 }
 
-/** 启动设备码登录。渠道没实现时返回失败。 */
+/**
+ * 启动设备码登录。
+ *
+ * 返回 (用户码, 轮询函数)。
+ *
+ * 渠道需要实现 [com.ribbon.gateway.channel.auth.DeviceCodeProtocol]。
+ */
 private fun startDeviceCode(channel: Channel): Pair<String, () -> Result<String?>> {
-    // TODO: 渠道实现 startDeviceCode
-    error("${channel.id} 设备码登录未实现")
+    val proto = channel as? com.ribbon.gateway.channel.auth.DeviceCodeProtocol
+        ?: error("${channel.displayName} 暂不支持设备码登录，请改用浏览器登录")
+    return kotlinx.coroutines.runBlocking { proto.start() }
 }

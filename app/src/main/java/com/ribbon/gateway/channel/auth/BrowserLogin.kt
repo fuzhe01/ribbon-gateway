@@ -191,3 +191,24 @@ interface SmsProtocol {
     /** 提交验证码，返回凭据。失败抛异常。 */
     suspend fun submit(phone: String, code: String): String
 }
+
+/**
+ * 设备码登录协议。
+ *
+ * 渠道实现 [start] 返回「用户码 + 轮询函数」：
+ * - 用户码显示给用户，让他在别处输入
+ * - 轮询函数被 UI 反复调用，拿到凭据时返回非 null
+ *
+ * 为什么用「返回闭包」而不是「一次性拿结果」：
+ * 设备码登录是异步的，用户可能在任意时刻完成输入。
+ * 轮询函数让 UI 自己控制节奏（Compose 的 LaunchedEffect 里跑）。
+ */
+interface DeviceCodeProtocol {
+    /**
+     * 启动设备码流程。
+     *
+     * @return (用户码, 轮询函数)。轮询函数返回 null 表示还没好，
+     *         返回非 null 表示拿到凭据。
+     */
+    suspend fun start(): Pair<String, () -> Result<String?>>
+}
