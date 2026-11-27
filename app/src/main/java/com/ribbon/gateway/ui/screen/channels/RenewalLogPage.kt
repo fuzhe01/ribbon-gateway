@@ -66,7 +66,7 @@ private fun jwtIatMs(token: String): Long {
 }
 
 private fun lifespanSummary(
-    list: List<com.ribbon.gateway.data.Account>,
+    list: List<com.ribbon.gateway.store.Account>,
     now: Long,
 ): String {
     val spans = list.mapNotNull { a ->
@@ -94,7 +94,7 @@ private fun lifespanSummary(
 }
 
 private fun earliestSummary(
-    list: List<com.ribbon.gateway.data.Account>,
+    list: List<com.ribbon.gateway.store.Account>,
     now: Long,
     fmtLeft: (Long?) -> String,
     fmtAbs: (Long?) -> String,
@@ -110,7 +110,7 @@ private fun earliestSummary(
  * 取该渠道 refreshExpiresAtMs>0 的最早一个；全 0 如实说上游不告知，不拿 access 顶替。
  */
 private fun refreshTicketSummary(
-    list: List<com.ribbon.gateway.data.Account>,
+    list: List<com.ribbon.gateway.store.Account>,
     now: Long,
     fmtLeft: (Long?) -> String,
     fmtAbs: (Long?) -> String,
@@ -122,7 +122,7 @@ private fun refreshTicketSummary(
 }
 
 private fun nextRenewSummary(
-    list: List<com.ribbon.gateway.data.Account>,
+    list: List<com.ribbon.gateway.store.Account>,
     now: Long,
     policy: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability,
     lastBatch: com.ribbon.gateway.data.RenewBatch,

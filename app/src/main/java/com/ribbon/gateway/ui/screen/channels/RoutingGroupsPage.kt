@@ -44,7 +44,7 @@ import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.store.GroupMember
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.store.RoutingGroup
-import com.ribbon.gateway.data.RoutingGroups
+import com.ribbon.gateway.store.RoutingGroups
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.Dispatchers
@@ -1150,8 +1150,8 @@ private fun saveMembers(
  */
 private suspend fun loadOneChannel(
     provider: String,
-    list: List<com.ribbon.gateway.data.Account>,
-    store: com.ribbon.gateway.data.AccountStore,
+    list: List<com.ribbon.gateway.store.Account>,
+    store: com.ribbon.gateway.store.AccountStore,
 ): Quad<Pair<String, LinkedHashMap<String, ModelCatalog.Entry>>?, LinkedHashMap<String, ModelCatalog.Entry>?, String?, String?> {
     var okName: String? = null
     var okModels: LinkedHashMap<String, ModelCatalog.Entry>? = null

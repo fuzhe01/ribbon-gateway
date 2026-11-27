@@ -57,7 +57,16 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val loginKind = Channel.LoginKind.DEVICE_CODE
     override val defaultModel = "qoder-default"
 
+    /** 对话网关。 */
     private const val BASE = "https://gateway.qoder.com.cn"
+
+    /**
+     * SASH 接口域名。
+     *
+     * **与对话网关不同**：额度查询和活动/签到都走 `qoder.com.cn`，
+     * 不是 `gateway.qoder.com.cn`。实测抓包确认。
+     */
+    private const val SASH = "https://qoder.com.cn"
     private const val EP_CHAT = "/v1/chat/completions"
 
     private fun headers(account: Account): Map<String, String> = mapOf(
@@ -110,7 +119,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /**
      * 额度查询。
      *
-     * 端点：GET https://gateway.qoder.com.cn/sash/api/v2/me/usage
+     * 端点：GET https://qoder.com.cn/sash/api/v2/me/usage
      *
      * 响应结构：
      * - `displayMode == "enterprise"` → 企业号不提供额度，返回 null
@@ -121,7 +130,7 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      * 每个 quota 字段含 total / used / remaining / unit。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/sash/api/v2/me/usage"
+        val url = "$SASH/sash/api/v2/me/usage"
         try {
             val req = Request.Builder()
                 .url(url)
@@ -181,14 +190,14 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /**
      * 每日签到。
      *
-     * 端点：GET https://gateway.qoder.com.cn/sash/api/v1/me/campaigns
+     * 端点：GET https://qoder.com.cn/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT
      * 流程：查活动列表 → 找 actionType=="CLAIM_BENEFIT" 且 claimStatus=="CLAIMABLE" 的 → 领取
      *
      * ✅ 这是每日 100 Credits 的来源（roster 里 credits.claim=true）。
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
-            val listUrl = "$BASE/sash/api/v1/me/campaigns"
+            val listUrl = "$SASH/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT"
             val listReq = Request.Builder()
                 .url(listUrl)
                 .headers(creditsHeaders(account).toHeaders())
@@ -206,25 +215,27 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             val campaigns = o.optJSONArray("campaigns") ?: o.optJSONArray("data")
                 ?: return@withContext CheckinResult.NotEligible("无活动列表")
 
-            var claimable: JSONObject? = null
+            // 顶层 claimable 是服务端算好的汇总（实测与逐条判断一致），
+            // 但逐条扫描仍要做 —— 活动列表里可能同时有多个 CLAIM_BENEFIT。
+            var target: JSONObject? = null
             var alreadyClaimed = false
             for (i in 0 until campaigns.length()) {
                 val c = campaigns.optJSONObject(i) ?: continue
                 if (c.optString("actionType") != "CLAIM_BENEFIT") continue
                 when (c.optString("claimStatus")) {
-                    "CLAIMABLE" -> if (claimable == null) claimable = c
-                    "CLAIMED" -> alreadyClaimed = true
+                    "CLAIMABLE", "AVAILABLE" -> if (target == null) target = c
+                    "CLAIMED", "CONFIRMED" -> alreadyClaimed = true
                 }
             }
-            if (claimable == null) {
+            if (target == null) {
                 return@withContext if (alreadyClaimed) CheckinResult.AlreadyClaimed
                 else CheckinResult.NotEligible("当前无可领取活动")
             }
 
             // 领取
-            val campaignId = claimable.optString("id").ifEmpty { claimable.optString("campaignId") }
-            if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 id")
-            val claimUrl = "$BASE/sash/api/v1/me/campaigns/$campaignId/claim"
+            val campaignId = target.optString("campaignId").ifEmpty { target.optString("id") }
+            if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 campaignId")
+            val claimUrl = "$SASH/sash/api/v1/me/campaigns/$campaignId/claim"
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(creditsHeaders(account).toHeaders())
