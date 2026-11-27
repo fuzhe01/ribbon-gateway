@@ -446,8 +446,11 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                     onClick = {
                         renewing = true
                         scope.launch {
+                            // 用 Blocking 版：外面已经在 IO 协程里，
+                            // 且这里必须拿到准确成功数才好报 toast
                             val ok = withContext(Dispatchers.IO) {
-                                runCatching { store.renewChannelNow(channelId) }.getOrDefault(0)
+                                runCatching { store.renewChannelNowBlocking(channelId) }
+                                    .getOrDefault(0)
                             }
                             renewing = false
                             refreshTick++

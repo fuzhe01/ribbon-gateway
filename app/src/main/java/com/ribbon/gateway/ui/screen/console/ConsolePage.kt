@@ -158,8 +158,11 @@ class ConsolePage(
                 store.isCredentialUsable(it) &&
                 ChannelRegistry.byId(it.provider) != null
         }
+        // 旧项目用 AccountStore.Status.UNKNOWN 表示「还没探测过」。
+        // 新架构没有这个枚举：失败分类在 Account.lastErrorKind，
+        // 「从没探测过」等价于「没有任何错误分类且从没查到过额度」。
         val allUnknown = accounts.isNotEmpty() &&
-            accounts.all { it.status == Account.Status.UNKNOWN }
+            accounts.all { it.lastErrorKind == null && it.creditsCheckedAtMs == 0L }
 
         // 今日维度唯一来源：DailyLogStore.rangeStats(1)。
         // 与 LogsPage（StatCard）和 MorePage 用同一个入口，不在这里另算一套
@@ -286,9 +289,9 @@ class ConsolePage(
                         inTokens = GatewayService.inTokens,
                         outTokens = GatewayService.outTokens,
                         cachedTokens = GatewayService.cachedTokens,
-                        cachedSamples = GatewayService.cachedSamples,
+                        cachedSamples = GatewayService.cachedSamples.size.toLong(),
                         todayTokens = GatewayService.todayTokens,
-                        samples = GatewayService.tokenSamples,
+                        samples = GatewayService.tokenSamples.size.toLong(),
                     )
                 }
 

@@ -325,23 +325,84 @@ class AccountStore(
      * **同步 + 内部起线程**，与 [refreshCredits] 同口径：
      * UI 在按钮回调里直接调，不想等结果。
      */
-    fun renewChannelNow(provider: String): Int {
-        val accounts = pool.byProvider(provider)
-            .filter { it.enabled && !it.authInvalid && it.refreshToken.isNotEmpty() }
+    /**
+     * 手动续期一个渠道的所有账号。
+     *
+     * 内部起线程（UI 在按钮回调里直接调），与 [refreshCredits] 同口径。
+     * 实际续期走 [renewOne] —— 与自动续期**共用同一份逻辑**，
+     * 避免「手动能续、自动不能续」或两处行为不一致。
+     *
+     * @return 立即返回本次尝试的账号数；成功数通过 [onDone] 回调。
+     *         需要同步拿结果时用 [renewChannelNowBlocking]。
+     */
+    fun renewChannelNow(provider: String, onDone: (Int) -> Unit = {}): Int {
+        val accounts = renewTargets(provider)
+        if (accounts.isEmpty()) {
+            onDone(0)
+            return 0
+        }
+        Thread {
+            var ok = 0
+            for (acc in accounts) {
+                if (renewOne(acc) != null) ok++
+            }
+            onDone(ok)
+        }.start()
+        return accounts.size
+    }
+
+    /**
+     * 同步版：阻塞直到全部续完，返回成功数。
+     *
+     * 给「必须在拿到结果后再继续」的场景用（如 UI 弹 toast 报准确数字）。
+     * 内部用 runBlocking 包 suspend，调用方请确保不在主线程。
+     */
+    fun renewChannelNowBlocking(provider: String): Int {
+        val accounts = renewTargets(provider)
         if (accounts.isEmpty()) return 0
         var ok = 0
         for (acc in accounts) {
-            val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
-                as? com.ribbon.gateway.channel.CredentialChannel ?: continue
-            val renewed = runCatching {
-                kotlinx.coroutines.runBlocking { ch.refresh(acc) }
+            val r = runCatching {
+                kotlinx.coroutines.runBlocking { renewOne(acc) }
             }.getOrNull()
-            if (renewed != null) {
-                pool.put(renewed)
-                ok++
-            }
+            if (r != null) ok++
         }
         return ok
+    }
+
+    /** 该渠道下可续期的账号。手动与自动共用这个筛选口径。 */
+    private fun renewTargets(provider: String): List<Account> =
+        pool.byProvider(provider).filter { canRenew(it) }
+
+    /**
+     * 单账号续期 —— **手动与自动的唯一实现**。
+     *
+     * 成功时把新凭据写回池子并返回；失败时抛出 [com.ribbon.gateway.channel.RefreshFailure]
+     * 让调用方按类型决定重试策略（自动续期要用）。
+     *
+     * 手动续期不想让异常冒到 UI，用 [renewChannelNowBlocking] 包一层 runCatching。
+     */
+    suspend fun renewOne(acc: Account): Account? {
+        if (!canRenew(acc)) return null
+        val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+            as? com.ribbon.gateway.channel.CredentialChannel ?: return null
+        val renewed = ch.refresh(acc) ?: return null
+        pool.put(renewed)
+        return renewed
+    }
+
+    /**
+     * 账号是否可续期。
+     *
+     * 三条都要满足：
+     * 1. 启用且凭据未标失效
+     * 2. 有 refresh_token（部分渠道靠 cookie，也算）
+     * 3. 渠道声明支持续期
+     */
+    fun canRenew(acc: Account): Boolean {
+        if (!acc.enabled || acc.authInvalid) return false
+        if (acc.refreshToken.isEmpty() && acc.accessToken.isEmpty()) return false
+        return supportsRefresh(acc)
     }
 
     // ── 自动续期 ──────────────────────────────────────────────────────
@@ -379,14 +440,12 @@ class AccountStore(
         s = com.ribbon.gateway.core.RefreshScheduler(
             scope = scope,
             onRefresh = { uid ->
-                // 按 uid 找到账号，调渠道的 refresh
+                // 按 uid 找到账号，走与手动续期同一个 renewOne
                 val acc = pool.all().firstOrNull { it.uid == uid } ?: return@RefreshScheduler
-                val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
-                    as? com.ribbon.gateway.channel.CredentialChannel ?: return@RefreshScheduler
-                val renewed = ch.refresh(acc)
+                val renewed = renewOne(acc)
                 if (renewed != null) {
-                    pool.put(renewed)
-                    // 续期成功后重新武装下一次 —— 新凭据有新到期时间
+                    // 续期成功后重新武装下一次 —— 新凭据有新到期时间。
+                    // 不重新 arm 就只续一次，之后凭据还是会过期。
                     s.arm(uid, renewed.expiresAtMs)
                 }
             },
@@ -398,8 +457,7 @@ class AccountStore(
         // 挂载所有可续期账号
         var armed = 0
         for (acc in pool.all()) {
-            if (!acc.enabled || acc.authInvalid) continue
-            if (acc.refreshToken.isEmpty() && !supportsRefresh(acc)) continue
+            if (!canRenew(acc)) continue
             val exp = acc.expiresAtMs
             if (exp <= 0) continue
             s.arm(acc.uid, exp)

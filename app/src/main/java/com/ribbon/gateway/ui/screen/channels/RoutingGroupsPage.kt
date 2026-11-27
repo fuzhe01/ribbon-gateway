@@ -291,7 +291,9 @@ private fun GroupDetailScreen(
         RoutingGroups.previewOrder(group)
     }
     val currentMembers = group.members.associateBy { it.key }
-    val ordered = previewed.mapNotNull { currentMembers[it.key] }
+    // previewed 是 List<String>（模型 key 列表），直接用字符串当 map 的键；
+    // 原来写 it.key 是把它当 GroupMember 了，类型不匹配。
+    val ordered = previewed.mapNotNull { currentMembers[it] }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
