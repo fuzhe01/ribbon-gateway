@@ -63,6 +63,13 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     private const val EP_CHAT = "/mavis/api/v1/llm/v1/messages"
     private const val EP_SIGNIN_STATUS = "/minimax-cloud/api/v1/signin/status"
     private const val EP_SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
+
+    /** 续期走 account 域名 + /oauth2/token，不是 agent 域名。 */
+    private const val ACCOUNT_BASE = "https://account.minimax.cn"
+    private const val EP_REFRESH = "/oauth2/token"
+    private const val CLIENT_ID = "mcode-public"
+    private const val SCOPE = "agent.default"
+    private const val AUDIENCE = "agent-backend"
     private const val EP_CREDIT_DETAILS = "/minimax-cloud/api/v1/credit/details"
 
     private fun headers(account: Account): Map<String, String> = mapOf(
@@ -264,6 +271,91 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             .format(java.util.Date(ms))
     }.getOrDefault("")
+
+    /**
+     * 续期。
+     *
+     * 端点：`POST https://account.minimax.cn/oauth2/token`
+     *
+     * **注意域名是 account 不是 agent** —— 续期在账号服务上，
+     * 额度/签到/对话在 agent 服务上。
+     *
+     * 请求是 form-urlencoded（不是 JSON）：
+     * ```
+     * grant_type=refresh_token&refresh_token=xxx
+     * &client_id=mcode-public&scope=agent.default&audience=agent-backend
+     * ```
+     *
+     * 响应：`{access_token, refresh_token, expires_in}`
+     *
+     * ## refresh_token 一次性
+     * 提交即作废。但**不能在发请求前就标记已消耗** ——
+     * 连接超时/网络抖动时票根本没发出去，也就没被消耗。
+     * 只有拿到响应后才算提交成功。
+     */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val rt = account.refreshToken
+        if (rt.isEmpty()) {
+            RLog.w("MiniMax", "无 refresh_token，跳过续期")
+            return@withContext null
+        }
+        val form = listOf(
+            "grant_type" to "refresh_token",
+            "refresh_token" to rt,
+            "client_id" to CLIENT_ID,
+            "scope" to SCOPE,
+            "audience" to AUDIENCE,
+        ).joinToString("&") { (k, v) ->
+            k + "=" + java.net.URLEncoder.encode(v, "UTF-8")
+        }
+
+        val req = Request.Builder()
+            .url("$ACCOUNT_BASE$EP_REFRESH")
+            .headers(
+                mapOf(
+                    "Accept" to "application/json",
+                    "Content-Type" to "application/x-www-form-urlencoded",
+                    "User-Agent" to "MiniMaxAgent",
+                ).toHeaders()
+            )
+            .post(form.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            // 网络失败：票没发出去，可重试
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+
+        if (code == 401 || code == 403) {
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("续期被拒 HTTP " + code)
+        }
+        if (code !in 200..299) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+        val newAccess = o.optString("access_token")
+        if (newAccess.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
+        }
+        val expiresIn = o.optLong("expires_in", 0L)
+        account.copy(
+            accessToken = newAccess,
+            refreshToken = o.optString("refresh_token").ifEmpty { rt },
+            expiresAtMs = if (expiresIn > 0) {
+                TimeSource.millis() + expiresIn * 1000
+            } else {
+                account.expiresAtMs
+            },
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
 
     /** 本地时区 ID（MiniMax 签到接口要带时区，否则按 UTC 算日期）。 */
     private fun timezoneId(): String = java.util.TimeZone.getDefault().id
