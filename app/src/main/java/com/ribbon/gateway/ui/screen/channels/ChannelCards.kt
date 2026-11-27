@@ -351,8 +351,19 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
     if (d != null) {
         val usable = d.packages.filter { it.remaining > 0 }
         val poolLeft = d.packages.sumOf { it.remaining }
+        // 分项展示比只给合计信息量大：
+        // Qoder 这类渠道套餐和资源包是两套额度，套餐用完（0/300）但资源包还有
+        // 175 时，只显示「175」用户不知道自己下周套餐会恢复，
+        // 显示「资源包 175/400 · 套餐 0/300」才说得清。
         val note = when {
-            usable.size == 1 -> usable[0].name
+            d.packages.size == 1 -> {
+                val p0 = d.packages[0]
+                p0.name + " " + chNum(p0.remaining) + "/" + chNum(p0.total)
+            }
+            usable.size == 1 -> {
+                val p0 = usable[0]
+                p0.name + " " + chNum(p0.remaining) + "/" + chNum(p0.total)
+            }
             usable.isNotEmpty() -> usable.size.toString() + " 个可用套餐"
             d.packages.isEmpty() -> ""
             poolLeft > 0 -> "本期额度已用尽"

@@ -334,6 +334,22 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             val gained = claimO.optJSONObject("benefit")?.optDouble("amount", 0.0) ?: 0.0
+
+            // 标记站内信已读（实测 POST 返回 204）。
+            // **失败不影响签到结果** —— 这只是消红点，
+            // 拿它把「签到成功」变成「签到失败」是错的。
+            runCatching {
+                val readUrl = "$SASH/sash/api/v1/me/notifications/" + campaignId + "/read"
+                val readReq = Request.Builder()
+                    .url(readUrl)
+                    .headers(sashHeaders(account, CLIENT_TYPE_CAMPAIGN).toHeaders())
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+                Http.client.newCall(readReq).execute().close()
+            }.onFailure {
+                RLog.w("Qoder", "标记通知已读失败，不影响签到：" + it.message)
+            }
+
             CheckinResult.Claimed(credit = gained, unit = "credits")
         } catch (e: Exception) {
             RLog.e("Qoder", "签到失败", e)
