@@ -13,6 +13,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.ui.screen.channels.ChTextButton
 
 /**
  * 从 URL 取 host。
@@ -353,5 +354,84 @@ fun BusyLoginPanel(title: String, status: String) {
         title = { Text(title) },
         text = { Text(status, style = MaterialTheme.typography.bodyMedium) },
         confirmButton = {},
+    )
+}
+
+/**
+ * 账号密码登录面板。
+ *
+ * 只给支持密码换票的渠道用（monkeycode）。密码只进请求体，
+ * 不写日志、不进错误消息。
+ */
+@Composable
+fun PasswordLoginPanel(
+    channel: Channel,
+    onSubmit: suspend (email: String, password: String) -> Result<com.ribbon.gateway.store.Account>,
+    onResult: (com.ribbon.gateway.store.Account) -> Unit,
+    onDismiss: () -> Unit,
+    /** 提供时显示「改用浏览器登录」，给不想输密码的用户一条退路。 */
+    onUseBrowser: (() -> Unit)? = null,
+) {
+    var email by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("请输入账号和密码") }
+    var statusBad by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("账号登录 ${channel.displayName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = email,
+                    onValueChange = { email = it },
+                    label = { Text("邮箱") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("密码") },
+                    singleLine = true,
+                    visualTransformation =
+                        androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                onUseBrowser?.let {
+                    ChTextButton(
+                        text = "改用浏览器登录",
+                        onClick = it,
+                    )
+                }
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (statusBad) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = email.isNotBlank() && password.isNotEmpty() && !busy,
+                onClick = {
+                    busy = true
+                    status = "正在登录…"
+                    statusBad = false
+                    scope.launch {
+                        onSubmit(email, password)
+                            .onSuccess { onResult(it) }
+                            .onFailure { status = it.message ?: "登录失败"; statusBad = true }
+                        busy = false
+                    }
+                },
+            ) { Text(if (busy) "登录中…" else "登录") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("取消") }
+        },
     )
 }
