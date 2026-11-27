@@ -255,6 +255,12 @@ private fun kaToggleFloating(context: Context, on: Boolean, onVersionBump: () ->
         stToast(context, "已关闭隐形保活")
         return
     }
+    if (!FloatingService.canDrawOverlay(context)) {
+        stToast(context, "请先授予悬浮窗权限")
+        kaOpenOverlaySettings(context)
+        onVersionBump()
+        return
+    }
     val oldIntent = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_FLOATING, false)
     KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_FLOATING, true)
     try {
@@ -286,6 +292,21 @@ private fun KaPermissionGroup(
     onRequestNotifPermission: () -> Unit,
 ) {
     StSection(title = "系统权限") {
+        KaPermRow(
+            title = "悬浮窗权限",
+            hint = "隐形悬浮窗保活的前提；未授予时降级为纯前台服务",
+            badge = if (snap.overlay) "已授权" else "未授权",
+            tone = if (snap.overlay) WbBadgeTone.Ok else WbBadgeTone.Warn,
+            onClick = {
+                if (FloatingService.canDrawOverlay(context)) {
+                    stToast(context, "已授予悬浮窗权限")
+                } else {
+                    kaOpenOverlaySettings(context)
+                }
+                onVersionBump()
+            },
+        )
+        StRowGap()
         KaPermRow(
             title = "忽略电池优化",
             hint = "不放行时系统会在息屏后掐掉后台",
@@ -360,6 +381,7 @@ private class KaSnapshot(
     val battery: Boolean,
     val notif: Boolean,
     val floatingRunning: Boolean,
+    val overlay: Boolean,
     val floatingIntent: Boolean,
 
     val gatewayRunning: Boolean,
@@ -369,7 +391,7 @@ private class KaSnapshot(
     val bootStart: Boolean,
 ) {
     val score: Int
-        get() = listOf(battery, notif, floatingRunning, gatewayRunning).count { it }
+        get() = listOf(overlay, battery, notif, floatingRunning, gatewayRunning).count { it }
 }
 
 private class KaCheck(
@@ -382,7 +404,7 @@ private class KaCheck(
 private fun KaStatusCard(snap: KaSnapshot) {
     val colors = WbTheme.colors
     val score = snap.score
-    // 口径说明：score 只统计下面 4 项基础检查（网关/保活/电池/通知），
+    // 口径说明：score 只统计下面 5 项基础检查（网关/保活/悬浮窗权限/电池/通知），
     // 页面上另有 CPU 唤醒锁、熄屏 WiFi、定时唤醒、自启动管理 4 个开关项，它们是
     // 可选的增强手段，不进这个分数——全关掉也不代表基础保活没配好，
     // 所以文案只说「基础保活」，不把分数说成整页保活的完成度。
@@ -411,6 +433,11 @@ private fun KaStatusCard(snap: KaSnapshot) {
                 else -> "未开"
             },
             ok = snap.floatingRunning,
+        ),
+        KaCheck(
+            label = "悬浮窗权限",
+            state = if (snap.overlay) "已授权" else "未授权",
+            ok = snap.overlay,
         ),
         KaCheck(
             label = "忽略电池优化",
@@ -475,6 +502,7 @@ private fun KaCheckRow(check: KaCheck) {
 private const val KA_POLL_MS = 1200L
 
 private fun readSnapshot(context: Context): KaSnapshot = KaSnapshot(
+    overlay = FloatingService.canDrawOverlay(context),
     battery = kaIgnoringBattery(context),
     notif = kaHasNotificationPermission(context),
     floatingRunning = FloatingService.isRunning,
@@ -485,6 +513,20 @@ private fun readSnapshot(context: Context): KaSnapshot = KaSnapshot(
     alarmTask = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_ALARM_TASK, false),
     bootStart = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_BOOT_START, true),
 )
+
+/** 打开系统的悬浮窗权限页。 */
+private fun kaOpenOverlaySettings(context: Context) {
+    runCatching {
+        context.startActivity(
+            android.content.Intent(
+                android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:${context.packageName}"),
+            ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+    }.onFailure {
+        stToast(context, "打不开悬浮窗设置，请到 系统设置 - 应用 - 特殊权限 里授予")
+    }
+}
 
 private fun kaIgnoringBattery(context: Context): Boolean = try {
     val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager

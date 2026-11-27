@@ -7,30 +7,37 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.graphics.PixelFormat
 import android.os.IBinder
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
 import com.ribbon.gateway.core.RLog
 
 /**
- * 隐形保活服务。
+ * 隐形悬浮窗保活服务。
  *
- * ## 目标
- * 让网关在后台活着，**用户看不到任何悬浮窗**。
+ * ## 为什么需要真悬浮窗
+ * Android 的进程优先级（oom_adj）由系统按「有没有可见窗口」判定：
+ * - 只有前台服务 → `FOREGROUND_APP`，息屏后仍可能被回收
+ * - **有可见 Window** → 优先级再提一档，且系统认为「用户正在看」，
+ *   内存紧张时最后才杀
  *
- * ## 为什么不用悬浮窗
- * 旧项目用可拖动的小球（需要 `SYSTEM_ALERT_WINDOW` 权限，用户得去系统设置手动开），
- * 而且会挡住其他 App 的内容。这套机制的实际体验是「为了保活先折腾权限，
- * 然后屏幕上一直有个东西」。
+ * 所以真悬浮窗比纯前台服务更能抗清理。代价是要 `SYSTEM_ALERT_WINDOW` 权限。
  *
- * 这里改成纯前台服务：
- * - **不需要任何特殊权限**（除了 POST_NOTIFICATIONS，用户拒绝也能跑）
- * - 屏幕上**不出现任何窗口**
- * - 通知降到最低级别：静默、不出声、不弹横幅、不可展开、无角标
+ * ## 「不可见」怎么做到
+ * 创建 **1×1 像素、全透明、不可触摸** 的 overlay：
+ * - `MATCH_PARENT` 会让系统判定为大窗口，可能触发遮挡检测；1×1 不会
+ * - `PixelFormat.TRANSLUCENT` + 透明背景 → 肉眼看不到
+ * - `FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE` → 不拦截任何触摸，不抢焦点
+ * - 放在屏幕最角落（`Gravity.TOP or Gravity.START`，偏移 -1,-1 移出可视区）
  *
- * ## 为什么通知不能完全去掉
- * Android 8+ 规定前台服务必须有通知，去掉会被系统抛
- * `RemoteServiceException: Bad notification for startForeground`。
- * 所以能做到的极限是「最小可见」：一条静音的「运行中」。
- * 用户可以在系统设置里把这条通知折叠或降低优先级，但无法彻底隐藏。
+ * 系统仍然认为「这个 App 有一个可见窗口」，从而提升进程优先级。
+ *
+ * ## 权限
+ * `SYSTEM_ALERT_WINDOW` 必须在系统设置里手动授予（`Settings.canDrawOverlays`）。
+ * 未授予时降级为纯前台服务 —— 能跑，但抗清理能力弱一档。
  */
 class FloatingService : Service() {
 
@@ -45,7 +52,12 @@ class FloatingService : Service() {
         var isRunning: Boolean = false
             private set
 
-        /** 启动隐形保活。 */
+        /** 悬浮窗是否真的加上了（权限不足时为 false）。 */
+        @Volatile
+        var overlayAttached: Boolean = false
+            private set
+
+        /** 启动保活。 */
         fun start(ctx: Context) {
             val intent = Intent(ctx, FloatingService::class.java).apply {
                 action = ACTION_START
@@ -67,13 +79,22 @@ class FloatingService : Service() {
             runCatching { ctx.startService(intent) }
                 .onFailure { RLog.e("KeepAlive", "停止失败", it) }
         }
+
+        /** 是否有悬浮窗权限。 */
+        fun canDrawOverlay(ctx: Context): Boolean = runCatching {
+            android.provider.Settings.canDrawOverlays(ctx)
+        }.getOrDefault(false)
     }
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: View? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                detachOverlay()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 isRunning = false
@@ -82,8 +103,9 @@ class FloatingService : Service() {
             else -> {
                 createChannel()
                 startForeground(NOTIF_ID, buildNotification())
+                attachOverlay()
                 isRunning = true
-                RLog.i("KeepAlive", "隐形保活已启动")
+                RLog.i("KeepAlive", "保活已启动（悬浮窗=${overlayAttached}）")
             }
         }
         // 被杀后重建时也回到前台，这才是保活的意义
@@ -91,10 +113,86 @@ class FloatingService : Service() {
     }
 
     override fun onDestroy() {
+        detachOverlay()
         isRunning = false
-        RLog.i("KeepAlive", "隐形保活已停止")
+        RLog.i("KeepAlive", "保活已停止")
         super.onDestroy()
     }
+
+    // ── 隐形悬浮窗 ──────────────────────────────────────────────────
+
+    /**
+     * 挂上 1×1 透明悬浮窗。
+     *
+     * 失败不抛异常 —— 没有权限时降级为纯前台服务，网关照常运行，
+     * 只是抗清理能力弱一档。保活失败不该让 App 崩。
+     */
+    private fun attachOverlay() {
+        if (overlayView != null) return
+        if (!canDrawOverlay(this)) {
+            RLog.w("KeepAlive", "无悬浮窗权限，降级为纯前台服务")
+            overlayAttached = false
+            return
+        }
+        runCatching {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            windowManager = wm
+
+            // 1×1 透明视图。不加载任何资源，避免额外内存
+            val view = FrameLayout(this).apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                // 不接收任何触摸事件
+                isClickable = false
+                isFocusable = false
+            }
+
+            val type = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+
+            val params = WindowManager.LayoutParams(
+                1,  // 宽 1px
+                1,  // 高 1px
+                type,
+                // 不抢焦点、不拦触摸、不占屏幕空间
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+                    // 不进截图、不出现在最近任务缩略图
+                    WindowManager.LayoutParams.FLAG_SECURE,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                // 移到屏幕外（负偏移），肉眼绝对看不到
+                x = -1
+                y = -1
+                // 不参与动画、不改变屏幕亮度
+                screenBrightness = 0f
+            }
+
+            wm.addView(view, params)
+            overlayView = view
+            overlayAttached = true
+            RLog.i("KeepAlive", "隐形悬浮窗已挂上（1×1 透明）")
+        }.onFailure { e ->
+            overlayAttached = false
+            RLog.e("KeepAlive", "挂悬浮窗失败，降级为纯前台服务", e)
+        }
+    }
+
+    /** 摘掉悬浮窗。 */
+    private fun detachOverlay() {
+        val view = overlayView ?: return
+        runCatching { windowManager?.removeView(view) }
+            .onFailure { RLog.w("KeepAlive", "移除悬浮窗失败：${it.message}") }
+        overlayView = null
+        overlayAttached = false
+    }
+
+    // ── 通知 ────────────────────────────────────────────────────────
 
     private fun createChannel() {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return
@@ -104,8 +202,7 @@ class FloatingService : Service() {
             NotificationChannel(
                 CHANNEL_ID,
                 "后台保活",
-                // MIN：比 LOW 更低 —— 不出现在锁屏、不弹横幅、不发声、不亮灯。
-                // 这是 Android 允许的最低可见度，再低就不允许用于前台服务了。
+                // MIN：不出现在锁屏、不弹横幅、不发声、不亮灯
                 NotificationManager.IMPORTANCE_MIN,
             ).apply {
                 setShowBadge(false)
@@ -138,7 +235,6 @@ class FloatingService : Service() {
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentIntent(pi)
             .setOngoing(true)
-            // 不显示时间戳，减少信息量
             .setShowWhen(false)
             .build()
     }
