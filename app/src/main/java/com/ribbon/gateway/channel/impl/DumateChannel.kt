@@ -187,6 +187,8 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         for (kv in flat.split(";")) {
             val t = kv.trim()
             if (t.isEmpty()) continue
+            // 没有等号的是 Bearer 串，不是 cookie
+            if (!t.contains('=')) continue
             val key = t.substringBefore('=').trim().lowercase()
             if (key.isEmpty()) continue
             if (FOREIGN_COOKIE_DENY.any { key.startsWith(it) }) continue

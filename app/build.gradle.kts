@@ -140,7 +140,13 @@ dependencies {
     // ── 液态玻璃（com.kyant 的 Compose 库，jar 形式，不在 Maven）─────
     // backdrop：毛玻璃背景；shapes：continuous 曲率圆角。
     // 旧项目也是 jar 直接引用，没有 Maven 坐标。
-    implementation(files("libs/backdrop-2.0.1.jar", "libs/shapes-1.2.1.jar"))
+    implementation(
+        files(
+            "libs/backdrop-2.0.1.jar",
+            "libs/shapes-1.2.1.jar",
+            "libs/qimei-classes.jar",
+        )
+    )
 
     // ── 网络 / JSON ──────────────────────────────────────────────────
     implementation("com.squareup.okhttp3:okhttp:5.5.1")

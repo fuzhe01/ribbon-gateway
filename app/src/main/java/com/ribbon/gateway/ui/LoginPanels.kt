@@ -124,9 +124,14 @@ fun SmsLoginPanel(
     onSubmit: suspend (phone: String, code: String) -> Result<com.ribbon.gateway.store.Account>,
     onResult: (com.ribbon.gateway.store.Account) -> Unit,
     onDismiss: () -> Unit,
+    /** 渠道是否需要图形验证码。 */
+    requiresCaptcha: Boolean = false,
+    /** 滑块验证结果写回渠道。 */
+    onCaptcha: (String) -> Unit = {},
 ) {
     var phone by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
+    var captcha by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("请输入手机号") }
     var statusBad by remember { mutableStateOf(false) }
 
@@ -162,6 +167,16 @@ fun SmsLoginPanel(
                 val scope = androidx.compose.runtime.rememberCoroutineScope()
                 var sending by remember { mutableStateOf(false) }
                 var submitting by remember { mutableStateOf(false) }
+                // 需要图形验证码的渠道，发码前必须先有滑块结果
+                if (requiresCaptcha) {
+                    OutlinedTextField(
+                        value = captcha,
+                        onValueChange = { captcha = it; onCaptcha(it) },
+                        label = { Text("图形验证码结果") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // 发送验证码
                     Button(
@@ -222,21 +237,33 @@ fun DeviceCodeLoginPanel(
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("正在生成设备码…") }
     var statusBad by remember { mutableStateOf(false) }
-    var poll: (suspend () -> com.ribbon.gateway.store.Account?)? by remember { mutableStateOf(null) }
+    var session by remember {
+        mutableStateOf<com.ribbon.gateway.channel.auth.DeviceCodeSession?>(null)
+    }
     // onStart 是 suspend 函数，onClick 是普通 lambda，必须在协程里调
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     // 轮询必须在 @Composable 上下文里启动，不能塞进按钮回调
     // （onStart 的 onSuccess 闭包不是 Composable 作用域）。
-    LaunchedEffect(poll) {
-        val pollFn = poll ?: return@LaunchedEffect
+    LaunchedEffect(session) {
+        val s = session ?: return@LaunchedEffect
         while (true) {
-            val account = runCatching { pollFn() }.getOrNull()
+            val result = runCatching { s.poll() }
+            val account = result.getOrNull()
             if (account != null) {
+                status = "登录成功"
                 onResult(account)
                 return@LaunchedEffect
             }
-            kotlinx.coroutines.delay(5000L)
+            // 终止型错误必须显示出来，否则界面一直停在等待
+            val err = result.exceptionOrNull()
+            if (err != null) {
+                status = err.message ?: "轮询失败"
+                statusBad = true
+                return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay((s.intervalSec.coerceAtLeast(1)) * 1000L)
         }
     }
 
@@ -272,13 +299,34 @@ fun DeviceCodeLoginPanel(
                     color = if (statusBad) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.primary,
                 )
+                // 授权页入口：用户必须进到 verifyUrl 才能确认设备码
+                session?.let { s ->
+                    if (s.verifyUrl.isNotEmpty()) {
+                        ChTextButton(
+                            text = "打开授权页",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            android.content.Intent.ACTION_VIEW,
+                                            android.net.Uri.parse(s.verifyUrl),
+                                        )
+                                    )
+                                }.onFailure {
+                                    status = "打开授权页失败：" + (it.message ?: "")
+                                    statusBad = true
+                                }
+                            },
+                        )
+                    }
+                }
                 Button(
                     onClick = {
                         scope.launch {
                         onStart()
-                            .onSuccess { session ->
-                                code = session.userCode
-                                poll = session.poll
+                            .onSuccess { s ->
+                                code = s.userCode
+                                session = s
                                 status = "等待用户输入…"
                                 statusBad = false
                             }

@@ -23,7 +23,6 @@ import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
@@ -105,7 +104,6 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     private val TOKEN_PREFIX: String
         get() = ChannelTuning.str(id, "tokenPrefix", "workos:")
 
-    private const val DEVICE_EXPIRES_MS = 300_000L
     private const val DEVICE_INTERVAL_SEC = 5
 
     private val JSON = "application/json".toMediaType()
@@ -362,7 +360,6 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         val deviceCode: String,
         val userCode: String,
         val verifyUrl: String,
-        val expiresInMs: Long,
         val intervalSec: Int,
     )
 
@@ -399,42 +396,34 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         if (deviceCode.isEmpty() || userCode.isEmpty() || verifyUrl.isEmpty()) {
             throw IllegalStateException("设备码授权响应缺少必要字段")
         }
-        val expires = o.optLong("expires_in", 0L).let { if (it > 0) it * 1000 else DEVICE_EXPIRES_MS }
         val interval = o.optInt("interval", 0).let { if (it > 0) it else DEVICE_INTERVAL_SEC }
-        return DeviceAuth(deviceCode, userCode, verifyUrl, expires, interval)
+        return DeviceAuth(deviceCode, userCode, verifyUrl, interval)
     }
 
     /**
-     * 轮询 WorkOS 换令牌，成功后到 `/api/v1/auth/register` 换 Cline 令牌。
+     * 轮询一次 WorkOS 令牌，成功后到 `/api/v1/auth/register` 换 Cline 令牌。
      *
-     * 返回 null = 用户还没确认。
+     * 返回 null = 用户还没确认，界面按 [DeviceCodeSession.intervalSec] 再调。
      */
-    private suspend fun pollDeviceToken(auth: DeviceAuth): Account? {
-        val deadline = TimeSource.millis() + auth.expiresInMs
-        var interval = auth.intervalSec
-        while (TimeSource.millis() <= deadline) {
-            val r = withContext(Dispatchers.IO) { requestDeviceToken(auth) }
-            if (r.code in 200..299) {
-                if (r.access.isEmpty() || r.refresh.isEmpty()) {
-                    throw IllegalStateException("WorkOS 令牌响应缺少必要字段")
-                }
-                return withContext(Dispatchers.IO) { registerTokens(r.access, r.refresh) }
+    private suspend fun pollDeviceToken(auth: DeviceAuth): Account? = withContext(Dispatchers.IO) {
+        val r = requestDeviceToken(auth)
+        if (r.code in 200..299) {
+            if (r.access.isEmpty() || r.refresh.isEmpty()) {
+                throw IllegalStateException("WorkOS 令牌响应缺少必要字段")
             }
-            when (r.error) {
-                "authorization_pending" -> Unit
-                "slow_down" -> interval += 1
-                "access_denied", "expired_token", "invalid_grant" ->
-                    throw IllegalStateException(
-                        "授权失败：" + r.description.ifEmpty { r.error }
-                    )
-                else -> throw IllegalStateException(
-                    "轮询令牌失败（HTTP ${r.code}）" +
-                        if (r.description.isEmpty()) "" else "：" + r.description
-                )
-            }
-            delay(interval * 1000L)
+            return@withContext registerTokens(r.access, r.refresh)
         }
-        throw IllegalStateException("登录等待已超时，请重新发起登录")
+        when (r.error) {
+            "authorization_pending", "slow_down" -> null
+            "access_denied", "expired_token", "invalid_grant" ->
+                throw IllegalStateException(
+                    "授权失败：" + r.description.ifEmpty { r.error }
+                )
+            else -> throw IllegalStateException(
+                "轮询令牌失败（HTTP ${r.code}）" +
+                    if (r.description.isEmpty()) "" else "：" + r.description
+            )
+        }
     }
 
     /** 一次令牌轮询的结果。 */

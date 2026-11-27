@@ -56,6 +56,7 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         supportsStreaming = true,
         supportsImages = true,
         supportsTools = true,
+        supportsReasoningEffort = true,
         stickySession = true,
     )
 
@@ -753,6 +754,10 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     /** 无每日签到，配额由服务端滚动重置。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
+    /** 上游只有这一个模型，思考档位靠模型名后缀区分。 */
+    override suspend fun fetchModels(account: Account): List<String> =
+        EFFORT_TIERS.map { "$UPSTREAM_MODEL-$it" }
+
     /** 凭据到期时间。 */
     override fun expiresAt(account: Account): Long = account.expiresAtMs
 
@@ -855,7 +860,7 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         if (account.refreshToken.isEmpty()) {
             throw RefreshFailure.TokenExpired("缺少 refresh_token，需要重新登录")
         }
-        val grant = try {
+        val raw = try {
             postTokenForm(mapOf(
                 "client_id" to CLIENT_ID,
                 "client_secret" to CLIENT_SECRET,
@@ -866,7 +871,8 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             throw e
         } catch (e: Exception) {
             throw RefreshFailure.Network(e.message ?: "续期请求失败")
-        } ?: throw RefreshFailure.Other("令牌端点返回无法解析")
+        }
+        val grant = raw ?: throw RefreshFailure.Other("令牌端点返回无法解析")
         val accessToken = grant.optString("access_token")
         if (accessToken.isEmpty()) throw RefreshFailure.Other("令牌端点没返回 access_token")
         val expiresIn = grant.optInt("expires_in", 3600).let { if (it > 0) it else 3600 }

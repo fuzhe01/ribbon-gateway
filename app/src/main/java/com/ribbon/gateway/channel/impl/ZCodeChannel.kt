@@ -71,6 +71,8 @@ object ZCodeChannel :
         supportsReasoningEffort = true,
         stickySession = false,
         creditUnit = "tokens",
+        // 上游按模型限流（code 3009），同渠道同模型必须串行发车
+        serializeUpstream = true,
     )
 
     override val id = "zcode"
@@ -80,9 +82,14 @@ object ZCodeChannel :
     override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "GLM-5.3-Flash"
 
-    /** CLI 授权流服务端：init 与 poll 都在这个域名下。 */
+    /**
+     * 上游主域名：登录、对话、额度、模型列表都在这。
+     *
+     * 默认是公网域名（zcode.z.ai），**不是本机端口**：
+     * 对话/额度/登录走的都是 zcode.z.ai 的公网接口，没有 127.0.0.1 的本地服务。
+     */
     private val ORIGIN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://zcode.z.ai")
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://zcode.z.ai")
 
     /** 对话地址（start-plan 通道）。 */
     private val EP_CHAT: String
@@ -209,11 +216,8 @@ object ZCodeChannel :
         put("X-Platform", PLATFORM)
         put("X-Os-Category", OS_CATEGORY)
         put("anthropic-version", "2023-06-01")
-        if (plan == "coding-plan") {
-            put("X-Zone", "coding-plan")
-        } else {
-            put("HTTP-Referer", ORIGIN)
-        }
+        // coding-plan 通道不带 Referer（参考 buildChannelRequest）。
+        if (plan != "coding-plan") put("HTTP-Referer", ORIGIN)
         if (auth.isNotEmpty()) put("Authorization", "Bearer $auth")
     }
 
@@ -765,7 +769,6 @@ object ZCodeChannel :
         val arr = data.optJSONArray("balances") ?: return@withContext null
         val packages = mutableListOf<CreditPackage>()
         var remaining = 0.0
-        var total = 0.0
         var unit = "tokens"
         for (i in 0 until arr.length()) {
             val b = arr.optJSONObject(i) ?: continue
@@ -774,7 +777,6 @@ object ZCodeChannel :
             val sum = b.optDouble("total_units", 0.0)
             val used = b.optDouble("used_units", 0.0)
             remaining += avail
-            total += sum
             b.optString("unit_type").takeIf { it.isNotEmpty() }?.let { unit = it }
             packages.add(CreditPackage(
                 name = b.optString("show_name").ifEmpty { b.optString("plan_id") }.ifEmpty { "额度包" },
@@ -1012,20 +1014,21 @@ object ZCodeChannel :
     }
 
     /** JWT 的 exp → 毫秒。解析不出返回 0（界面按未知处理）。 */
-    private fun jwtExpMs(token: String): Long = runCatching {
+    private fun jwtExpMs(token: String): Long {
         val parts = token.split(".")
         if (parts.size < 2) return 0L
         val payload = parts[1]
         val padded = payload + "=".repeat((4 - payload.length % 4) % 4)
-        val json = JSONObject(String(
-            android.util.Base64.decode(
+        val json = runCatching {
+            val raw = android.util.Base64.decode(
                 padded,
                 android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP,
-            ),
-            Charsets.UTF_8,
-        ))
-        json.optLong("exp", 0L).takeIf { it > 0 }?.times(1000) ?: 0L
-    }.getOrDefault(0L)
+            )
+            JSONObject(String(raw, Charsets.UTF_8))
+        }.getOrNull() ?: return 0L
+        val exp = json.optLong("exp", 0L)
+        return if (exp > 0) exp * 1000 else 0L
+    }
 
     /** 随机 hex，登录时给 flow secret 用。 */
     private fun randomHex(n: Int): String {

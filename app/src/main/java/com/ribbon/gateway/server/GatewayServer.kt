@@ -51,6 +51,21 @@ class GatewayServer(
         const val DEFAULT_REQUEST_TIMEOUT_MS = 120_000L
 
         /**
+         * 串行发车用的锁。
+         *
+         * 按 渠道+模型 分桶：只对声明 serializeUpstream 的渠道生效，
+         * 同一渠道同一模型排队，避免撞上游并发限流。
+         */
+        private val serialLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+        fun serializeLockOf(provider: String, model: String): java.util.concurrent.locks.ReentrantLock {
+            val key = provider + "/" + model
+            return serialLocks.computeIfAbsent(key) {
+                java.util.concurrent.locks.ReentrantLock()
+            }
+        }
+
+        /**
          * 最大重试次数。从偏好读取，未设时用默认值。
          *
          * 与旧项目 GatewayServer 一致：这是**故障转移**时的重试次数，
@@ -295,6 +310,11 @@ class GatewayServer(
                     // 模型名写回：用户可能写 provider/model 或友好名，
                     // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
                     json.put("model", resolution.model)
+                    // 声明串行发车的渠道，同模型必须排队，否则撞上游并发限流
+                    val serialLock = if (channel.serializeUpstream) {
+                        serializeLockOf(account.provider, resolution.model)
+                    } else null
+                    serialLock?.lock()
                     // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
                     val startedAt = com.ribbon.gateway.core.TimeSource.millis()
                     val flightId = runtime.beginInFlight(
@@ -359,6 +379,7 @@ class GatewayServer(
                     }
                 } finally {
                     gate.release(gateKey)
+                    serialLock?.unlock()
                 }
             }
             path == "/v1/models" && method == "GET" -> {

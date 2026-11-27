@@ -1901,6 +1901,7 @@ class WebLoginActivity : android.app.Activity() {
             // 腾讯：马维斯登录在 3g.qq.com，业务在 copilot.tencent.com
             "qq.com" to listOf(
                 "yybadaccess.3g.qq.com", "qq.com", "www.qq.com", "graph.qq.com",
+                "open.weixin.qq.com", "weixin.qq.com",
                 "copilot.tencent.com", "www.workbuddy.cn", "www.codebuddy.cn",
                 "workbuddy.cn", "codebuddy.cn", "tencent.com",
             ),
@@ -1934,9 +1935,10 @@ class WebLoginActivity : android.app.Activity() {
                 "autoglm.ai", "www.autoglm.ai", "autoglm-api.autoglm.ai",
                 "open.bigmodel.cn", "bigmodel.cn", "zhipuai.cn",
             ),
-            // 有道：LobsterAI 登录与业务同在 lobsterai.com
+            // 有道：LobsterAI 登录页与业务接口都在 youdao 域
             "lobsterai.com" to listOf(
-                "lobsterai.com", "www.lobsterai.com", "api.lobsterai.com",
+                "lobsterai.youdao.com", "lobsterai-server.youdao.com",
+                "www.lobsterai.youdao.com",
             ),
             // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
             "xiaohuanxiong.com" to listOf(

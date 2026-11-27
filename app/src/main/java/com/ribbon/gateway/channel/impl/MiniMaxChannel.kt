@@ -15,6 +15,8 @@ import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.RefreshFailure
+import com.ribbon.gateway.channel.auth.DeviceCodeProtocol
+import com.ribbon.gateway.channel.auth.DeviceCodeSession
 import com.ribbon.gateway.channel.auth.LoomyLogin
 import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
@@ -39,6 +41,7 @@ import java.io.InputStream
  * MiniMax Code。
  *
  * 双域名：`agent.minimax.cn` 走对话 / 额度 / 签到，`account.minimax.cn` 走设备码与续期。
+ * 对话走 Anthropic Messages 协议，请求体由 OpenAI 格式转换，响应流转回 OpenAI chunk。
  * 登录是设备码 + PKCE（旧项目 MiniMaxClient.kt:30 声明为 OAUTH，:578-690 是设备码实现）。
  */
 object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
@@ -151,7 +154,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     /** 强制开思考的模型前缀。 */
     private const val ADAPTIVE_ONLY_PREFIX = "MiniMax-M3.1"
 
-    /** 签到面板状态：2 = 可领，3 = 已领。 */
+    /** 签到面板状态：3 = 已领。 */
     private const val SIGNIN_CLAIMED = 3
 
     /** 签到领取结果：1 = 领取成功，2 = 今日已领。 */
@@ -230,7 +233,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     // ── 对话 ──────────────────────────────────────────────────────────
 
-    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
+    /** 对话：OpenAI 体转 Anthropic Messages 体后发往 mavis 网关，响应流转回 OpenAI chunk。 */    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val model = body.optString("model", FALLBACK_MODEL)
         val anthropic = buildAnthropicBody(body, model)
         val raw = anthropic.toString().toByteArray(Charsets.UTF_8)
@@ -608,15 +611,13 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                         "tool_use" -> "tool_calls"
                         else -> "stop"
                     }
-                    var usage: JSONObject? = null
-                    obj.optJSONObject("usage")?.let { u ->
+                    val usage = obj.optJSONObject("usage")?.let { u ->
                         val pt = u.optInt("input_tokens", -1)
                         val ct = u.optInt("output_tokens", -1)
-                        if (pt >= 0 || ct >= 0) {
-                            usage = JSONObject()
-                            if (pt >= 0) usage?.put("prompt_tokens", pt)
-                            if (ct >= 0) usage?.put("completion_tokens", ct)
-                            if (pt >= 0 && ct >= 0) usage?.put("total_tokens", pt + ct)
+                        if (pt < 0 && ct < 0) null else JSONObject().apply {
+                            if (pt >= 0) put("prompt_tokens", pt)
+                            if (ct >= 0) put("completion_tokens", ct)
+                            if (pt >= 0 && ct >= 0) put("total_tokens", pt + ct)
                         }
                     }
                     return chunk(JSONObject(), finish, usage)
@@ -671,22 +672,22 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     private fun parseModelIds(root: JSONObject): List<String> {
         val providers = root.optJSONArray("providers") ?: return emptyList()
-        var cfg: JSONObject? = null
+        var found: JSONObject? = null
         for (i in 0 until providers.length()) {
             val p = providers.optJSONObject(i) ?: continue
             if (p.optString("providerId") == "minimax") {
-                cfg = p.optJSONObject("config")
+                found = p.optJSONObject("config")
                 break
             }
         }
-        val models = cfg?.optJSONObject("models") ?: return emptyList()
+        val cfg = found ?: return emptyList()
+        val models = cfg.optJSONObject("models") ?: return emptyList()
         val ids = mutableListOf<String>()
         val keys = models.keys()
         while (keys.hasNext()) ids.add(keys.next())
 
         // 按上游 model_order 排序，未列出的排后面
-        val order = cfg.optJSONArray("model_order")
-        if (order == null) return ids
+        val order = cfg.optJSONArray("model_order") ?: return ids
         val rank = HashMap<String, Int>()
         for (i in 0 until order.length()) rank[order.optString(i)] = i
         return ids.sortedBy { rank[it] ?: Int.MAX_VALUE }
@@ -713,7 +714,9 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             resp.close()
             if (code !in 200..299) return@withContext null
             val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            if (root.optJSONObject("base_resp")?.optInt("status_code", 0) != 0) return@withContext null
+            // base_resp.status_code != 0 表示业务失败；没有 base_resp 时不拦
+            val bizCode = root.optJSONObject("base_resp")?.optInt("status_code", 0)
+            if (bizCode != null && bizCode != 0) return@withContext null
             val data = root.optJSONObject("data") ?: root
             val details = data.optJSONArray("details") ?: return@withContext null
             val now = TimeSource.millis()
@@ -1067,6 +1070,27 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             delay(intervalSec * 1000L)
         }
         throw IllegalStateException("授权超时，请重试")
+    }
+
+    /** 设备码面板用的协议实例：界面要显示 user_code 并自己轮询时用它。 */
+    val deviceLogin: DeviceCodeProtocol = object : DeviceCodeProtocol {
+        override suspend fun start(): DeviceCodeSession {
+            val flow = withContext(Dispatchers.IO) { startDeviceAuthorization() }
+            return DeviceCodeSession(
+                userCode = flow.userCode,
+                verifyUrl = flow.verifyUriComplete,
+                intervalSec = flow.intervalSec,
+                poll = {
+                    withContext(Dispatchers.IO) {
+                        when (val r = pollDeviceToken(flow)) {
+                            is Poll.Fail -> throw IllegalStateException(r.message)
+                            is Poll.Pending, is Poll.SlowDown -> null
+                            is Poll.Ok -> r.account
+                        }
+                    }
+                },
+            )
+        }
     }
 
     // ── 工具 ──────────────────────────────────────────────────────────

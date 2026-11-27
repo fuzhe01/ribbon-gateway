@@ -92,6 +92,7 @@ fun StLoginDialog(
         Channel.LoginKind.SMS -> {
             // LocalContext 必须在 Composable 作用域取，闭包里取会编译失败
             val context = LocalContext.current
+            val smsProto = channel as? com.ribbon.gateway.channel.auth.SmsProtocol
             SmsLoginPanel(
                 channel = channel,
                 // 面板内部用协程执行，这里只传 suspend lambda
@@ -103,6 +104,8 @@ fun StLoginDialog(
                     saveAccount(context, account)
                     onDone()
                 },
+                requiresCaptcha = smsProto?.requiresCaptcha == true,
+                onCaptcha = { param -> smsProto?.setCaptchaParam(param) },
                 onDismiss = onDismiss,
             )
         }
@@ -213,14 +216,11 @@ fun StLoginDialog(
                 } else BrowserLoginPanel(
                     channel = channel,
                     url = s.authUrl,
-                    useOAuthCallback = true,
+                    useOAuthCallback = s.waitForCallback,
                     callbackPrefix = s.callbackPrefix,
-                    onResult = { result ->
-                        // poll 型渠道没有回调 URL，等用户关掉授权页再换票
-                        if (s.waitForCallback) finish(result) else finish(null)
-                    },
+                    onResult = { result -> finish(result) },
                     onDismiss = {
-                        // 关页时 poll 型必须换票，否则用户授权完成了也拿不到账号
+                        // poll 型渠道没有回调 URL，关页时必须换票
                         if (!s.waitForCallback) finish(null)
                     },
                 )
@@ -233,7 +233,7 @@ fun StLoginDialog(
 private fun loginUrlOf(channel: Channel): String {
     val domain = when (channel.id) {
         "trae" -> "https://www.trae.cn"
-        "doubao" -> "https://www.doubao.com"
+        "doubao" -> "https://www.doubao.com/chat/"
         "gemini" -> "https://antigravity.dev"
         "workbuddy" -> "https://www.workbuddy.ai"
         "buddy" -> "https://copilot.tencent.com"
@@ -253,12 +253,12 @@ private fun loginUrlOf(channel: Channel): String {
         "autoclaw-cn" -> "https://autoglm.cn"
         "cline" -> "https://api.cline.bot"
         "minimax" -> "https://www.minimaxi.com"
-        "zcode" -> "https://zcode.ai"
+        "zcode" -> "https://zcode.z.ai"
         "dumate" -> "https://dumate.baidu.com"
-        "xfyun" -> "https://www.xfyun.cn"
+        "xfyun" -> "https://agent.xfyun.cn/xingchen-studio"
         "meoo" -> "https://meoo.com"
         "qwen_office" -> "https://qwenwork.cn"
-        "lobsterai" -> "https://lobsterai.com"
+        "lobsterai" -> "https://lobsterai.youdao.com/portal"
         else -> ""
     }
     // vendor 是中文，不能拼域名

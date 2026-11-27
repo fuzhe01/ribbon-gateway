@@ -630,6 +630,9 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         }
     }
 
+    /** 凭据到期时间。 */
+    override fun expiresAt(account: Account): Long = account.expiresAtMs
+
     // ── 内部工具 ───────────────────────────────────────────────────
 
     /** keyfrom 身份载荷，拼成 URL query（空值不拼）。 */

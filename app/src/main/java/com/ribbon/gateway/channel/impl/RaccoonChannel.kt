@@ -127,6 +127,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     @Volatile
     var captchaParam: String = ""
 
+    override val requiresCaptcha: Boolean get() = true
+
+    override fun setCaptchaParam(param: String) {
+        captchaParam = param
+    }
+
     /** 各任务的满额积分。上游不返回，按旧项目默认值。 */
     private val TASK_POINTS = mapOf(
         "register_pack" to 3000,

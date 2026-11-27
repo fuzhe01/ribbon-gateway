@@ -25,6 +25,7 @@ import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.channel.impl.DumateChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
+import com.ribbon.gateway.channel.impl.XfyunChannel
 import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.launch
@@ -58,6 +59,7 @@ fun AutomationPage(
             "buddy" -> BuddyAutomation(accounts)
             "dumate" -> DumateAutomation(accounts)
             "raccoon" -> RaccoonAutomation(accounts)
+            "xfyun" -> XfyunAutomation(accounts)
             else -> EmptyBlock("该渠道暂无活动任务")
         }
     }
@@ -374,4 +376,94 @@ private fun taskTitle(key: String): String = when (key) {
     "active_7d" -> "连续活跃 7 天"
     "first_payment" -> "首次付费"
     else -> key
+}
+
+/**
+ * 讯飞星辰活动：一次性下载奖励。
+ */
+@Composable
+private fun XfyunAutomation(accounts: List<Account>) {
+    val scope = rememberCoroutineScope()
+    val ch = remember { ChannelRegistry.byId("xfyun") as? XfyunChannel }
+    var tasks by remember { mutableStateOf<List<XfyunChannel.RewardTask>>(emptyList()) }
+    var points by remember { mutableStateOf(0) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+
+    val acc = accounts.firstOrNull()
+
+    suspend fun reload() {
+        if (ch == null || acc == null) return
+        busy = true
+        message = "查询中…"
+        val list = ch.rewardTasks(acc)
+        tasks = list.orEmpty()
+        points = runCatching { ch.dailyPoints(acc) }.getOrDefault(0)
+        message = when {
+            list == null -> "查询失败"
+            tasks.isEmpty() -> "没有可领取的奖励"
+            else -> "共 " + tasks.size + " 个奖励 · 当前 " + points + " 积分"
+        }
+        busy = false
+    }
+
+    LaunchedEffect(acc) { reload() }
+
+    if (acc == null) {
+        EmptyBlock("该渠道没有账号，请先登录")
+        return
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(WbTheme.dimens.md),
+        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+    ) {
+        item {
+            ChCard {
+                ChText(text = message, weight = FontWeight.Medium)
+            }
+        }
+        items(tasks) { t ->
+            ChCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        ChText(text = t.title, weight = FontWeight.Medium)
+                        ChText(
+                            text = if (t.claimed == true) "已领取" else "+" + t.points + " 积分",
+                            style = WbTheme.type.caption,
+                            color = WbTheme.colors.textSecondary,
+                        )
+                    }
+                    if (t.claimed != true) {
+                        ChTextButton(
+                            text = "领取",
+                            tone = ChTone.ACCENT,
+                            enabled = !busy,
+                            bold = true,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    val r = ch?.claimReward(acc, t.key)
+                                    message = when (r) {
+                                        is com.ribbon.gateway.channel.CheckinResult.Claimed ->
+                                            "领取成功，获得 " + r.credit.toInt() + " 积分"
+                                        is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed ->
+                                            "已经领过了"
+                                        is com.ribbon.gateway.channel.CheckinResult.NotEligible ->
+                                            "还不满足条件"
+                                        is com.ribbon.gateway.channel.CheckinResult.Failed ->
+                                            "领取失败：" + r.message
+                                        null -> "领取失败"
+                                    }
+                                    busy = false
+                                    reload()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
 }

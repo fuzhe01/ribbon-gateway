@@ -83,6 +83,9 @@ interface Channel {
     val supportsActivityAutomation: Boolean
         get() = capabilitiesOf(this).supportsActivityAutomation
 
+    /** 同渠道同模型是否必须串行发车。转发到 capabilities。 */
+    val serializeUpstream: Boolean get() = capabilitiesOf(this).serializeUpstream
+
     /**
      * 续期能力。
      *

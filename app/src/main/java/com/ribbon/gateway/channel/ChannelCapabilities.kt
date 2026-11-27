@@ -50,6 +50,9 @@ data class ChannelCapabilities(
 
     /** 额度单位（如「积分」「tokens」）。空串表示不显示单位。 */
     val creditUnit: String = "",
+
+    /** 同渠道同模型是否必须串行发车（上游按模型限流）。 */
+    val serializeUpstream: Boolean = false,
 ) {
     // ── 派生读法 ────────────────────────────────────────────────────
     // 这些是从 checkin / refresh 推出来的，不能放进主构造参数：

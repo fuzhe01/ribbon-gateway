@@ -611,24 +611,30 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         return runCatching {
             val sdkClass = Class.forName("com.tencent.qimei.sdk.QimeiSDK")
             val sdk = sdkClass.getMethod("getInstance", String::class.java)
-                .invoke(null, QIMEI_APP_KEY) ?: return null
-            runCatching {
-                val strategy = sdk.javaClass.getMethod("getStrategy").invoke(sdk)
-                strategy?.javaClass
-                    ?.getMethod("setUserAgreePrivacy", Boolean::class.javaPrimitiveType)
-                    ?.invoke(strategy, true)
+                .invoke(null, QIMEI_APP_KEY)
+            if (sdk != null) {
+                runCatching {
+                    val strategy = sdk.javaClass.getMethod("getStrategy").invoke(sdk)
+                    strategy?.javaClass
+                        ?.getMethod("setUserAgreePrivacy", Boolean::class.javaPrimitiveType)
+                        ?.invoke(strategy, true)
+                }
+                sdk.javaClass.getMethod("init", android.content.Context::class.java).invoke(sdk, ctx)
             }
-            sdk.javaClass.getMethod("init", android.content.Context::class.java).invoke(sdk, ctx)
             // SDK 自己会把算好的值落在 qm_global_sp，q36 是 36 位 hex
-            ctx.getSharedPreferences("qm_global_sp", android.content.Context.MODE_PRIVATE)
+            val cached = ctx.getSharedPreferences("qm_global_sp", android.content.Context.MODE_PRIVATE)
                 .all.values
                 .filterIsInstance<String>()
                 .firstOrNull { it.length == 36 && it.all { c -> c.isDigit() || c in 'a'..'f' } }
-                ?.let { q36Cache = it; return it }
-            val q = Class.forName("com.tencent.qimei.ao.d").getMethod("a", String::class.java)
-                .invoke(null, QIMEI_APP_KEY) ?: return null
-            val v = q.javaClass.getMethod("getQimei36").invoke(q) as? String ?: return null
-            if (v.isEmpty()) null else v.also { q36Cache = it }
+            if (cached != null) {
+                q36Cache = cached
+                cached
+            } else {
+                val q = Class.forName("com.tencent.qimei.ao.d").getMethod("a", String::class.java)
+                    .invoke(null, QIMEI_APP_KEY)
+                val v = q?.javaClass?.getMethod("getQimei36")?.invoke(q) as? String
+                if (v.isNullOrEmpty()) null else v.also { q36Cache = it }
+            }
         }.getOrElse { e ->
             RLog.w("Marvis", "qimei36 取不到（QIMEI SDK 未内置）：" + e.javaClass.simpleName)
             null

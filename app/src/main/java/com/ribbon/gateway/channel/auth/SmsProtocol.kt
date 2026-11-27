@@ -29,4 +29,19 @@ interface SmsProtocol {
      * @throws Exception 验证码错误、上游拒绝或网络失败。
      */
     suspend fun submit(phone: String, code: String): Account
+
+    /**
+     * 是否需要图形验证码。
+     *
+     * true 的渠道发码前必须先拿到 [setCaptchaParam] 的值，
+     * 否则上游会拒绝。Raccoon 需要滑块验证。
+     */
+    val requiresCaptcha: Boolean get() = false
+
+    /**
+     * 写入图形验证码结果。
+     *
+     * 只有 [requiresCaptcha] 为 true 的渠道需要实现。
+     */
+    fun setCaptchaParam(param: String) {}
 }
