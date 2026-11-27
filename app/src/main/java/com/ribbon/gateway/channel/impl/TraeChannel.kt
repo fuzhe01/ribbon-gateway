@@ -58,8 +58,17 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "DeepSeek-V4-Flash-Official"
 
+    /** 对话网关。 */
     private const val BASE = "https://trae-api-cn.mchost.guru"
     private const val EP_CHAT = "/api/agent/v3/llm_utils_chat"
+
+    /**
+     * 用户成长接口域名。
+     *
+     * **与对话网关不同**：签到和额度都在 `api.trae.cn` 上，
+     * 拿对话域名去请求会 404（实测三个端点全 404）。
+     */
+    private const val UG_HOST = "https://api.trae.cn"
     private const val FUNCTION = "solo_work_lite"
 
     /** SOLO 头：Cloud-IDE-JWT 而非 Bearer，加一整套设备指纹。 */
@@ -231,26 +240,73 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * 用 SOLO 头（Cloud-IDE-JWT）认证。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/trae/api/v2/pay/ide_user_ent_usage"
-        val headers = soloHeaders(account)
+        val url = "$UG_HOST/trae/api/v2/pay/ide_user_ent_usage"
+        val uid = account.extra.optString("uid").ifEmpty { account.uid }
+        val headers = checkinHeaders(uid, account.accessToken)
+        // **POST 且必须带 body**：GET 会 404。实测确认。
+        val body = JSONObject()
+            .put("require_usage", true)
+            .put("req_source", 2)
+            .toString()
         try {
             val req = Request.Builder()
                 .url(url)
                 .headers(headers.toHeaders())
-                .get()
+                .post(body.toRequestBody("application/json".toMediaType()))
                 .build()
             val resp = Http.client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
             val text = resp.body?.string().orEmpty()
+            val code = resp.code
             resp.close()
+            if (code !in 200..299) return@withContext null
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            val data = o.optJSONObject("data") ?: return@withContext null
-            // 上游字段名按 pack.js 推断，可能是 credit / balance / remaining
-            val total = data.optDouble("credit", 0.0)
-                .ifZero { data.optDouble("balance", 0.0) }
-                .ifZero { data.optDouble("remaining", 0.0) }
-            if (total == 0.0) return@withContext null
-            Credits(total = total, unit = "credit")
+            // 业务码在顶层 code，0 = 成功
+            if (o.optInt("code", -1) != 0) return@withContext null
+
+            // 实测结构：
+            // {"total_balance":837.69,
+            //  "balance_summary":[{"source":1,"total_balance":837.69}],
+            //  "usage_summary":{"consumed_amount":262.31,"total_amount":1100,
+            //                   "consumption_ratio":0.238},
+            //  "user_entitlement_pack_list":[{"display_desc":"免费",...}]}
+            val total = o.optDouble("total_balance", -1.0)
+            if (total < 0) return@withContext null
+
+            val used = o.optJSONObject("usage_summary")?.optDouble("consumed_amount", 0.0) ?: 0.0
+            val cap = o.optJSONObject("usage_summary")?.optDouble("total_amount", 0.0) ?: 0.0
+
+            val packages = mutableListOf<CreditPackage>()
+            packages.add(
+                CreditPackage(
+                    name = "账户余额",
+                    remaining = total,
+                    total = if (cap > 0) cap else total + used,
+                    used = used,
+                    unit = "credit",
+                )
+            )
+            // 权益包单独列出（免费包、订阅包等）
+            o.optJSONArray("user_entitlement_pack_list")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val name = item.optString("display_desc")
+                    if (name.isEmpty()) continue
+                    val info = item.optJSONObject("entitlement_base_info") ?: continue
+                    packages.add(
+                        CreditPackage(
+                            name = name,
+                            remaining = 0.0,
+                            total = 0.0,
+                            used = 0.0,
+                            unit = "",
+                        )
+                    )
+                    // 权益包只取名字做展示，额度以 total_balance 为准 ——
+                    // 权益包里的 quota 是能力开关（能否用 solo_agent 等），不是金额。
+                    if (info.length() == 0) packages.removeAt(packages.size - 1)
+                }
+            }
+            Credits(total = total, unit = "credit", packages = packages)
         } catch (e: Exception) {
             RLog.e("TRAE", "查询积分失败", e)
             null
@@ -260,9 +316,13 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /**
      * 每日签到。
      *
-     * 端点：
-     * - GET /trae/api/v2/ug/checkin_credits/status 查状态
+     * 端点（都在 api.trae.cn 上，**全部 POST**）：
+     * - POST /trae/api/v2/ug/checkin_credits/status 查状态
      * - POST /trae/api/v2/ug/checkin_credits/claim 领取
+     *
+     * 实测响应：{"checked_in":true,"code":0,"credits":100,
+     *           "did_checked_in":true,"enable":true,"extra_credits":100}
+     * 字段是**顶层**的，不在 data 里。
      *
      * 签到需要一套市场端头（traeCheckinHeaders），从 userId 派生
      * deviceId / marketUserId / sessionId / traceId / requestId。
@@ -274,36 +334,43 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
             val headers = checkinHeaders(uid, account.accessToken)
 
-            // ① 查签到状态
-            val statusUrl = "$BASE/trae/api/v2/ug/checkin_credits/status"
+            // ① 查签到状态。**POST** 不是 GET（GET 会 404）。
+            // 实测响应：
+            // {"checked_in":true,"code":0,"credits":100,"did_checked_in":true,
+            //  "enable":true,"extra_credits":100,"message":"success"}
+            val statusUrl = "$UG_HOST/trae/api/v2/ug/checkin_credits/status"
             val statusReq = Request.Builder()
                 .url(statusUrl)
                 .headers(headers.toHeaders())
-                .get()
+                .post("{}".toRequestBody("application/json".toMediaType()))
                 .build()
             val statusResp = Http.client.newCall(statusReq).execute()
             val statusText = statusResp.body?.string().orEmpty()
             val statusCode = statusResp.code
             statusResp.close()
             if (statusCode !in 200..299) {
-                return@withContext CheckinResult.Failed("查状态失败 HTTP $statusCode")
+                return@withContext CheckinResult.Failed("查状态失败 HTTP " + statusCode)
             }
             val statusO = runCatching { JSONObject(statusText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
-            val statusData = statusO.optJSONObject("data") ?: statusO
-
-            val claimable = statusData.optBoolean("claimable", false)
-            if (!claimable) {
-                val status = statusData.optString("status")
-                return@withContext if (status in listOf("CLAIMED", "CONFIRMED", "CONSUMED")) {
-                    CheckinResult.AlreadyClaimed
-                } else {
-                    CheckinResult.NotEligible("当前不可领取 status=$status")
-                }
+            if (statusO.optInt("code", -1) != 0) {
+                return@withContext CheckinResult.Failed("业务码 " + statusO.optInt("code"))
             }
 
-            // ② 领取（写操作，非 2xx 直接失败）
-            val claimUrl = "$BASE/trae/api/v2/ug/checkin_credits/claim"
+            // 字段是**顶层**的，不在 data 里
+            val enable = statusO.optBoolean("enable", false)
+            val checkedIn = statusO.optBoolean("checked_in", false)
+            val streak = statusO.optInt("streak_days", 0)
+
+            if (!enable) {
+                return@withContext CheckinResult.NotEligible("该账号未开通签到")
+            }
+            if (checkedIn) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+
+            // ② 领取
+            val claimUrl = "$UG_HOST/trae/api/v2/ug/checkin_credits/claim"
             val claimReq = Request.Builder()
                 .url(claimUrl)
                 .headers(headers.toHeaders())
@@ -314,13 +381,25 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val claimCode = claimResp.code
             claimResp.close()
             if (claimCode !in 200..299) {
-                return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
+                return@withContext CheckinResult.Failed(
+                    "领取失败 HTTP " + claimCode + ": " + claimText.take(150)
+                )
             }
             val claimO = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
-            val gained = claimO.optJSONObject("data")
-                ?.optDouble("credit", 0.0)
-                ?: 0.0
+            val bizCode = claimO.optInt("code", -1)
+            if (bizCode != 0) {
+                return@withContext CheckinResult.Failed(
+                    "业务码 " + bizCode + ": " + claimO.optString("message")
+                )
+            }
+            // did_checked_in = 本次是否真的签上了（false 表示之前已签）
+            if (!claimO.optBoolean("did_checked_in", false)) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+            // credits 是本次获得的基础额度，extra_credits 是额外奖励
+            val gained = claimO.optDouble("credits", 0.0) +
+                claimO.optDouble("extra_credits", 0.0)
             CheckinResult.Claimed(credit = gained, unit = "credit")
         } catch (e: Exception) {
             RLog.e("TRAE", "签到失败", e)
