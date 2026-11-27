@@ -47,7 +47,10 @@ class MainActivity : ComponentActivity() {
                         WbTabItem(Icons.Filled.Settings, "设置", MorePage()),
                     )
                 }
-                WbAppRoot(tabs = pages)
+                WbAppRoot(
+                    tabs = pages,
+                    wallpaper = { com.ribbon.gateway.ui.core.WbDefaultWallpaper() },
+                )
             }
         }
     }
