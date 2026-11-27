@@ -213,6 +213,8 @@ object HuaweiSts {
      * 用 refresh_token 换新凭据。
      *
      * @param dpop DPoP 密钥对（登录时生成，续期时复用）
+     * @param provider 渠道 id。给了就按它读 ChannelTuning 覆盖值，
+     *        没给就用默认端点 —— 保持对旧调用的兼容。
      * @throws TokenExpired refresh_token 已失效（不重试）
      * @throws java.io.IOException 网络层失败（可重试）
      */
@@ -220,9 +222,29 @@ object HuaweiSts {
         refreshToken: String,
         codeVerifier: String,
         dpop: DPop.KeyPairJwk,
+        provider: String = "",
     ): Credential {
+        // 端点可被调参覆盖：华为云换 region 时只改 stsHost + epRefresh。
+        // DPoP 签名要签完整 URL（含 host 和 path），所以必须用同一个值。
+        val endpoint = if (provider.isEmpty()) {
+            ENDPOINT
+        } else {
+            val host = com.ribbon.gateway.channel.ChannelTuning.str(
+                provider, com.ribbon.gateway.channel.ChannelTuning.K_STS,
+                "https://sts.cn-north-4.myhuaweicloud.com",
+            )
+            val path = com.ribbon.gateway.channel.ChannelTuning.str(
+                provider, com.ribbon.gateway.channel.ChannelTuning.K_EP_REFRESH,
+                "/v1/oauth2/tokens",
+            )
+            host.trimEnd('/') + path
+        }
+        val clientId = if (provider.isEmpty()) CLIENT_ID else {
+            com.ribbon.gateway.channel.ChannelTuning.str(provider, "stsClientId", CLIENT_ID)
+        }
+
         val body = listOf(
-            "client_id" to CLIENT_ID,
+            "client_id" to clientId,
             "code_verifier" to codeVerifier,
             "grant_type" to "refresh_token",
             "refresh_token" to refreshToken,
@@ -230,9 +252,9 @@ object HuaweiSts {
             "${java.net.URLEncoder.encode(k, "UTF-8")}=${java.net.URLEncoder.encode(v, "UTF-8")}"
         }
 
-        val proof = DPop.sign(dpop, "POST", ENDPOINT)
+        val proof = DPop.sign(dpop, "POST", endpoint)
         val req = Request.Builder()
-            .url(ENDPOINT)
+            .url(endpoint)
             .headers(
                 mapOf(
                     "DPoP" to proof,

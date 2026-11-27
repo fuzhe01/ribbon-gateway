@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshFailure
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Crypto
 import com.ribbon.gateway.net.HuaweiSigner
@@ -119,12 +120,36 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     override val brandColor = 0xFFC7000B
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
-    private const val EP_CHAT = "/api/v2/chat/completions"
-    private const val EP_ACCOUNT = "/snap-manager/v1/statistics/plugin"
-    private const val EP_ACTIVITIES = "/v1/ops/delivery"
-    private const val EP_CLAIM = "/v1/ops/claim"
-    private const val EP_CONFIRM = "/v1/ops/confirm"
+    /**
+     * SNAP 网关域名。
+     *
+     * ⚠️ 这个值**参与签名**：华为云 SDK-HMAC-SHA256 把 host 算进
+     * canonical request。改域名后签名自动跟着变，不用另外改签名逻辑。
+     */
+    private val SNAP: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
+            "https://snap-access.cn-north-4.myhuaweicloud.com")
+
+    /** STS 凭证域名。续期走它，与 SNAP 不同。 */
+    private val STS_HOST: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_STS,
+            "https://sts.cn-north-4.myhuaweicloud.com")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/api/v2/chat/completions")
+
+    private val EP_ACCOUNT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/snap-manager/v1/statistics/plugin")
+
+    private val EP_ACTIVITIES: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO, "/v1/ops/delivery")
+
+    private val EP_CLAIM: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM, "/v1/ops/claim")
+
+    private val EP_CONFIRM: String
+        get() = ChannelTuning.str(id, "epConfirm", "/v1/ops/confirm")
 
     /** 已领取/已到账/已消耗 —— 都算「今天领过了」。 */
     private val CLAIMED_STATUSES = listOf("CLAIMED", "CONFIRMED", "CONSUMED")
@@ -153,11 +178,18 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         "X-Language" to "zh-cn",
     )
 
-    // IDE 形状的 UA。上游按 UA 决定是否放行，且拒绝信息伪装成签名错误。
-    private const val USER_AGENT = "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)"
+    /**
+     * IDE 形状的 UA。
+     *
+     * 上游按 UA 决定是否放行，且拒绝信息伪装成签名错误 ——
+     * 所以 UA 写错时的报错是「签名无效」，很容易误判成签名逻辑有问题。
+     */
+    private val USER_AGENT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA,
+            "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)")
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$SNAP$EP_CHAT"
+        val url = SNAP + EP_CHAT
         val raw = body.toString().toByteArray(Charsets.UTF_8)
 
         // 签名
@@ -275,6 +307,8 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 refreshToken = refreshToken,
                 codeVerifier = codeVerifier,
                 dpop = dpop,
+                // 传 provider：让 STS 端点和 client_id 也能被调参覆盖
+                provider = id,
             )
             // 新凭据写回。refresh_token 是一次性的，必须立即持久化
             account.copy(
@@ -343,7 +377,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     }
 
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$SNAP$EP_ACCOUNT"
+        val url = SNAP + EP_ACCOUNT
         val cred = credentialOf(account)
         val headers = HuaweiSigner.sign(cred, "GET", url, ByteArray(0)) + SNAP_EXTRA
 
@@ -415,7 +449,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 secretKey = account.extra.optString("sk"),
                 securityToken = account.extra.optString("st"),
             )
-            val infoUrl = "$SNAP$EP_ACCOUNT"
+            val infoUrl = SNAP + EP_ACCOUNT
             val infoHeaders = HuaweiSigner.sign(cred, "GET", infoUrl, ByteArray(0)) + SNAP_EXTRA
             val infoResp = Http.client.newCall(
                 Request.Builder().url(infoUrl).headers(infoHeaders.toHeaders()).get().build()
@@ -429,7 +463,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             }
 
             // ② 拉活动列表，找每日签到
-            val actUrl = "$SNAP$EP_ACTIVITIES?channel=IDE"
+            val actUrl = SNAP + EP_ACTIVITIES + "?channel=IDE"
             val actHeaders = HuaweiSigner.sign(cred, "GET", actUrl, ByteArray(0)) + SNAP_EXTRA
             val actResp = Http.client.newCall(
                 Request.Builder().url(actUrl).headers(actHeaders.toHeaders()).get().build()
@@ -478,7 +512,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             // ③ 领取
             val campaignId = activity.optString("campaignId")
             if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 campaignId")
-            val claimUrl = "$SNAP$EP_CLAIM"
+            val claimUrl = SNAP + EP_CLAIM
             val claimBody = JSONObject().put("campaignId", campaignId).put("channel", "IDE").toString()
             val claimHeaders = HuaweiSigner.sign(cred, "POST", claimUrl, claimBody.toByteArray()) + SNAP_EXTRA
             val claimResp = Http.client.newCall(
@@ -496,7 +530,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
 
             // ④ 确认
             if (claimData?.opt("id") != null) {
-                val confirmUrl = "$SNAP$EP_CONFIRM"
+                val confirmUrl = SNAP + EP_CONFIRM
                 val confirmBody = JSONObject().put("campaignId", campaignId).toString()
                 val confirmHeaders = HuaweiSigner.sign(cred, "POST", confirmUrl, confirmBody.toByteArray()) + SNAP_EXTRA
                 Http.client.newCall(
