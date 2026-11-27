@@ -98,14 +98,6 @@ data class Account(
     /** 额度汇总快照。null 表示从未查询过。 */
     val creditDetail: CreditSummary? = null,
 
-    /**
-     * 上次额度查询是否失败。
-     *
-     * **派生自 [creditDetail]**，不是独立存储 —— 两个地方存同一件事
-     * 迟早会不一致。持久化时也不再写 `credit_failed` 键。
-     */
-    val creditFailed: Boolean get() = creditDetail?.failed == true,
-
     /** 刷新令牌到期时间（毫秒）。0 = 无刷新令牌。 */
     val refreshExpiresAtMs: Long = 0L,
 
@@ -157,6 +149,16 @@ data class Account(
      */
     val extra: JSONObject = JSONObject(),
 ) {
+    /**
+     * 上次额度查询是否失败。
+     *
+     * **派生自 [creditDetail]**，不是独立存储 —— 两个地方存同一件事
+     * 迟早会不一致。持久化时也不再写 `credit_failed` 键。
+     *
+     * ⚠️ 必须放类体内：data class 主构造只能声明存储属性，
+     * `val x get() = ...` 写在参数列表里是语法错误。
+     */
+    val creditFailed: Boolean get() = creditDetail?.failed == true
 
     /** 凭据是否可用于发起请求。 */
     /**
