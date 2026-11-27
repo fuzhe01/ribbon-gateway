@@ -147,7 +147,10 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * - GET /minimax-cloud/api/v1/signin/status（带时区参数）
      * - POST /minimax-cloud/api/v1/signin/claim
      *
-     * 响应关键字段：claim_result（1=已领取 / 2=领取成功）、points（本次获得）
+     * 响应关键字段：claim_result（1=领取成功 / 2=今日已领取）、points（本次获得）
+     *
+     * ⚠️ 方向别写反：pack.js 的 MINIMAX_CLAIM_RESULT = { Claimed: 1, AlreadyClaimed: 2 }，
+     * 判定顺序是「先看 == AlreadyClaimed(2) → 已签到，再 != Claimed(1) → 失败」。
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
@@ -169,8 +172,10 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
             val statusData = statusO.optJSONObject("data") ?: statusO
 
-            // 已签到的判据：status 字段或 claimable
-            if (!statusData.optBoolean("claimable", true)) {
+            // 已签到的判据来自 days[] 面板：今天那格的 status 是否为已领取。
+            // ⚠️ 响应里没有顶层 claimable 布尔字段（它是按 days 统计出来的），
+            // 所以这里不能读 optBoolean("claimable")，只能看今日那格。
+            if (isTodayClaimed(statusData)) {
                 return@withContext CheckinResult.AlreadyClaimed
             }
 
@@ -192,9 +197,10 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
             val claimData = claimO.optJSONObject("data") ?: claimO
 
+            // pack.js: Claimed=1, AlreadyClaimed=2
             when (claimData.optInt("claim_result", -1)) {
-                1 -> CheckinResult.AlreadyClaimed
-                2 -> CheckinResult.Claimed(
+                2 -> CheckinResult.AlreadyClaimed
+                1 -> CheckinResult.Claimed(
                     credit = claimData.optDouble("points", 0.0),
                     unit = "point",
                 )
@@ -208,4 +214,24 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     /** 本地时区 ID（MiniMax 签到接口要带时区，否则按 UTC 算日期）。 */
     private fun timezoneId(): String = java.util.TimeZone.getDefault().id
+
+    /**
+     * 今日是否已签到。
+     *
+     * 判据来自 days[] 面板里 `is_today == true` 那一格的 `status`：
+     * pack.js 的 MINIMAX_SIGNIN_STATUS = { Upcoming:1, Claimable:2, Claimed:3, Disabled:4 }。
+     *
+     * 响应**没有**顶层 `claimable` 布尔字段（那是按 days 统计出来的派生值），
+     * 所以不能读 optBoolean("claimable") —— 那会恒返回默认值，判据形同虚设。
+     */
+    private fun isTodayClaimed(statusData: JSONObject): Boolean {
+        val days = statusData.optJSONArray("days") ?: return false
+        for (i in 0 until days.length()) {
+            val day = days.optJSONObject(i) ?: continue
+            if (day.optBoolean("is_today", false)) {
+                return day.optInt("status", 0) == 3  // Claimed
+            }
+        }
+        return false
+    }
 }
