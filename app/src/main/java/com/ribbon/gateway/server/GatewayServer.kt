@@ -322,6 +322,14 @@ class GatewayServer(
                         ok = outcome.ok,
                         elapsedMs = elapsed,
                     )
+                    // 原始日志：请求走哪个渠道、哪个账号、耗时多少
+                    runtime.addLog(
+                        (if (outcome.ok) "OK" else "FAIL") + " " +
+                            account.provider + "/" + resolution.model +
+                            " uid=" + account.uid.take(8) +
+                            " " + elapsed + "ms" +
+                            if (outcome.reason.isEmpty()) "" else " " + outcome.reason
+                    )
                 } finally {
                     gate.release(gateKey)
                 }

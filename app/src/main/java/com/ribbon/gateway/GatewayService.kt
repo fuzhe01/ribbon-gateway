@@ -138,6 +138,12 @@ object GatewayService {
 
     fun log(msg: String) = RLog.i("Gate", msg)
 
+    /** 记录网关请求日志。 */
+    fun addLog(msg: String) {
+        runtime.addLog(msg)
+        RLog.i("Gate", msg)
+    }
+
     /**
      * 记录/清空最近一次启动错误。
      *
