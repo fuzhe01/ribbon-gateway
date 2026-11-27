@@ -1,6 +1,7 @@
 package com.ribbon.gateway.data
 
 import org.json.JSONObject
+import com.ribbon.gateway.core.TimeSource
 
 /**
  * 模型目录。
@@ -78,4 +79,24 @@ object ModelCatalog {
             entries.keys.removeAll { it.startsWith("$provider/") }
         }
     }
+
+    /**
+     * 某渠道已拉到的模型列表：model → Entry。
+     *
+     * 与 [allKeys] 的区别：这个按渠道分组，界面按渠道展开时用。
+     */
+    fun entriesOf(provider: String): Map<String, Entry> =
+        models[provider]?.toMap() ?: emptyMap()
+
+    /**
+     * 某渠道的模型列表是否还新鲜（在 TTL 内）。
+     *
+     * 过期的列表仍可用，只是标记为「可能已变」——
+     * 上游加新模型不会让旧的失效，只是少了新的。
+     */
+    fun isFresh(provider: String): Boolean {
+        val at = fetchedAt[provider] ?: return false
+        return com.ribbon.gateway.core.TimeSource.millis() - at < TTL_MS
+    }
+
 }

@@ -50,6 +50,18 @@ interface Channel {
     /** 是否支持签到（界面用）。转发到 capabilities。 */
     val supportsCheckin: Boolean get() = capabilitiesOf(this).supportsCheckin
 
+    /** 签到是否按活动灰度下发。转发到 capabilities。 */
+    val checkinActivityScoped: Boolean
+        get() = capabilitiesOf(this).checkinActivityScoped
+
+    /** 积分是否由服务端自动发放。转发到 capabilities。 */
+    val autoDailyGrant: Boolean
+        get() = capabilitiesOf(this).autoDailyGrant
+
+    /** 是否支持活动自动化。转发到 capabilities。 */
+    val supportsActivityAutomation: Boolean
+        get() = capabilitiesOf(this).supportsActivityAutomation
+
     /**
      * 续期能力。
      *

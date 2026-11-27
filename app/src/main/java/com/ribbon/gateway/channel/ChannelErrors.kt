@@ -1,6 +1,7 @@
 package com.ribbon.gateway.channel
 
 import java.util.concurrent.ConcurrentHashMap
+import com.ribbon.gateway.core.TimeSource
 
 /**
  * 渠道最近一次错误记录。
@@ -41,7 +42,13 @@ object ChannelErrors {
     // key = "provider/uid|分类"
     private val latest = ConcurrentHashMap<String, Snapshot>()
 
-    private fun key(provider: String, uid: String, category: String): String =
+    /**
+     * 拼 key。
+     *
+     * 空 uid 用 `*` 兜 —— 渠道级错误（不分账号）用这个。
+     * 公开出来是为了让调用方能自己判断「我查的到底是账号级还是渠道级」。
+     */
+    fun key(provider: String, uid: String, category: String): String =
         "$provider/${uid.ifEmpty { "*" }}|$category"
 
     /** 记录一条错误。 */
@@ -76,6 +83,20 @@ object ChannelErrors {
     fun clearAccount(provider: String, uid: String) {
         val prefix = "$provider/${uid.ifEmpty { "*" }}|"
         latest.keys.filter { it.startsWith(prefix) }.forEach { latest.remove(it) }
+    }
+
+    /**
+     * 读最近一条（任意分类）。
+     *
+     * 界面显示「这个账号最近出了什么错」时用，不关心是哪个分类。
+     * 多个分类都有记录时取时间最新的那条。
+     */
+    fun last(provider: String, uid: String): String? {
+        val prefix = "$provider/${uid.ifEmpty { "*" }}|"
+        return latest.entries
+            .filter { it.key.startsWith(prefix) }
+            .maxByOrNull { it.value.atMs }
+            ?.value?.message
     }
 
     /** 清空全部（测试与「重置」用）。 */

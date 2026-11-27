@@ -35,6 +35,7 @@ import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountPool
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.channel.ChannelErrors
 
 internal data class ChannelStats(
     val total: Int,
@@ -424,11 +425,12 @@ internal fun infoLineOf(acc: Account, now: Long): String {
     if (ch?.supportsCheckin == true && (ci != null || ch.checkinActivityScoped)) {
         // 活动制渠道（如 Qoder）活动未下发到该账号时没有可签的东西，
         // 此时不该在卡片上留任何签到文案，否则会和顶部的签到按钮自相矛盾。
+        // 状态文案统一由 CheckinStatus.displayText() 给，不在这里散着写 ——
+        // 之前 4 个分支里有两处「已签」变体，改一处漏一处的风险太高。
         val streak = when {
             ci == null -> "签到状态获取失败"
-            ci.todayCheckedIn -> if (ci.streakDays > 0) "已签 " + ci.streakDays + " 天" else "已签"
-            !ci.active -> if (ch.checkinActivityScoped) "" else "未开通"
-            else -> "未签"
+            !ci.active && ch.checkinActivityScoped -> ""
+            else -> ci.displayText()
         }
         if (streak.isNotEmpty()) {
             parts.add(

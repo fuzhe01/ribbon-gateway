@@ -37,6 +37,8 @@ import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.ribbon.gateway.channel.ChannelCapabilities
+import com.ribbon.gateway.channel.RefreshCapability
 
 @Stable
 class RenewalLogPage(

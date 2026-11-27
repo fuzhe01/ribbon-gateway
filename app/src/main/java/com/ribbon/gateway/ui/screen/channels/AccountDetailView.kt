@@ -37,6 +37,7 @@ import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.StLoginDialog
+import com.ribbon.gateway.channel.CreditPackage
 
 @Composable
 internal fun AccountDetailScreen(

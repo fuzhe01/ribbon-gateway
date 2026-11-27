@@ -144,7 +144,17 @@ data class Account(
     /** 企业/组织 ID（部分渠道的账号属于某个企业，计费按企业走）。 */
     val enterpriseId: String = "",
 
-    /** 渠道特有状态。公共层不解释内容，只原样存取。 */
+    /**
+     * 渠道特有状态。
+     *
+     * **故意保持 JSONObject**：各渠道结构完全不同 ——
+     * CodeArts 是 ak/sk/st 三元组，AutoClaw 是 refresh_token 和签名密钥，
+     * Gemini 是 project，Trae 是 uid 和 dpop_private_key_jwk。
+     *
+     * 抽公共类型会变成一半字段恒为 null 的大杂烩，
+     * 而且每加一个渠道就要改那个类的定义。
+     * 读取方用 `extra.optString("xxx")`，缺失走默认值。
+     */
     val extra: JSONObject = JSONObject(),
 ) {
 
