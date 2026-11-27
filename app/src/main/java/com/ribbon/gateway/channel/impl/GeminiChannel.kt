@@ -115,6 +115,101 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 配额查询。
+     *
+     * 端点：POST https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary
+     *
+     * 关键点（对照 pack.js requestQuotaSummary）：
+     * - **必须带 project**：空对象 `{}` 对第二个账号会 403
+     * - 身份头与推理请求完全一致（5 个伪装头）
+     * - 响应按 bucket 分组：gemini-5h（5 小时窗口）/ gemini-weekly（周窗口）
+     * - 每个窗口的 remainingFraction 是 0..1 的小数，转成百分比
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "https://daily-cloudcode-pa.sandbox.googleapis.com/v1internal:retrieveUserQuotaSummary"
+        val project = account.extra.optString("project").ifEmpty { PROJECT }
+        val body = JSONObject().put("project", project).toString()
+
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(identityHeaders(account).toHeaders())
+                .post(body.toRequestBody("application/json".toMediaType()))
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) {
+                RLog.w("Gemini", "配额查询失败 HTTP $code")
+                return@withContext null
+            }
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            val windows = parseQuotaWindows(o)
+            val packages = mutableListOf<CreditPackage>()
+            windows.fiveHour?.let { packages.add(it) }
+            windows.weekly?.let { packages.add(it) }
+            if (packages.isEmpty()) return@withContext null
+            // 总配额 = 各窗口剩余百分比的平均值
+            val total = packages.sumOf { it.remaining } / packages.size
+            Credits(
+                total = Math.round(total * 100) / 100.0,
+                unit = "%",
+                packages = packages,
+            )
+        } catch (e: Exception) {
+            RLog.e("Gemini", "配额查询失败", e)
+            null
+        }
+    }
+
+    /** 解析配额窗口。 */
+    private fun parseQuotaWindows(o: JSONObject): QuotaWindows {
+        var fiveHour: CreditPackage? = null
+        var weekly: CreditPackage? = null
+        val groups = o.optJSONArray("groups") ?: return QuotaWindows(null, null)
+        for (i in 0 until groups.length()) {
+            val group = groups.optJSONObject(i) ?: continue
+            val buckets = group.optJSONArray("buckets") ?: continue
+            for (j in 0 until buckets.length()) {
+                val bucket = buckets.optJSONObject(j) ?: continue
+                val bucketId = bucket.optString("bucketId")
+                val fraction = bucket.optDouble("remainingFraction", -1.0)
+                if (bucketId.isEmpty() || fraction < 0) continue
+                val remaining = (Math.min(fraction, 1.0) * 100).let { Math.round(it * 100) / 100.0 }
+                val pkg = CreditPackage(
+                    name = when (bucketId) {
+                        BUCKET_FIVE_HOUR -> "5 小时窗口"
+                        BUCKET_WEEKLY -> "周窗口"
+                        else -> bucketId
+                    },
+                    remaining = remaining,
+                    total = 100.0,
+                    used = 100.0 - remaining,
+                    unit = "%",
+                )
+                when (bucketId) {
+                    BUCKET_FIVE_HOUR -> if (fiveHour == null) fiveHour = pkg
+                    BUCKET_WEEKLY -> if (weekly == null) weekly = pkg
+                }
+            }
+        }
+        return QuotaWindows(fiveHour, weekly)
+    }
+
+    private data class QuotaWindows(val fiveHour: CreditPackage?, val weekly: CreditPackage?)
+
+    /**
+     * Gemini 没有每日签到接口。
+     *
+     * 它的额度是 5 小时窗口 + 周窗口的滚动配额，由服务端自动重置，
+     * 不需要手动领取。返回 null 表示「该渠道无签到」。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = null
+
+    private companion object {
+        const val BUCKET_FIVE_HOUR = "gemini-5h"
+        const val BUCKET_WEEKLY = "gemini-weekly"
+    }
 }
