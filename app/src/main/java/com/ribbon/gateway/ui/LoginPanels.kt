@@ -1,0 +1,230 @@
+package com.ribbon.gateway.ui
+
+import android.app.Activity
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.core.RLog
+
+/**
+ * 三种登录面板。
+ *
+ * 对照用户要求：
+ * 1. **浏览器登录** —— 弹内置浏览器（WebLoginActivity），用户扫码或点授权
+ * 2. **手机号短信登录** —— 用户输手机号 → 收验证码 → 提交
+ * 3. **设备码登录** —— 显示一个码，用户在别处输入，轮询拿凭据
+ *
+ * 不提供「粘贴凭证」—— 粘贴的凭据来源不明、无法验证有效性，
+ * 而且格式各渠道不同，界面上做一堆粘贴框比直接登录更乱。
+ */
+
+/**
+ * 浏览器登录面板。
+ *
+ * 调 [WebLoginActivity.start] 打开内置浏览器，用户完成授权后回调。
+ */
+@Composable
+fun BrowserLoginPanel(
+    channel: Channel,
+    url: String,
+    onResult: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var status by remember { mutableStateOf("正在打开内置浏览器…") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("登录 ${channel.displayName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(status, style = MaterialTheme.typography.bodyMedium)
+                Button(
+                    onClick = {
+                        status = "正在跳转…"
+                        WebLoginActivity.start(
+                            host = androidx.activity.ComponentActivity::class.java,
+                            url = url,
+                            title = channel.displayName,
+                            callbackPrefix = "ribbon://login",
+                            onResult = { result ->
+                                if (result != null) {
+                                    status = "登录成功"
+                                    onResult(result)
+                                } else {
+                                    status = "未拿到凭据，请重试"
+                                }
+                            },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("打开浏览器") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("关闭") }
+        },
+    )
+}
+
+/**
+ * 手机号短信登录面板。
+ *
+ * 流程：输入手机号 → 点发送 → 输入验证码 → 点登录。
+ *
+ * 实际的短信发送和验证逻辑由各渠道的 `SmsLogin` 实现提供，
+ * 这里只做 UI 编排。渠道没有短信登录能力时不显示这个面板。
+ */
+@Composable
+fun SmsLoginPanel(
+    channel: Channel,
+    onSendCode: (phone: String) -> Result<Unit>,
+    onSubmit: (phone: String, code: String) -> Result<String>,
+    onResult: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var phone by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("请输入手机号") }
+    var statusBad by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("手机号登录 ${channel.displayName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // 手机号输入
+                OutlinedTextField(
+                    value = phone,
+                    onValueChange = { phone = it },
+                    label = { Text("手机号") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // 验证码输入
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { code = it },
+                    label = { Text("验证码") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                // 状态
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (statusBad) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // 发送验证码
+                    Button(
+                        onClick = {
+                            onSendCode(phone)
+                                .onSuccess { status = "验证码已发送"; statusBad = false }
+                                .onFailure { status = it.message ?: "发送失败"; statusBad = true }
+                        },
+                        enabled = phone.length >= 11,
+                    ) { Text("发送验证码") }
+                    // 提交
+                    Button(
+                        onClick = {
+                            onSubmit(phone, code)
+                                .onSuccess { onResult(it) }
+                                .onFailure { status = it.message ?: "登录失败"; statusBad = true }
+                        },
+                        enabled = code.length > 0,
+                    ) { Text("登录") }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+/**
+ * 设备码登录面板。
+ *
+ * 显示一个用户码，用户在别处（网页或客户端）输入这个码，
+ * App 轮询拿凭据。
+ *
+ * 轮询逻辑由渠道的 `DeviceCodeLogin` 实现提供，这里只做 UI。
+ */
+@Composable
+fun DeviceCodeLoginPanel(
+    channel: Channel,
+    onStart: () -> Result<Pair<String, () -> Result<String?>>>,
+    onDismiss: () -> Unit,
+) {
+    var code by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("正在生成设备码…") }
+    var statusBad by remember { mutableStateOf(false) }
+    var poll: (() -> Result<String?>)? by remember { mutableStateOf(null) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("设备码登录 ${channel.displayName}") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                // 设备码显示
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            code,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "请在其它设备上输入此码",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+                // 状态
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (statusBad) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.primary,
+                )
+                Button(
+                    onClick = {
+                        onStart()
+                            .onSuccess { (userCode, pollFn) ->
+                                code = userCode
+                                poll = pollFn
+                                status = "等待用户输入…"
+                                statusBad = false
+                                // 轮询拿结果
+                                LaunchedEffect(poll) {
+                                    poll?.invoke()
+                                        .onSuccess { result ->
+                                            if (result != null) onResult(result)
+                                        }
+                                        .onFailure { status = it.message ?: "轮询失败"; statusBad = true }
+                                }
+                            }
+                            .onFailure { status = it.message ?: "启动失败"; statusBad = true }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("生成设备码") }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
