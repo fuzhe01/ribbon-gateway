@@ -1,0 +1,190 @@
+package com.ribbon.gateway.server
+
+import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.store.AccountPool
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import org.json.JSONObject
+
+/**
+ * 本地 OpenAI 兼容网关。
+ *
+ * ## 职责边界
+ * - **收**：HTTP 请求（ServerSocket）
+ * - **鉴权**：API Key 校验
+ * - **分发**：按路径交给对应的 handler
+ * - **回**：写响应
+ *
+ * 不做的事：路由选号（那是 [Router] 的）、上游转发（那是 [Forwarder] 的）、
+ * 模型表聚合（那是 [ModelCatalog] 的）。
+ *
+ * ## 与旧项目的区别
+ * 旧项目（`GatewayServer` 3673 行）把 HTTP 服务、路由、转发、统计、模型表、限流
+ * 全塞在一个类里。这里拆成四个：
+ * - [GatewayServer]：只收请求、鉴权、分发
+ * - [Router]：选账号、熔断、会话粘性
+ * - [Forwarder]：转发到上游、SSE 拆帧、错误归一
+ * - [ModelCatalog]：模型表聚合与缓存
+ */
+class GatewayServer(
+    private val pool: AccountPool,
+    private val port: Int = 8790,
+    private val bindAddress: String = "127.0.0.1",
+    private val apiKey: () -> String = { "" },
+) {
+    @Volatile private var running = false
+    private var serverSocket: ServerSocket? = null
+    private val executor = Executors.newCachedThreadPool()
+
+    fun start() {
+        if (running) return
+        running = true
+        Thread({
+            try {
+                val ss = ServerSocket(port, 50, java.net.InetAddress.getByName(bindAddress))
+                serverSocket = ss
+                RLog.i("Gateway", "监听 $bindAddress:$port")
+                while (running) {
+                    val socket = ss.accept()
+                    executor.execute { handle(socket) }
+                }
+            } catch (e: Exception) {
+                if (running) RLog.e("Gateway", "服务异常", e)
+            }
+        }, "gateway-accept").start()
+    }
+
+    fun stop() {
+        running = false
+        runCatching { serverSocket?.close() }
+        executor.shutdownNow()
+    }
+
+    fun isRunning(): Boolean = running
+
+    private fun handle(socket: Socket) {
+        socket.soTimeout = 30_000
+        socket.use { s ->
+            val input = BufferedInputStream(s.getInputStream())
+            val output = BufferedOutputStream(s.getOutputStream())
+            try {
+                // 读请求行
+                val requestLine = readLine(input) ?: return
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val rawPath = parts[1]
+                val path = rawPath.split("?")[0]
+                val query = rawPath.substringAfter("?", "")
+
+                // 读请求头
+                val headers = mutableMapOf<String, String>()
+                while (true) {
+                    val line = readLine(input) ?: break
+                    if (line.isEmpty()) break
+                    val idx = line.indexOf(':')
+                    if (idx <= 0) continue
+                    val name = line.substring(0, idx).trim().lowercase()
+                    val value = line.substring(idx + 1).trim()
+                    headers[name] = value
+                }
+
+                // 鉴权（/v1/ 下的路由需要 API Key）
+                val routePath = if (path.length > 1 && path.endsWith("/")) path.dropLast(1) else path
+                if (routePath.startsWith("/v1/") && !authorized(headers)) {
+                    writeJson(output, 401, errorJson("invalid_api_key", "缺少或错误的 API Key"))
+                    return
+                }
+
+                // 读请求体
+                val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+                val body = if (contentLength > 0) {
+                    val buf = ByteArray(contentLength.toInt())
+                    var read = 0
+                    while (read < buf.size) {
+                        val n = input.read(buf, read, buf.size - read)
+                        if (n < 0) break
+                        read += n
+                    }
+                    String(buf, Charsets.UTF_8)
+                } else ""
+
+                // 分发
+                route(method, routePath, body, output, headers, query)
+            } catch (e: Exception) {
+                RLog.e("Gateway", "处理请求失败", e)
+                runCatching { writeJson(output, 500, errorJson("internal", e.message ?: "error")) }
+            }
+        }
+    }
+
+    private fun route(
+        method: String, path: String, body: String,
+        out: BufferedOutputStream, headers: Map<String, String>, query: String,
+    ) {
+        when {
+            path == "/v1/chat/completions" && method == "POST" -> {
+                // TODO: 交给 Router + Forwarder
+                writeJson(out, 501, errorJson("not_implemented", "对话功能待实现"))
+            }
+            path == "/v1/models" && method == "GET" -> {
+                // TODO: 交给 ModelCatalog
+                writeJson(out, 200, JSONObject().put("data", org.json.JSONArray()))
+            }
+            path == "/healthz" || path == "/" || path == "/health" -> {
+                writeJson(out, 200, JSONObject().put("status", if (running) "ok" else "degraded"))
+            }
+            else -> writeJson(out, 404, errorJson("not_found", "未知路径 $path"))
+        }
+    }
+
+    private fun authorized(headers: Map<String, String>): Boolean {
+        val expected = apiKey()
+        if (expected.isEmpty()) return true
+        val auth = headers["authorization"].orEmpty()
+        val bearer = if (auth.startsWith("Bearer ", ignoreCase = true)) auth.substring(7).trim() else ""
+        val direct = headers["x-api-key"].orEmpty().trim()
+        val exp = expected.toByteArray(Charsets.UTF_8)
+        return MessageDigest.isEqual(bearer.toByteArray(Charsets.UTF_8), exp) ||
+            MessageDigest.isEqual(direct.toByteArray(Charsets.UTF_8), exp)
+    }
+
+    private fun readLine(input: BufferedInputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) break
+            if (b != '\r'.code) sb.append(b.toChar())
+        }
+        return sb.toString()
+    }
+
+    private fun writeJson(out: BufferedOutputStream, status: Int, json: JSONObject) {
+        val payload = json.toString().toByteArray(Charsets.UTF_8)
+        val head = ("HTTP/1.1 $status ${statusText(status)}\r\n" +
+            "Content-Type: application/json; charset=utf-8\r\n" +
+            "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
+            .toByteArray(Charsets.US_ASCII)
+        out.write(head)
+        out.write(payload)
+        out.flush()
+    }
+
+    private fun errorJson(type: String, message: String): JSONObject =
+        JSONObject().put("error", JSONObject()
+            .put("message", message)
+            .put("type", type)
+            .put("param", JSONObject.NULL)
+            .put("code", type))
+
+    private fun statusText(code: Int): String = when (code) {
+        200 -> "OK"; 400 -> "Bad Request"; 401 -> "Unauthorized"
+        404 -> "Not Found"; 500 -> "Internal Server Error"; 501 -> "Not Implemented"
+        else -> "Unknown"
+    }
+}

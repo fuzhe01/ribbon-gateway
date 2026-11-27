@@ -6,10 +6,18 @@ import java.io.File
 
 class RibbonApp : Application() {
 
+    lateinit var pool: com.ribbon.gateway.store.AccountPool
+        private set
+    lateinit var gateway: com.ribbon.gateway.server.GatewayServer
+        private set
+
     override fun onCreate() {
         super.onCreate()
-        // 日志文件在 filesDir 下，不需要任何存储权限
         RLog.attach(File(filesDir, "logs"))
         RLog.i("App", "Ribbon 网关启动")
+
+        pool = com.ribbon.gateway.store.AccountPool.create(filesDir)
+        gateway = com.ribbon.gateway.server.GatewayServer(pool)
+        gateway.start()
     }
 }
