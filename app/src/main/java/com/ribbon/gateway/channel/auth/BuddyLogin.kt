@@ -23,10 +23,23 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object BuddyLogin {
 
-    private const val ENDPOINT_DEFAULT = "https://copilot.tencent.com"
-    private const val DOMAIN_DEFAULT = "copilot.tencent.com"
-    private const val UA = "CodeBuddyIDE/1.106.1"
-    private const val PLATFORM = "ide"
+    /** 按 provider 分派的上游地址。 */
+    private val ENDPOINT_BY_PROVIDER = mapOf(
+        "buddy" to "https://copilot.tencent.com",
+        "workbuddy" to "https://www.workbuddy.ai",
+    )
+
+    /** 按 provider 分派的 User-Agent。 */
+    private val UA_BY_PROVIDER = mapOf(
+        "buddy" to "CodeBuddyIDE/1.106.1",
+        "workbuddy" to "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/5.5.2",
+    )
+
+    /** 按 provider 分派的平台标识。 */
+    private val PLATFORM_BY_PROVIDER = mapOf(
+        "buddy" to "ide",
+        "workbuddy" to "workbuddy-ai",
+    )
 
     /** 上游「token 还没好」的业务码。 */
     private const val CODE_TOKEN_NOT_READY = 11217
