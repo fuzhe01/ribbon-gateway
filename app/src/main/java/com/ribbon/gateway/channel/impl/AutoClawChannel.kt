@@ -273,7 +273,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 ),
             )
         } catch (e: Exception) {
-            RLog.e(""AutoClaw"", "查询积分失败", e)
+            RLog.e("AutoClaw", "查询积分失败", e)
             null
         }
     }
@@ -347,7 +347,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             val gained = completeO.optJSONObject("data")?.optDouble("credit", 0.0) ?: 0.0
             CheckinResult.Claimed(credit = gained, unit = "积分")
         } catch (e: Exception) {
-            RLog.e(""AutoClaw"", "签到失败", e)
+            RLog.e("AutoClaw", "签到失败", e)
             CheckinResult.Failed(e.message ?: "未知错误")
         }
     }
