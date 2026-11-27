@@ -291,7 +291,10 @@ def find_root_error(log_path):
 # 看起来像是「缺成员」，实际是 385 行那个 lambda 的问题。
 #
 # 正确写法：改 for 循环，或在 Compose 里用 items()。
-COMPOSE_LAMBDA = re.compile(r'\.(forEach|map|filter|mapNotNull|flatMap|let|run|also|apply)\s*\{')
+# 只列**非内联** lambda 的集合函数。
+# let/run/also/apply 是 inline，lambda 继承调用方上下文，
+# 在 @Composable 里用是合法的 —— 列进来会造成大量误报。
+COMPOSE_LAMBDA = re.compile(r'\.(forEach|map|filter|mapNotNull|flatMap|sortedBy|groupBy|any|all|none|count|find|first|last)\s*\{')
 COMPOSABLE_CALL = re.compile(r'(?<![.\w])([A-Z][A-Za-z0-9_]*)\s*\(')
 
 
@@ -319,11 +322,35 @@ def check_composable_in_lambda(path, src):
                         'Float', 'Long', 'Int', 'Boolean', 'Byte', 'Char', 'Array',
                         'StringBuilder', 'ByteArray', 'CharArray', 'IntArray',
                         'SimpleDateFormat', 'Date', 'TimeZone', 'Locale', 'UUID',
-                        'MessageDigest', 'Cipher', 'KeyPairGenerator', 'Base64'):
+                        'MessageDigest', 'Cipher', 'KeyPairGenerator', 'Base64',
+                        'CreditPackage', 'DayStats', 'Package', 'CheckinStatus',
+                        'CreditSummary', 'RoutingGroup', 'GroupMember', 'Snapshot',
+                        'ChannelCapabilities', 'RefreshCapability', 'CheckinCapability',
+                        'Account', 'Request', 'Response', 'Headers', 'MediaType',
+                        'RequestRecord', 'StrategyPrefs', 'KeepAlivePrefs'):
                 continue
             hits.append((line, m.group(1), name))
             break
     return hits
+
+
+def check_composable_lambdas():
+    """扫 UI 目录的 .kt，找 lambda 里的疑似 @Composable 调用。
+
+    只扫 ui/ —— @Composable 只在那里出现。
+    数据类构造（CreditPackage、DayStats、Package 等）已在上层排除。
+    """
+    root = pathlib.Path(__file__).resolve().parent.parent
+    out = []
+    for f in root.glob("app/src/main/java/**/ui/**/*.kt"):
+        try:
+            src = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        rel = f.relative_to(root)
+        for line, kind, name in check_composable_in_lambda(str(rel), src):
+            out.append(f"{rel}:{line} .{kind}{{}} 内调用 {name}(…)，需改 for 循环")
+    return out
 
 
 def main():
@@ -349,6 +376,7 @@ def main():
     soft = [
         ("import 包名可疑", check_imports),
         ("全限定名可疑", check_fq_names),
+        ("lambda 内调 @Composable", check_composable_lambdas),
     ]
 
     failed = False

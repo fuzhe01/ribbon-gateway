@@ -562,7 +562,7 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                             .heightIn(max = WbTheme.dimens.logWindowMaxHeight)
                             .verticalScroll(rememberScrollState())
                     ) {
-                        displayLines.forEach { line ->
+                        for (line in displayLines) {
                             ChText(
                                 text = line,
                                 style = WbTheme.type.micro,
@@ -655,7 +655,7 @@ internal fun ChIntervalDialog(
         discardText = "取消",
         onDiscard = onDismiss,
     ) {
-        AutoTaskPrefs.INTERVAL_CHOICES.forEach { min ->
+        for (min in AutoTaskPrefs.INTERVAL_CHOICES) {
             val selected = min == current
             ChRow(
                 title = intervalLabel(min),

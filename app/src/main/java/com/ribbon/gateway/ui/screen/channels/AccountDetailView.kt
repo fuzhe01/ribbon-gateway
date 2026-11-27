@@ -297,7 +297,7 @@ private fun FieldCard(
             maxLines = 1,
         )
         Spacer(Modifier.height(WbTheme.dimens.xs))
-        rows.forEach { (k, v) ->
+        for ((k, v) in rows) {
             Row(
                 Modifier
                     .fillMaxWidth()

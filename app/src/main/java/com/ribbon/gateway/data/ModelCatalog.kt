@@ -18,8 +18,10 @@ object ModelCatalog {
 
     data class Entry(
         val name: String,
-        val credits: String,
-        val isFree: Boolean,
+        /** 上游标的额度提示（如「免费」「10 次/天」）。空串 = 未标注。 */
+        val credits: String = "",
+        /** 是否免费额度。false = 未知或收费。 */
+        val isFree: Boolean = false,
         val maxInputTokens: Int = 0,
         val maxOutputTokens: Int = 0,
         val supportsReasoning: Boolean = false,
