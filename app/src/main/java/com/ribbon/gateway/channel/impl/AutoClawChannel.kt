@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
@@ -63,15 +64,39 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
-    private const val BASE = "https://autoglm-acceleration-api.zhipuai.cn"
-    private const val EP_CHAT = "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions"
-    private const val EP_REFRESH = "/userapi/v1/refresh"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
+            "https://autoglm-acceleration-api.zhipuai.cn")
 
-    // dex 逆向实测：官方硬编码
-    private const val SOURCE_ID = "autoclaw"
-    private const val CLIENT_VERSION = "1.0.0"
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
+            "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions")
 
-    private const val APP_ID = "100001"
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/userapi/v1/refresh")
+
+    private val EP_TASKS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS,
+            "/autoclaw-proxy/proxy/autoclaw-task-list")
+
+    private val EP_TASK_COMPLETE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASK_COMPLETE,
+            "/autoclaw-proxy/proxy/autoclaw-task-complete")
+
+    private val EP_WALLETS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/agent-assetmgr/api/v2/wallets")
+
+    // dex 逆向实测：官方硬编码。这两个参与签名，改错会 400002。
+    private val SOURCE_ID: String
+        get() = ChannelTuning.str(id, "sourceId", "autoclaw")
+
+    private val CLIENT_VERSION: String
+        get() = ChannelTuning.str(id, "clientVersion", "1.0.0")
+
+    private val APP_ID: String
+        get() = ChannelTuning.str(id, "appId", "100001")
 
     /**
      * 每日签到任务的固定 task_id。
@@ -79,9 +104,15 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
      * 上游任务列表里还有 daily_inspiration_center 等其他 daily 任务，
      * 不能「遍历取第一个 daily」，必须认准这个 id。
      */
-    private const val DAILY_SIGNIN_ID = "daily_signin"
-    private const val SIGN_SECRET = "f327a8dd69decacbd47a7e388731f788"
-    private const val UA = "autoglm_app/1.0"
+    private val DAILY_SIGNIN_ID: String
+        get() = ChannelTuning.str(id, "dailySigninId", "daily_signin")
+
+    /** 续期签名密钥。参与 MD5(appId&ms&secret) 计算，改错会 400002。 */
+    private val SIGN_SECRET: String
+        get() = ChannelTuning.str(id, "signSecret", "f327a8dd69decacbd47a7e388731f788")
+
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "autoglm_app/1.0")
 
     // 官方 system 身份前缀（逐字照抄，缺它 → 406）
     private const val IDENTITY_PREFIX =
@@ -124,7 +155,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     }
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = "$BASE$EP_CHAT"
+        val url = BASE + EP_CHAT
         val payload = JSONObject(body.toString())
 
         // 身份前缀：上游要求首条 system 以 IDENTITY_PREFIX 开头，否则 406。
@@ -202,7 +233,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     }
 
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        val url = "$BASE$EP_REFRESH"
+        val url = BASE + EP_REFRESH
         val ts = TimeSource.millis().toString()  // 毫秒
         // 实测（2026-11-27）：这套头缺一个就 400001 Request data error。
         // 特别是 X-Product / X-Client-Type / X-Channel / X-Lang 这四个
@@ -277,7 +308,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
      * 这里只报总额 —— **不许编造分项**。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw"
+        val url = BASE + EP_WALLETS + "?biz_app_id=" + SOURCE_ID
         try {
             val req = Request.Builder()
                 .url(url)
@@ -334,7 +365,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
-            val listUrl = "$BASE/autoclaw-proxy/proxy/autoclaw-task-list"
+            val listUrl = BASE + EP_TASKS
             val listReq = Request.Builder()
                 .url(listUrl)
                 .headers(authHeaders(account).toHeaders())
@@ -381,7 +412,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 else CheckinResult.NotEligible("上游没有下发每日签到任务")
             }
 
-            val completeUrl = "$BASE/autoclaw-proxy/proxy/autoclaw-task-complete"
+            val completeUrl = BASE + EP_TASK_COMPLETE
             val body = JSONObject().put("task_id", dailyTaskId).toString()
             val completeReq = Request.Builder()
                 .url(completeUrl)
