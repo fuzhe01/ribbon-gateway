@@ -56,6 +56,7 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     override val id = "cline"
     override val displayName = "Cline"
+    override val region = Channel.Region.INTL
     override val vendor = "Cline"
     override val brandColor = 0xFF22C55E
     override val loginKind = Channel.LoginKind.BROWSER

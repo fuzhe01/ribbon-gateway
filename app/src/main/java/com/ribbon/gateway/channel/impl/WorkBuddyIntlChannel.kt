@@ -50,6 +50,7 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
     /** 复用 ic_ch_buddy_intl：本渠道与共用图标的那个是同一产品的不同区服。 */
     override val iconName = "ic_ch_buddy_intl"
     override val displayName = "WorkBuddy 国际版"
+    override val region = Channel.Region.INTL
     override val vendor = "腾讯"
     override val brandColor = 0xFF0B63CE
     override val loginKind = Channel.LoginKind.BROWSER

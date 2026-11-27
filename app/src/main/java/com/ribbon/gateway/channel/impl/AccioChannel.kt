@@ -51,6 +51,7 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     override val id = "accio"
     override val displayName = "Accio"
+    override val region = Channel.Region.INTL
     override val vendor = "阿里"
     override val brandColor = 0xFFFF6A00
     // 实际是网页登录（参考项目 roster 标 login:'paste'，但粘贴被禁用）。

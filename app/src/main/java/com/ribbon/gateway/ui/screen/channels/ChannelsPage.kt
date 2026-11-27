@@ -159,7 +159,7 @@ class ChannelsPage(
                 active = visible,
                 onOpenChannel = { openChannel = it },
                 onOpenRouting = { openRouting = true },
-                onOpenRenewalLog = {},
+                onOpenRenewalLog = { openRenewalLog = it },
             )
         }
         }
@@ -372,7 +372,7 @@ private fun ChannelListScreen(
         items(count = channels.size, key = { channels[it].id }) { index ->
             val ch = channels[index]
             val stats = channelStats.getValue(ch.id)
-            val renewalLog: (() -> Unit)? = if (stats.total > 0) {
+            val renewalLog: (() -> Unit)? = if (ch.supportsRefresh) {
                 { onOpenRenewalLog(ch.id) }
             } else {
                 null

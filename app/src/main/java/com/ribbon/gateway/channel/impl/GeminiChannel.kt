@@ -57,6 +57,7 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     override val id = "gemini"
     override val displayName = "Gemini Code Assist"
+    override val region = Channel.Region.INTL
     override val vendor = "Google"
     override val brandColor = 0xFF4285F4
     override val loginKind = Channel.LoginKind.BROWSER

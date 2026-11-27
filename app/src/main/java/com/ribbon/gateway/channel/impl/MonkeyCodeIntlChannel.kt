@@ -50,6 +50,7 @@ object MonkeyCodeIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     /** 复用 ic_ch_monkeycode：本渠道与共用图标的那个是同一产品的不同区服。 */
     override val iconName = "ic_ch_monkeycode"
     override val displayName = "MonkeyCode 国际"
+    override val region = Channel.Region.INTL
     override val vendor = "MonkeyCode"
     override val brandColor = 0xFF9B7CFF
     // 实际是网页登录（roster 标 paste，粘贴被禁用）。
