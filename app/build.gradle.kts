@@ -1,0 +1,146 @@
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+    id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+//  Ribbon 网关 —— 只走云端构建
+// ═══════════════════════════════════════════════════════════════════════
+//  本机没有 Android SDK，构建一律在 GitHub Actions 上跑。
+//  签名材料由 workflow 通过环境变量注入：
+//    RIBBON_STORE_FILE / RIBBON_STORE_PASSWORD / RIBBON_KEY_ALIAS / RIBBON_KEY_PASSWORD
+// ═══════════════════════════════════════════════════════════════════════
+
+val releaseSigningRequired = gradle.startParameter.taskNames
+    .map { it.substringAfterLast(':').lowercase() }
+    .any { it.contains("release") || it in setOf("assemble", "build", "bundle") }
+
+fun signingValue(key: String): String =
+    System.getenv(key)?.takeIf { it.isNotBlank() }
+        ?: (project.findProperty(key) as String?)?.takeIf { it.isNotBlank() }
+        ?: ""
+
+android {
+    namespace = "com.ribbon.gateway"
+    compileSdk = 36
+
+    defaultConfig {
+        applicationId = "com.ribbon.gateway"
+        minSdk = 26
+        targetSdk = 36
+
+        // versionCode 由 CI 从 gh-pages 的 latest.json 读已发布值再 +1 注入。
+        // 不注入时用这个基线，仅作本地占位 —— 本机不出包。
+        val vc = (findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+        versionCode = vc
+        versionName = (findProperty("versionName") as String?)?.takeIf { it.isNotBlank() }
+            ?: "0.1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        create("release") {
+            if (releaseSigningRequired) {
+                val ksPath = signingValue("RIBBON_STORE_FILE")
+                val storePw = signingValue("RIBBON_STORE_PASSWORD")
+                // 不允许弱口令回退：拿不到正式口令就中断构建。
+                // 静默用弱口令签出包发出去，事后极难发现（签名指纹变了，用户装不上更新）。
+                if (ksPath.isEmpty() || !file(ksPath).exists()) {
+                    error("缺少 release keystore：请设置 RIBBON_STORE_FILE")
+                }
+                if (storePw.isEmpty()) {
+                    error("缺少签名口令：请设置 RIBBON_STORE_PASSWORD")
+                }
+                storeFile = file(ksPath)
+                storePassword = storePw
+                keyAlias = signingValue("RIBBON_KEY_ALIAS").ifEmpty { "ribbon" }
+                keyPassword = signingValue("RIBBON_KEY_PASSWORD").ifEmpty { storePw }
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            isMinifyEnabled = false
+            isShrinkResources = false
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+        }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.getByName("release")
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    packaging {
+        resources.excludes += setOf(
+            "META-INF/**",
+            "kotlin/**",
+            "DebugProbesKt.bin",
+            "kotlin-tooling-metadata.json",
+            "kotlin-project-structure-metadata.json",
+        )
+    }
+
+    testOptions {
+        unitTests {
+            isReturnDefaultValues = true
+        }
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = true
+    }
+}
+
+dependencies {
+    // ── Compose ──────────────────────────────────────────────────────
+    implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    implementation("androidx.compose.ui:ui")
+    implementation("androidx.compose.ui:ui-graphics")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    implementation("androidx.compose.foundation:foundation")
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // ── AndroidX 基础 ────────────────────────────────────────────────
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.activity:activity-compose:1.11.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
+
+    // ── 协程 ─────────────────────────────────────────────────────────
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+
+    // ── 网络 / JSON ──────────────────────────────────────────────────
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("org.json:json:20240303")
+
+    // ── 测试 ─────────────────────────────────────────────────────────
+    testImplementation("junit:junit:4.13.2")
+    // 单元测试要用真的 org.json：android.jar 里那份是空壳
+    testImplementation("org.json:json:20240303")
+}

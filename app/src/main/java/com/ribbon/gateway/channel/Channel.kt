@@ -1,0 +1,240 @@
+package com.ribbon.gateway.channel
+
+import com.ribbon.gateway.store.Account
+import org.json.JSONObject
+
+/**
+ * 一个上游渠道的完整契约。
+ *
+ * ## 为什么这样切
+ * 旧项目（`ap-aggregator-open`）的 `Channel` 接口有 **40 多个**成员，
+ * 其中一半是「这个渠道有没有签到」「要不要显示积分」这类**展示开关**，
+ * 与「怎么发一次对话请求」完全混在一起。结果：
+ * · 加一个渠道要读 40 个字段才知道该覆盖哪些
+ * · 每个实现里散落着 `override val supportsXxx = true` 的样板
+ * · 改一个通用行为（比如错误分类）要在 15 个文件里各改一遍
+ *
+ * 这里拆成三个接口，各管一件事：
+ * · [Channel]       —— 身份与能力（这个渠道是谁、支持什么）
+ * · [ChatChannel]   —— 对话（发请求、解析响应）
+ * · [CredentialChannel] —— 凭据（登录、续期、额度、签到）
+ *
+ * 一个渠道可以只实现 [Channel]，需要对话就再实现 [ChatChannel]，
+ * 有凭据生命周期就再实现 [CredentialChannel]。**没实现的能力就是没有**，
+ * 不需要写 `override val supportsXxx = false`。
+ */
+interface Channel {
+    /** 稳定标识。落盘、路由、日志都用它，**改了等于换一个渠道**。 */
+    val id: String
+
+    /** 界面显示名，如「CodeArts」。 */
+    val displayName: String
+
+    /** 厂商名，如「华为云」。 */
+    val vendor: String
+
+    /** 品牌色，0 表示不指定。 */
+    val brandColor: Long get() = 0L
+
+    /** 区域。国际站与国内站是两个独立渠道（端点、账号体系都不同）。 */
+    val region: Region get() = Region.CN
+
+    enum class Region { CN, INTL }
+
+    /** 登录方式。决定界面上弹什么登录面板。 */
+    val loginKind: LoginKind get() = LoginKind.NONE
+
+    enum class LoginKind {
+        /** 不需要登录（本地模型、免鉴权端点）。 */
+        NONE,
+
+        /** 网页扫码 / 手机号。走 WebView 或外部浏览器。 */
+        BROWSER,
+
+        /** 粘贴凭据（Cookie / 一段 JSON / API Key）。 */
+        PASTE,
+
+        /** 标准 OAuth 回调。 */
+        OAUTH,
+
+        /** 设备码 + PKCE。 */
+        DEVICE_CODE,
+    }
+
+    /**
+     * 默认模型 id。空串表示「没有默认，必须显式指定」。
+     *
+     * 不设成必填：有些渠道的模型表完全来自上游，本地写死一个默认值
+     * 会在上游改名后静默失效。
+     */
+    val defaultModel: String get() = ""
+}
+
+/**
+ * 对话能力。
+ *
+ * 实现者的职责只有两件：**把 [JSONObject] 变成上游能懂的请求**，
+ * 以及**把上游的响应流原样交回来**。流式解析、SSE 拆帧、错误分类
+ * 都由上层统一处理 —— 15 个渠道各写一遍 SSE 解析正是旧项目最贵的一类重复。
+ */
+interface ChatChannel : Channel {
+
+    /**
+     * 发起一次对话。
+     *
+     * @param account 用哪个账号的凭据。
+     * @param body OpenAI 格式的请求体，**已经是上游能接受的内容**（模型名、参数都已归一）。
+     *             实现者不应再改写其中任何字段 —— 用户的参数就是用户的参数。
+     * @return 成功时给出响应流；失败时给出结构化的错误。
+     */
+    suspend fun chat(account: Account, body: JSONObject): ChatResult
+}
+
+/** 对话结果。 */
+sealed interface ChatResult {
+    /**
+     * 上游开始返回数据。调用方负责读完并关闭 [stream]。
+     *
+     * 只交出流，不解析 —— 解析逻辑全渠道共用一份。
+     */
+    data class Streaming(
+        val stream: java.io.InputStream,
+        val contentType: String?,
+        /** 上游原样响应头，用于取 `Retry-After` 之类的限流提示。 */
+        val headers: Map<String, String> = emptyMap(),
+    ) : ChatResult
+
+    /**
+     * 失败。[code] 是 HTTP 状态码（-1 表示没走到网络层），
+     * [kind] 是**结构化分类**，界面按它决定颜色与文案，不许去 contains 上游原文。
+     */
+    data class Failed(
+        val code: Int,
+        val kind: ErrorKind,
+        val message: String,
+        /** 上游原始响应体，仅用于日志与排障。 */
+        val raw: String = "",
+        /** 上游给的限流重置提示。 */
+        val retryAfter: String? = null,
+    ) : ChatResult
+}
+
+/**
+ * 错误分类。**一个状态一个判定入口**：界面读这个枚举，不读文案。
+ *
+ * 上游改一个字（「token 过期」→「凭证过期」），靠 contains 判断的实现立即失效，
+ * 所有失效账号会显示成正常。旧项目吃过这个亏。
+ */
+enum class ErrorKind {
+    /** 额度用尽 / 积分不足。 */
+    Quota,
+
+    /** 账号被上游封禁或策略拦截。 */
+    PolicyBlocked,
+
+    /** 客户端指纹被拒（UA、设备信息不符）。 */
+    ClientFingerprint,
+
+    /** 凭据失效，需要重新登录。 */
+    AuthInvalid,
+
+    /** 整体限流。 */
+    RateLimited,
+
+    /** 单个模型限流。 */
+    ModelRateLimited,
+
+    /** 上游排队中，稍后重试可能成功。 */
+    Queued,
+
+    /** 模型已下线或不可用。 */
+    ModelGone,
+
+    /** 参数错误（我们自己发错了）。 */
+    ParamError,
+
+    /** 认不出的错误。 */
+    Unknown,
+}
+
+/**
+ * 凭据能力：登录、续期、额度、签到。
+ *
+ * 这些是「账号的生命周期」，与「怎么发对话」无关 —— 一个渠道可能有凭据
+ * 但没有对话（比如只用来查额度的），也可能有对话但没有续期（凭据长期有效）。
+ */
+interface CredentialChannel : Channel {
+
+    /**
+     * 续期。返回新的 [Account]，**调用方负责写回账号池**。
+     *
+     * 返回 null 表示这个渠道不需要续期（凭据长期有效）。
+     * 抛异常表示续期失败 —— 异常类型决定是否重试（见 [RefreshFailure]）。
+     */
+    suspend fun refresh(account: Account): Account? = null
+
+    /**
+     * 查询额度。返回 null 表示这个渠道不提供额度信息。
+     *
+     * 不许编造：查不到就是 null，界面显示「上游不告知」。
+     */
+    suspend fun credits(account: Account): Credits? = null
+
+    /**
+     * 每日签到。返回 null 表示这个渠道没有签到。
+     *
+     * **不做自动重试** —— 签到是写操作，重试可能重复领取。
+     */
+    suspend fun checkin(account: Account): CheckinResult? = null
+
+    /** 凭据到期时间（毫秒）。0 表示永久有效或未知。 */
+    fun expiresAt(account: Account): Long = 0L
+}
+
+/** 额度快照。 */
+data class Credits(
+    val total: Double,
+    val unit: String,
+    /** 各子包的明细，没有就留空。 */
+    val packages: List<CreditPackage> = emptyList(),
+)
+
+data class CreditPackage(
+    val name: String,
+    val remaining: Double,
+    val total: Double,
+    val used: Double,
+    val unit: String,
+)
+
+/** 签到结果。 */
+sealed interface CheckinResult {
+    /** 领取成功。[credit] 是本次获得的量，0 表示上游没告知具体数值。 */
+    data class Claimed(val credit: Double = 0.0, val unit: String = "") : CheckinResult
+
+    /** 今天已经领过了。这是正常状态，不是错误。 */
+    data object AlreadyClaimed : CheckinResult
+
+    /** 这个账号不参与签到活动（不是积分计费账号 / 没下发活动）。 */
+    data class NotEligible(val reason: String) : CheckinResult
+
+    /** 失败。 */
+    data class Failed(val message: String) : CheckinResult
+}
+
+/**
+ * 续期失败的类型。决定调度器要不要重试、重试间隔多长。
+ *
+ * 分开的理由：网络抖动该快速重试（60 秒），凭据彻底失效则重试一万次也没用。
+ * 混成一个异常会导致「refresh_token 已废还在每分钟重试」这种无意义请求。
+ */
+sealed class RefreshFailure(message: String) : Exception(message) {
+    /** 网络层失败（DNS / 连接 / 代理）。快速重试。 */
+    class Network(message: String) : RefreshFailure(message)
+
+    /** 凭据彻底失效。**不重试**，需要用户重新登录。 */
+    class TokenExpired(message: String) : RefreshFailure(message)
+
+    /** 其他失败（上游 5xx、解析失败）。慢速重试。 */
+    class Other(message: String) : RefreshFailure(message)
+}
