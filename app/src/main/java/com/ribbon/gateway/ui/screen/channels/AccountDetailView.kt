@@ -36,7 +36,7 @@ import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.data.Account
 import com.ribbon.gateway.data.AccountStore
 import com.ribbon.gateway.ui.core.WbTheme
-import com.ribbon.gateway.ui.screen.settings.StLoginDialog
+import com.ribbon.gateway.ui.StLoginDialog
 
 @Composable
 internal fun AccountDetailScreen(

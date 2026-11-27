@@ -23,6 +23,12 @@ data class RoutingGroup(
     val strategy: Strategy = Strategy.FAILOVER,
     val maxOutputTokens: Int = 0,
 ) {
+    /** 显示名（界面用；为空时回退到 [id]）。 */
+    val displayName: String get() = name.ifEmpty { id }
+
+    /** 路由策略 id（持久化与界面用字符串，避免枚举名改动破坏存储）。 */
+    val routeStrategy: String get() = strategy.name.lowercase()
+
     enum class Strategy {
         /** 故障转移：按优先级依次试，失败才换下一个。 */
         FAILOVER,
@@ -69,6 +75,8 @@ data class GroupMember(
     val priority: Int = 100,
     val weight: Int = 1,
     val maxOutputTokens: Int = 0,
+    /** 上下文窗口大小（tokens）。0 = 未知。 */
+    val contextTokens: Int = 0,
 ) {
     val key: String get() = "$provider/$model"
 

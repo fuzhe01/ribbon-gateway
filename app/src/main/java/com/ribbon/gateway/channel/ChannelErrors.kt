@@ -1,11 +1,78 @@
 package com.ribbon.gateway.channel
 
+import java.util.concurrent.ConcurrentHashMap
+
 /**
- * 渠道错误分类的 UI 文案常量。
+ * 渠道最近一次错误记录。
  *
- * 对照旧项目 ChannelErrors，只保留 UI 用到的 [MODELS]。
+ * ## 用途
+ * 界面上每个账号/渠道旁边显示「上次额度查询失败：HTTP 403」这类提示。
+ * 与 [RLog][com.ribbon.gateway.core.RLog] 的分工：
+ * - RLog 是**时间序列**日志，全量、按时间排、会落盘
+ * - 这里是**最新快照**，每个 (provider, uid, 分类) 只保留最后一条
+ *
+ * ## 为什么需要两份
+ * 日志页要看「发生过什么」，卡片要看「现在什么状态」。
+ * 从日志里现捞最新一条不是不行，但要反向扫描 + 解析，每帧都做太贵。
  */
 object ChannelErrors {
-    /** 「模型」分类的文案。 */
+
+    /** 「模型」分类。 */
     const val MODELS = "模型"
+
+    /** 「额度」分类。 */
+    const val CREDITS = "额度"
+
+    /** 「对话」分类。 */
+    const val CHAT = "对话"
+
+    /** 「签到」分类。 */
+    const val CHECKIN = "签到"
+
+    /** 「续期」分类。 */
+    const val REFRESH = "续期"
+
+    /** 一条错误记录。 */
+    data class Snapshot(
+        val message: String,
+        val atMs: Long,
+    )
+
+    // key = "provider/uid|分类"
+    private val latest = ConcurrentHashMap<String, Snapshot>()
+
+    private fun key(provider: String, uid: String, category: String): String =
+        "$provider/${uid.ifEmpty { "*" }}|$category"
+
+    /** 记录一条错误。 */
+    fun reportFor(provider: String, uid: String, category: String, message: String) {
+        latest[key(provider, uid, category)] = Snapshot(
+            message = message,
+            atMs = com.ribbon.gateway.core.TimeSource.millis(),
+        )
+    }
+
+    /**
+     * 读最近一条错误。
+     *
+     * @return null 表示没有错误记录（不代表成功，只是没记录）
+     */
+    fun lastFor(provider: String, uid: String, category: String): Snapshot? =
+        latest[key(provider, uid, category)]
+
+    /** 清除某账号某分类的错误。 */
+    fun clearFor(provider: String, uid: String, category: String) {
+        latest.remove(key(provider, uid, category))
+    }
+
+    /** 清除某账号的所有错误。 */
+    fun clearAccount(provider: String, uid: String) {
+        val prefix = "$provider/${uid.ifEmpty { "*" }}|"
+        latest.keys.filter { it.startsWith(prefix) }.forEach { latest.remove(it) }
+    }
+
+    /** 清空全部（测试与「重置」用）。 */
+    fun clearAll() {
+        latest.clear()
+    }
 }

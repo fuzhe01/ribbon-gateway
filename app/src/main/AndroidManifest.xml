@@ -32,6 +32,11 @@
             </intent-filter>
         </activity>
 
+        <!-- 保活闹钟接收器：定时把网关拉起来 -->
+        <receiver
+            android:name=".ReviveReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

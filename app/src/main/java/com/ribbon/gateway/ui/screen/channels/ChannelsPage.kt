@@ -43,7 +43,7 @@ import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.ui.core.WbPage
-import com.ribbon.gateway.ui.screen.settings.StLoginDialog
+import com.ribbon.gateway.ui.StLoginDialog
 import com.ribbon.gateway.data.RoutingGroups
 import androidx.compose.material3.Icon
 import com.ribbon.gateway.ui.core.components.WbCard

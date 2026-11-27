@@ -37,6 +37,39 @@ interface Channel {
     val brandColor: Long get() = 0L
 
     /**
+     * 额度单位（界面用）。
+     *
+     * 转发到 [ChannelCapabilities.creditUnit]，让 UI 不必先取 capabilities 再读。
+     * 渠道覆盖 [capabilities] 即可，不用单独实现这个。
+     */
+    val creditUnit: String get() = capabilitiesOf(this).creditUnit
+
+    /** 是否支持续期（界面用）。转发到 capabilities。 */
+    val supportsRefresh: Boolean get() = capabilitiesOf(this).supportsRefresh
+
+    /** 是否支持签到（界面用）。转发到 capabilities。 */
+    val supportsCheckin: Boolean get() = capabilitiesOf(this).supportsCheckin
+
+    /**
+     * 续期策略描述（界面显示）。
+     *
+     * 如「提前 1 小时 / 寿命 2 小时」「不续期」。
+     */
+    val refreshPolicy: String
+        get() {
+            val cap = capabilitiesOf(this).refresh
+                ?: return "不续期"
+            if (!cap.supported) return "不续期"
+            val lifeMin = cap.lifespanMs / 60_000
+            val renewAt = cap.renewAtPercent
+            return if (cap.oneShot) {
+                "一次性 · 寿命 ${lifeMin}min"
+            } else {
+                "寿命 ${lifeMin}min · ${renewAt}% 时续期"
+            }
+        }
+
+    /**
      * 图标资源名（不含扩展名）。
      *
      * 界面按名字查 `R.drawable.<iconName>`。空串表示用默认图标。

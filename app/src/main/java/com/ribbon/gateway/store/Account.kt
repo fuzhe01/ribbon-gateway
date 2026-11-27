@@ -123,6 +123,32 @@ data class Account(
 ) {
 
     /** 凭据是否可用于发起请求。 */
+    /**
+     * 是否可用（界面用）。
+     *
+     * 比 [isUsable] 多考虑风控与限流：界面上「可用」意味着现在点进去
+     * 能直接发请求，不只是凭据没过期。
+     */
+    val isAvailable: Boolean
+        get() = isUsable() && !riskActive &&
+            (rateLimitedUntilMs <= 0 || TimeSource.millis() >= rateLimitedUntilMs)
+
+    /**
+     * 状态描述（界面显示）。
+     *
+     * 优先级：失效 > 风控 > 限流 > 停用 > 过期 > 可用。
+     * 失效是终态，比临时性的限流更该先说。
+     */
+    val status: String
+        get() = when {
+            authInvalid -> "凭据失效"
+            riskActive -> "风控中"
+            rateLimitedUntilMs > 0 && TimeSource.millis() < rateLimitedUntilMs -> "限流中"
+            !enabled -> "已停用"
+            !isUsable() -> "已过期"
+            else -> "可用"
+        }
+
     fun isUsable(nowMs: Long = TimeSource.millis()): Boolean =
         enabled && !authInvalid && accessToken.isNotEmpty() &&
             (expiresAtMs == 0L || expiresAtMs > nowMs)

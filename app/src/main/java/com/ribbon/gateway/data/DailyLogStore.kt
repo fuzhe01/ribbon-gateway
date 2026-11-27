@@ -166,7 +166,20 @@ data class DayStats(
     val failed: Int = 0,
     val totalMs: Long = 0,
     val tokens: Long = 0,
+    /** 缓存命中 token 数（用于算命中率）。 */
+    val cachedTokens: Long = 0,
+    /** 各渠道请求数：provider → 次数。 */
+    val channels: Map<String, Int> = emptyMap(),
+    /** 失败原因分布：原因 → 次数。 */
+    val failReasons: Map<String, Int> = emptyMap(),
 ) {
+    /** token 总数（与 [tokens] 同义，UI 用这个名字）。 */
+    val tokensTotal: Long get() = tokens
+
+    /** 缓存命中率（0..100）。没有 token 时返回 0。 */
+    val cacheHitPercent: Int
+        get() = if (tokens <= 0) 0 else ((cachedTokens * 100) / tokens).toInt()
+
     /** 平均耗时。分母是 ok + failed（中止的不代表上游性能）。 */
     val avgMs: Long get() = if (ok + failed == 0) 0 else totalMs / (ok + failed)
 

@@ -18,4 +18,54 @@ object RoutingGroups {
 
     fun all(): List<com.ribbon.gateway.store.RoutingGroup> =
         store?.all() ?: emptyList()
+
+    /**
+     * 按 id 或名字查找（**含已停用的组**）。
+     *
+     * 与 `store.find(id)` 的区别：那个只返回 enabled 的组（路由时用），
+     * 这个是编辑界面用的 —— 用户要能打开一个已停用的组去改。
+     */
+    fun findAny(idOrName: String): com.ribbon.gateway.store.RoutingGroup? =
+        all().firstOrNull { it.id == idOrName || it.name == idOrName }
+
+    /**
+     * 新建或更新。
+     *
+     * @return 是否成功（store 未 attach 时返回 false）
+     */
+    fun upsert(ctx: android.content.Context, group: com.ribbon.gateway.store.RoutingGroup): Boolean {
+        val s = store ?: return false
+        s.put(group)
+        afterChange(ctx)
+        return true
+    }
+
+    /** 删除。 */
+    fun remove(ctx: android.content.Context, id: String): Boolean {
+        val s = store ?: return false
+        s.remove(id)
+        afterChange(ctx)
+        return true
+    }
+
+    /** 启用/停用。 */
+    fun setEnabled(ctx: android.content.Context, id: String, enabled: Boolean): Boolean {
+        val s = store ?: return false
+        val cur = s.all().firstOrNull { it.id == id } ?: return false
+        s.put(cur.copy(enabled = enabled))
+        afterChange(ctx)
+        return true
+    }
+
+    /**
+     * 变更后钩子。
+     *
+     * 现在只清模型缓存 —— 路由组的成员变了，可用模型集合跟着变。
+     * 旧项目这里还调了 5 个别的刷新，其中大部分是别处的职责。
+     */
+    private fun afterChange(ctx: android.content.Context) {
+        runCatching {
+            com.ribbon.gateway.server.GatewayServer.invalidateModelsCache()
+        }
+    }
 }

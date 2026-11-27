@@ -126,8 +126,8 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
             StRowGap()
             StRow(
                 title = "后台保活",
-                hint = "悬浮窗、唤醒锁、电池优化",
-                value = (if (floatingIntent) "悬浮窗已开" else "悬浮窗未开") + " · " +
+                hint = "隐形保活、唤醒锁、电池优化",
+                value = (if (floatingIntent) "保活已开" else "保活未开") + " · " +
                     (if (batteryOk) "电池已放行" else "电池未放行"),
                 onClick = { onOpen(SettingsSub.KeepAlive) },
             )
