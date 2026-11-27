@@ -194,6 +194,8 @@ fun DeviceCodeLoginPanel(
     var status by remember { mutableStateOf("正在生成设备码…") }
     var statusBad by remember { mutableStateOf(false) }
     var poll: (() -> Result<String?>)? by remember { mutableStateOf(null) }
+    // onStart 是 suspend 函数，onClick 是普通 lambda，必须在协程里调
+    val scope = rememberCoroutineScope()
 
     // 轮询必须在 @Composable 上下文里启动，不能塞进按钮回调
     // （onStart 的 onSuccess 闭包不是 Composable 作用域）。
@@ -240,6 +242,7 @@ fun DeviceCodeLoginPanel(
                 )
                 Button(
                     onClick = {
+                        scope.launch {
                         onStart()
                             .onSuccess { (userCode, pollFn) ->
                                 code = userCode
@@ -248,6 +251,7 @@ fun DeviceCodeLoginPanel(
                                 statusBad = false
                             }
                             .onFailure { status = it.message ?: "启动失败"; statusBad = true }
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("生成设备码") }
