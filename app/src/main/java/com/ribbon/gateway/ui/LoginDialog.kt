@@ -243,8 +243,8 @@ private fun loginUrlOf(channel: Channel): String {
         "qodercn" -> "https://qoder.com.cn"
         "magicrew" -> "https://letsmagic.cn"
         "magicrew-intl" -> "https://magicrew.ai"
-        "monkeycode" -> "https://monkeycode-ai.com"
-        "monkeycode-intl" -> "https://monkeycode-ai.net"
+        "monkeycode" -> "https://monkeycode-ai.com/login"
+        "monkeycode-intl" -> "https://monkeycode-ai.net/login"
         "accio" -> "https://www.accio-ai.com"
         "astudio" -> "https://agent.xfyun.cn"
         "marvis" -> "https://yybadaccess.3g.qq.com"
@@ -284,8 +284,10 @@ private suspend fun resolveBrowserLogin(
 
     val impl = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel)
     if (impl != null) {
-        val acc = impl.loginFromCookie(payload, nickname)
-        if (acc != null) return acc
+        // 渠道已经自己实现换票，拿不到凭据就是换票失败。
+        // 不再回落到 accountFrom：那会把整串 cookie 塞进 accessToken，
+        // 存出一个「能登录但对话必失败」的号。
+        return impl.loginFromCookie(payload, nickname)
     }
     return com.ribbon.gateway.channel.auth.CookieCredential
         .accountFrom(channel, payload)

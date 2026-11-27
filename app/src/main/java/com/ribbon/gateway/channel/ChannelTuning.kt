@@ -46,6 +46,13 @@ object ChannelTuning {
     const val K_EP_DRAW = "epDraw"
     const val K_EP_ACTIVITY_STATUS = "epActivityStatus"
     const val K_EP_REFRESH = "epRefresh"
+    const val K_EP_API_KEYS = "epApiKeys"
+    const val K_EP_STATUS = "epStatus"
+    const val K_EP_WALLET = "epWallet"
+    const val K_EP_TOKEN = "epToken"
+    const val K_GATEWAY_HOST = "gatewayHost"
+    const val K_CLIENT_ID = "clientId"
+    const val K_ANTHROPIC_VERSION = "anthropicVersion"
 
     // ── 行为开关 ────────────────────────────────────────────────────
     const val K_READ_TIMEOUT = "readTimeout"
@@ -54,7 +61,7 @@ object ChannelTuning {
     /**
      * 界面可见的全部调参键。
      *
-     * **只放这 24 个，是有意的口径**：调参页按它过滤显示，
+     * **只放标准键，是有意的口径**：调参页按它过滤显示，
      * 所以「已改 N 项」只能数这些，否则 N 会大于页面上能看到的行数。
      *
      * 动态键（如某渠道的 `ua.market`）不在表里，由
@@ -63,10 +70,11 @@ object ChannelTuning {
     val K_ALL: List<String> = listOf(
         K_APP_VERSION, K_IDE_VERSION, K_IDE_VERSION_CODE, K_PLUGIN_VERSION, K_PLUGIN_VERSION_ALT,
         K_UA, K_CLIENT_PLATFORM,
-        K_HOST, K_AUTH_HOST, K_STS,
+        K_HOST, K_AUTH_HOST, K_STS, K_GATEWAY_HOST, K_CLIENT_ID,
         K_EP_CHAT, K_EP_MODELS, K_EP_CREDITS, K_EP_CHECKIN, K_EP_CHECKIN_CLAIM, K_EP_REFRESH,
         K_EP_CHECKIN_INFO, K_EP_TASKS, K_EP_TASK_COMPLETE, K_EP_DRAW_STATUS, K_EP_DRAW,
         K_EP_ACTIVITY_STATUS,
+        K_EP_API_KEYS, K_EP_STATUS, K_EP_WALLET, K_EP_TOKEN, K_ANTHROPIC_VERSION,
         K_READ_TIMEOUT,
     )
 
@@ -94,6 +102,13 @@ object ChannelTuning {
         K_EP_DRAW -> "抽奖路径"
         K_EP_ACTIVITY_STATUS -> "活动状态路径"
         K_EP_REFRESH -> "续期路径"
+        K_EP_API_KEYS -> "换密钥路径"
+        K_EP_STATUS -> "用户资料路径"
+        K_EP_WALLET -> "钱包路径"
+        K_EP_TOKEN -> "换票路径"
+        K_GATEWAY_HOST -> "推理网关域名"
+        K_CLIENT_ID -> "OAuth 客户端 ID"
+        K_ANTHROPIC_VERSION -> "Anthropic 版本"
         K_READ_TIMEOUT -> "读取超时 秒"
         K_SIGN_URI_TRAILING_SLASH -> "签名路径补尾斜杠"
         else -> key  // 动态键直接回显原始 key

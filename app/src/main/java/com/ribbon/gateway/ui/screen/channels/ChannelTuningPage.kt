@@ -404,10 +404,32 @@ private fun defaultOf(provider: String, key: String): String? = when (provider) 
         ChannelTuning.K_IDE_VERSION -> "1.106.1"
         else -> null
     }
-    "buddy_intl" -> when (key) {
+    "workbuddy" -> when (key) {
         ChannelTuning.K_HOST -> "https://www.workbuddy.ai"
-        ChannelTuning.K_UA -> "CodeBuddyIDE/1.106.1"
-        ChannelTuning.K_IDE_VERSION -> "1.106.1"
+        ChannelTuning.K_UA -> "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/5.5.2"
+        ChannelTuning.K_IDE_VERSION -> "5.5.2"
+        else -> null
+    }
+    "monkeycode" -> when (key) {
+        ChannelTuning.K_HOST -> "https://proxy.monkeycode-ai.com/v1"
+        ChannelTuning.K_AUTH_HOST -> "https://monkeycode-ai.com"
+        ChannelTuning.K_EP_CHAT -> "/messages"
+        ChannelTuning.K_EP_CREDITS -> "/api/v1/users/wallet"
+        ChannelTuning.K_EP_CHECKIN -> "/api/v1/users/wallet/checkin"
+        ChannelTuning.K_UA ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ChannelTuning.K_ANTHROPIC_VERSION -> "2023-06-01"
+        else -> null
+    }
+    "monkeycode-intl" -> when (key) {
+        ChannelTuning.K_HOST -> "https://monkeycode-ai.net"
+        ChannelTuning.K_EP_CHAT -> "/v1/messages"
+        ChannelTuning.K_GATEWAY_HOST -> "https://proxy.monkeycode-ai.net"
+        ChannelTuning.K_EP_API_KEYS -> "/api/v1/users/ohmyagent/api-keys"
+        ChannelTuning.K_EP_STATUS -> "/api/v1/users/status"
+        ChannelTuning.K_EP_WALLET -> "/api/v1/users/wallet"
+        ChannelTuning.K_ANTHROPIC_VERSION -> "2023-06-01"
         else -> null
     }
     "trae" -> when (key) {
