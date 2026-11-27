@@ -388,6 +388,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     )
 
     /** 旅行状态。 */
+    /** 旅行状态。arriveAt / serverNow 单位是秒。 */
     data class TravelStatus(
         val state: String,
         val locationName: String,
@@ -400,7 +401,11 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         /** 是否已到达可领取。 */
         val arrived: Boolean
             get() = state == "arrived" ||
-                (state == "traveling" && arriveAt > 0 && serverNow >= arriveAt)
+                (state == "traveling" && arriveAt > 0L && serverNow >= arriveAt)
+
+        /** 距到达还剩几秒。未出发时为 0。 */
+        val remainingSeconds: Long
+            get() = if (arriveAt <= 0L) 0L else (arriveAt - serverNow).coerceAtLeast(0L)
     }
 
     /** 领取结果。 */
@@ -434,20 +439,25 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
      */
     suspend fun travelStatus(account: Account): TravelStatus? = withContext(Dispatchers.IO) {
         val root = travelCall(account, "travel/status", "GET", null) ?: return@withContext null
-        val d = root.optJSONObject("data") ?: return@withContext null
+        parseTravel(root)
+    }
+
+    /**
+     * 从响应里解析旅行状态。
+     *
+     * depart 和 status 返回的 data 结构完全一致，共用这一份解析。
+     */
+    private fun parseTravel(root: JSONObject): TravelStatus? {
+        val d = root.optJSONObject("data") ?: return null
         val state = d.optString("state")
-        if (state.isEmpty()) return@withContext null
-        TravelStatus(
+        if (state.isEmpty()) return null
+        return TravelStatus(
             state = state,
-            locationName = d.optString("location_name").ifEmpty {
-                d.optJSONObject("location")?.optString("name").orEmpty()
-            },
+            locationName = d.optJSONObject("location")?.optString("name").orEmpty(),
             arriveAt = (d.opt("arrive_at") as? Number)?.toLong() ?: 0L,
             serverNow = (d.opt("server_now") as? Number)?.toLong() ?: 0L,
             rewardCredit = (d.opt("reward_credit") as? Number)?.toInt() ?: 0,
-            letter = d.optString("letter_text").ifEmpty {
-                d.optJSONObject("letter")?.optString("text").orEmpty()
-            },
+            letter = d.optJSONObject("letter")?.optString("text").orEmpty(),
             dailyLimitReached = d.optBoolean("daily_limit_reached", false),
         )
     }
@@ -455,15 +465,16 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     /**
      * 出发去某地点。
      *
-     * 发出后回查状态，确认真的变成 traveling 或 arrived。
+     * depart 的响应自带完整状态，不用再查一次。
      */
     suspend fun travelDepart(account: Account, locationId: Int): TravelStatus? =
         withContext(Dispatchers.IO) {
             val body = JSONObject().put("location_id", locationId)
-            travelCall(account, "travel/depart", "POST", body) ?: return@withContext null
-            val after = travelStatus(account) ?: return@withContext null
-            if (after.state !in setOf("traveling", "arrived")) return@withContext null
-            after
+            val root = travelCall(account, "travel/depart", "POST", body)
+                ?: return@withContext null
+            val st = parseTravel(root) ?: return@withContext null
+            if (st.state !in setOf("traveling", "arrived")) return@withContext null
+            st
         }
 
     /**
@@ -511,19 +522,34 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             val text = resp.body?.string().orEmpty()
             val code = resp.code
             resp.close()
+            val o = runCatching { JSONObject(text) }.getOrNull()
             if (code !in 200..299) {
-                RLog.w("WorkBuddy", "旅行 " + path + " HTTP " + code)
+                lastTravelError = o?.optString("msg").orEmpty().ifEmpty { "HTTP " + code }
+                RLog.w("WorkBuddy", "旅行 " + path + " HTTP " + code + " " + lastTravelError)
                 return null
             }
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+            if (o == null) {
+                lastTravelError = "响应不是 JSON"
+                return null
+            }
             if (o.optInt("code", -1) != 0) {
-                RLog.w("WorkBuddy", "旅行 " + path + " code=" + o.optInt("code"))
+                lastTravelError = o.optString("msg").orEmpty().ifEmpty {
+                    "code=" + o.optInt("code")
+                }
+                RLog.w("WorkBuddy", "旅行 " + path + " " + lastTravelError)
                 return null
             }
+            lastTravelError = ""
             o
         } catch (e: Exception) {
+            lastTravelError = e.message.orEmpty()
             RLog.e("WorkBuddy", "旅行 " + path + " 失败", e)
             null
         }
     }
+
+    /** 最近一次旅行调用的失败原因。成功时为空串。 */
+    @Volatile
+    var lastTravelError: String = ""
+        private set
 }
