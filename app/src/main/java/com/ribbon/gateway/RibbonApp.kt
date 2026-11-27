@@ -25,6 +25,9 @@ class RibbonApp : Application() {
         sticky = com.ribbon.gateway.store.StickySessionStore.create(filesDir)
         // UiBridge 是 UI 层的兼容入口，必须在任何 UI 调用前赋值
         com.ribbon.gateway.ui.adapter.UiBridge.pool = pool
+        // 数据层初始化
+        com.ribbon.gateway.data.DailyLogStore.attach(File(filesDir, "stats").also { it.mkdirs() })
+        com.ribbon.gateway.data.RoutingGroups.attach(groups)
         val router = com.ribbon.gateway.server.Router(pool)
         val forwarder = com.ribbon.gateway.server.Forwarder()
         gateway = com.ribbon.gateway.server.GatewayServer(pool, router, forwarder)
