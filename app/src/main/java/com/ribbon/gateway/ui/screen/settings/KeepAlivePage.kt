@@ -181,8 +181,8 @@ private fun KaSwitchGroup(
                 if (on) {
                     stToast(
                         context,
-                        if (running) "已开启；重启网关后生效（更耗电）"
-                        else "已开启，锁屏后保持 CPU 运行（更耗电）",
+                        if (running) "已开启；重启网关后生效 · 更耗电"
+                        else "已开启，锁屏后保持 CPU 运行 · 更耗电",
                     )
                 } else {
                     stToast(
@@ -204,8 +204,8 @@ private fun KaSwitchGroup(
                 stToast(
                     context,
                     when {
-                        on && GatewayService.isRunning() -> "已开启，熄屏后 WiFi 不再休眠（更耗电）"
-                        on -> "已开启；启动网关后生效（更耗电）"
+                        on && GatewayService.isRunning() -> "已开启，熄屏后 WiFi 不再休眠 · 更耗电"
+                        on -> "已开启；启动网关后生效 · 更耗电"
                         GatewayService.isRunning() -> "已关闭，WiFi 锁已释放"
                         else -> "已关闭"
                     },
@@ -282,7 +282,7 @@ private fun kaToggleFloating(context: Context, on: Boolean, onVersionBump: () ->
         if (startedGateway && AccountStore.get(context).size() == 0) {
             stToast(context, "隐形保活已开；还没有账号，先到「渠道」页登录")
         } else {
-            stToast(context, "已开启隐形保活" + if (startedGateway) "（已同时启动网关）" else "")
+            stToast(context, "已开启隐形保活" + if (startedGateway) " · 已同时启动网关" else "")
         }
     } catch (t: Throwable) {
         KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_FLOATING, oldIntent)
@@ -303,7 +303,7 @@ private fun KaPermissionGroup(
     StSection(title = "系统权限") {
         KaPermRow(
             title = "悬浮窗权限",
-            hint = "隐形悬浮窗保活的前提；未授予时只有前台服务保活（网关照常跑，抗清理弱一档）",
+            hint = "隐形悬浮窗保活的前提；未授予时只有前台服务保活，网关照常跑但抗清理弱一档",
             badge = if (snap.overlay) "已授权" else "未授权",
             tone = if (snap.overlay) WbBadgeTone.Ok else WbBadgeTone.Warn,
             onClick = {
@@ -420,9 +420,9 @@ private fun KaStatusCard(snap: KaSnapshot) {
     // 可选的增强手段，不进这个分数——全关掉也不代表基础保活没配好，
     // 所以文案只说「基础保活」，不把分数说成整页保活的完成度。
     val title = when {
-        score >= 5 -> "基础保活已配置（5/5）"
-        score >= 3 -> "基础保活部分配置（" + score + "/5）"
-        else -> "基础保活未配置（" + score + "/5）"
+        score >= 5 -> "基础保活已配置 · 5/5"
+        score >= 3 -> "基础保活部分配置 " + score + "/5"
+        else -> "基础保活未配置 " + score + "/5"
     }
     val titleColor = when {
         score >= 5 -> colors.ok

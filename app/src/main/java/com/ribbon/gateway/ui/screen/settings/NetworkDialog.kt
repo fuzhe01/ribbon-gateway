@@ -34,7 +34,7 @@ internal fun StNetworkDialog(
     val running = remember { GatewayService.isRunning() }
 
     StDialogFrame(onDismiss = onDismiss, title = "局域网与端口") {
-        StDialogMessage("端口被占用时会自动往后找空位（最多试 10 个）。")
+        StDialogMessage("端口被占用时会自动往后找空位 · 最多试 10 个。")
         Spacer(Modifier.height(StSpace.md))
         Text(
             text = "监听端口",

@@ -256,7 +256,7 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             val activityCode = slot.optString("activityCode")
             val configRevision = slot.optLong("configRevision", 0L)
             if (slotState != "available" || activityCode.isEmpty()) {
-                return@withContext CheckinResult.NotEligible("无可用活动（slotState=$slotState）")
+                return@withContext CheckinResult.NotEligible("无可用活动 slotState=$slotState")
             }
 
             // ② 查上下文

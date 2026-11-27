@@ -266,7 +266,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 return@withContext if (status in listOf("CLAIMED", "CONFIRMED")) {
                     CheckinResult.AlreadyClaimed
                 } else {
-                    CheckinResult.NotEligible("当前不可领取（status=$status）")
+                    CheckinResult.NotEligible("当前不可领取 status=$status")
                 }
             }
 

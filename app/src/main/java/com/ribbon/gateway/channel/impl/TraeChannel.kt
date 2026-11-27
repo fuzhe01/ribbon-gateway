@@ -298,7 +298,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 return@withContext if (status in listOf("CLAIMED", "CONFIRMED", "CONSUMED")) {
                     CheckinResult.AlreadyClaimed
                 } else {
-                    CheckinResult.NotEligible("当前不可领取（status=$status）")
+                    CheckinResult.NotEligible("当前不可领取 status=$status")
                 }
             }
 

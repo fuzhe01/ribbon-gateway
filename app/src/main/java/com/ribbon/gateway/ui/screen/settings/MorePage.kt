@@ -120,7 +120,7 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
                 title = "局域网端口",
                 hint = "监听端口 + 是否允许局域网访问",
                 value = (if (lan) "局域网可访问" else "仅本机访问") + " · 端口 " + port +
-                    if (running && actualPort != port) "（实际 " + actualPort + "）" else "",
+                    if (running && actualPort != port) " · 实际 " + actualPort else "",
                 onClick = { networkOpen = true },
             )
             StRowGap()

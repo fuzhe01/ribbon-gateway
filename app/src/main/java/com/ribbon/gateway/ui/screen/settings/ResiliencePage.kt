@@ -96,7 +96,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                                 "「单账号在途上限」管的是同时挂几个请求，这一项管的是多久打一次 —— " +
                                 "两者缺一不可。只限并发时，客户端连着提问会把同一个号打成" +
                                 "「每秒一次」的稳定流水，这个形态本身就是脚本特征；真人是要读完回复再敲下一条的。\n\n" +
-                                "开启后请求会变慢（尤其只有一个账号时）。账号池大建议开 1~3 秒。",
+                                "开启后请求会变慢 · 尤其只有一个账号时。账号池大建议开 1~3 秒。",
                         current = (minIntervalMs / 1000).toInt(),
                         min = 0,
                         max = 60,
@@ -135,7 +135,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(queueTimeoutMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "排队超时（秒）",
+                        title = "排队超时 · 秒",
                         desc = "许可占满时最多排多久，0 = 立即拒绝。",
                         current = (queueTimeoutMs / 1000L).toInt(),
                         min = 0,
@@ -155,7 +155,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.secOrUnlimited(requestTimeoutMs / 1000L),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "单请求总时限（秒）",
+                        title = "单请求总时限 · 秒",
                         desc = "包含排队、换号、上游返回的全部时间。排队超时必须小于它，否则排队等不到上限就被它截断。",
                         current = (requestTimeoutMs / 1000L).toInt(),
                         min = 0,
@@ -175,7 +175,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(queueReserveMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "排队预留（秒）",
+                        title = "排队预留 · 秒",
                         desc = "排队最多用到「总时限减去这个值」，最多可填总时限的一半。",
                         current = (queueReserveMs / 1000L).toInt(),
                         min = 0,
@@ -209,7 +209,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
             }
         }
 
-        StSection(title = "熔断器（按渠道）") {
+        StSection(title = "熔断器 · 按渠道") {
             StNumRow(
                 title = "连续失败阈值",
                 hint = "某渠道连续失败几次就熔断",
@@ -235,7 +235,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(breakerOpenMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "熔断静默时长（秒）",
+                        title = "熔断静默时长 · 秒",
                         desc = "熔断后静默多少秒。",
                         current = (breakerOpenMs / 1000L).toInt(),
                         min = 1,
@@ -310,7 +310,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(rateLimitCooldownMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "账号级限流冷却（秒）",
+                        title = "账号级限流冷却 · 秒",
                         desc = "账号级限流时整个账号歇多久。",
                         current = (rateLimitCooldownMs / 1000L).toInt(),
                         min = 1,
@@ -329,7 +329,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(accountCapMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "账号冷却上限（秒）",
+                        title = "账号冷却上限 · 秒",
                         desc = "账号冷却的时长上限。",
                         current = (accountCapMs / 1000L).toInt(),
                         min = 1,
@@ -350,7 +350,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(modelCooldownMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "冷却时长（秒）",
+                        title = "冷却时长 · 秒",
                         desc = "模型报额度到顶 / 限流后不再挑它多久。只冷却这一个模型。",
                         current = (modelCooldownMs / 1000L).toInt(),
                         min = 1,
@@ -369,7 +369,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 value = StFormat.msToSec(modelCapMs),
                 onClick = {
                     dialog = StDialogSpec.number(
-                        title = "冷却上限（秒）",
+                        title = "冷却上限 · 秒",
                         desc = "模型冷却的时长上限。",
                         current = (modelCapMs / 1000L).toInt(),
                         min = 1,

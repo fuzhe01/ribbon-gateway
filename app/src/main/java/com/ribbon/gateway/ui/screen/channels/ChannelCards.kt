@@ -317,7 +317,7 @@ internal fun failureReason(acc: Account, now: Long): String {
                 .snapshotFor(acc.provider, acc.uid, com.ribbon.gateway.channel.ChannelErrors.CREDITS)
                 ?: return ""
             val age = now - snap.atMs
-            if (age in 0..86_400_000L) "${snap.message}（${chAgo(age)}）" else snap.message
+            if (age in 0..86_400_000L) "${snap.message} · ${chAgo(age)}" else snap.message
         }
     }
     val dead = isCredentialDead(acc, now)
@@ -325,7 +325,7 @@ internal fun failureReason(acc: Account, now: Long): String {
     val canRefresh = channelSupportsRefresh(acc.provider)
     val reason = if (dead) {
         if (canRefresh) "登录已过期，请回本渠道重新登录这个号"
-        else "登录已过期，请回本渠道重新登录这个号（此渠道不支持自动续期）"
+        else "登录已过期，请回本渠道重新登录这个号。此渠道不支持自动续期"
     } else chBriefErr(raw)
     val hint = when {
         dead -> ""
@@ -447,8 +447,8 @@ internal fun infoLineOf(acc: Account, now: Long): String {
             when {
                 isCredentialDead(acc, now) -> chExpiry(acc, now).ifEmpty { "首选凭据已失效" }
                 isCredentialExpired(acc, now) -> chExpiry(acc, now)
-                !channelSupportsRefresh(acc.provider) -> exp + "（此渠道不支持续期，到期请重新登录）"
-                acc.refreshToken.isEmpty() -> exp + "（本机未存续期票，重新登录可恢复自动续期）"
+                !channelSupportsRefresh(acc.provider) -> exp + " · 此渠道不支持续期，到期请重新登录"
+                acc.refreshToken.isEmpty() -> exp + " · 本机未存续期票，重新登录可恢复自动续期"
                 else -> exp
             }
         )

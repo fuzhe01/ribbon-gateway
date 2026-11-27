@@ -193,7 +193,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val dpopJwk = account.extra.optString("dpop_private_key_jwk")
 
         if (refreshToken.isEmpty() || codeVerifier.isEmpty() || dpopJwk.isEmpty()) {
-            RLog.w("CodeArts", "缺少续期三件套（refresh_token/code_verifier/dpop_jwk），跳过续期")
+            RLog.w("CodeArts", "缺少续期三件套 refresh_token/code_verifier/dpop_jwk，跳过续期")
             return@withContext null
         }
 
@@ -368,7 +368,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 return@withContext if (status in listOf("CLAIMED", "CONFIRMED", "CONSUMED")) {
                     CheckinResult.AlreadyClaimed
                 } else {
-                    CheckinResult.NotEligible("当前不可领取（status=$status）")
+                    CheckinResult.NotEligible("当前不可领取 status=$status")
                 }
             }
 

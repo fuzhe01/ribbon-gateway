@@ -238,7 +238,7 @@ class LogsPage : WbPage {
             ConfirmDialog(
                 tokens = tokens,
                 title = "清空日志",
-                body = "会清空全部请求记录和原始日志（累计统计保留），且无法恢复。确定清空？",
+                body = "会清空全部请求记录和原始日志 · 累计统计保留，且无法恢复。确定清空？",
                 confirmText = "清空",
                 onDismiss = { confirmClear = false },
                 onConfirm = {

@@ -101,7 +101,7 @@ private fun earliestSummary(
 ): String {
     val soon = list.mapNotNull { a -> a.expiresAtMs.takeIf { it > 0 } }.minOrNull()
         ?: return "最早到期：未记录"
-    return "最早到期：" + fmtLeft(soon) + "（" + fmtAbs(soon) + "）"
+    return "最早到期：" + fmtLeft(soon) + " · " + fmtAbs(soon)
 }
 
 /**
@@ -117,8 +117,8 @@ private fun refreshTicketSummary(
 ): String {
     val soon = list.mapNotNull { a -> a.refreshExpiresAtMs.takeIf { it > 0 } }.minOrNull()
         ?: return "续期票到期：上游不告知"
-    if (soon <= now) return "续期票到期：已过期，需重新登录（" + fmtAbs(soon) + "）"
-    return "续期票到期：" + fmtLeft(soon) + "（" + fmtAbs(soon) + "）"
+    if (soon <= now) return "续期票到期：已过期，需重新登录 · " + fmtAbs(soon)
+    return "续期票到期：" + fmtLeft(soon) + " · " + fmtAbs(soon)
 }
 
 private fun nextRenewSummary(
@@ -169,7 +169,7 @@ private fun nextRenewSummary(
         val inMin = (at.first() - now) / 60_000L
         val rest = at.size - 1
         // wake 开时提示两条路径都会续；wake 关时如实说到期才续，不提前提前量。
-        val tail = if (wakeOn) "（闹钟提前续；到点定时器还会再试）" else "（到期时定时器续）"
+        val tail = if (wakeOn) " · 闹钟提前续，到点定时器还会再试" else " · 到期时定时器续"
         val head = if (rest <= 0) "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后"
         else "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后，另有 " + rest + " 个随后"
         return head + tail
@@ -241,7 +241,7 @@ private fun renewStrategyText(
         // 模式类型必须点明：固定到期点 = 续期只换票不续命（实测百度搭子续期前后 expires 差 0 秒），
         // 到点仍需重新登录。不许把「不延长」说得好像还能续命（AGENTS 第十节）。
         return "固定到期点 · 续期只换票、不延长有效期，到点仍需重新登录。" +
-            "到期前按寿命一成提前续（最少 30 分钟，最多 6 小时；闹钟唤醒按此提前量，App 内定时器到点也续）"
+            "到期前按寿命一成提前续，最少 30 分钟、最多 6 小时；闹钟唤醒按此提前量，App 内定时器到点也续"
     }
     // 滚动续期 = 换发新票并带新到期时间，到期时间顺延。这是模式语义，
     // 不对具体渠道打包票（个别上游可能不延长），故说「顺延」而非保证无限续。
@@ -599,7 +599,7 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
         ChDialog(
             title = "清空本渠道续期日志",
             onDismiss = { clearLogConfirm = false },
-            message = "将删除本渠道的全部续期与自动执行记录（当前 " + logLines.size + " 条，" +
+            message = "将删除本渠道的全部续期与自动执行记录，当前 " + logLines.size + " 条，" +
                 "包括各账号混在一起的历史），清空后无法恢复。\n\n" +
                 "账号本身和续期、间隔设置都不受影响，之后的记录会重新开始记。",
             confirmText = "清空",

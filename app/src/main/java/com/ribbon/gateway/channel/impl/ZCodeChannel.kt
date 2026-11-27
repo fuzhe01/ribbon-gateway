@@ -58,7 +58,7 @@ object ZCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val loginKind = Channel.LoginKind.NONE
     override val defaultModel = "GLM-5.3-Flash"
 
-    private const val BASE = "http://127.0.0.1:8848"  // 本机端口（待确认）
+    private const val BASE = "http://127.0.0.1:8848"  // 本机端口，待确认
     private const val EP_CHAT = "/chat/completions"
 
     private fun headers(account: Account): Map<String, String> = mapOf(

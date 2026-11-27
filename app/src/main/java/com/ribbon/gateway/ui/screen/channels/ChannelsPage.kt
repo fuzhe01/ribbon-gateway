@@ -354,7 +354,7 @@ private fun ChannelListScreen(
                             if (totalAccounts > 0) {
                                 totalAccounts.toString() + " 个账号"
                             } else {
-                                "还没有账号（点进去登录或导入）"
+                                "还没有账号，点进去登录或导入"
                             },
                     style = WbTheme.type.caption,
                     color = WbTheme.colors.textTertiary,
@@ -495,7 +495,7 @@ private fun ChannelListScreen(
             onDismiss = { exportPickOpen = false },
             content = {
                 ChSelectRow(
-                    label = "全部账号（含停用）",
+                    label = "全部账号 · 含停用",
                     count = totalAccounts,
                     selected = exportScope == ExportScope.ALL,
                     onSelect = { exportScope = ExportScope.ALL },
@@ -1110,7 +1110,7 @@ private fun refreshCredits(
     fun finish() {
         if (!finished.compareAndSet(false, true)) return
         val msg = when {
-            bad.get() == 0 -> "积分已刷新（" + ok.get() + " 个）"
+            bad.get() == 0 -> "积分已刷新 " + ok.get() + " 个"
             ok.get() == 0 -> "积分刷新失败：" + bad.get() + " 个账号都没查到，原因见卡片"
             else -> "积分已刷新 " + ok.get() + " 个，失败 " + bad.get() + " 个"
         }
@@ -1151,7 +1151,7 @@ private fun startCheckin(
     if (known.isNotEmpty() && pending == 0) {
         chToast(
             context,
-            "今天都已经签过了（" + known.count { it.todayCheckedIn } + " 个账号），明天再来",
+            "今天都已经签过了 " + known.count { it.todayCheckedIn } + " 个账号，明天再来",
         )
         return false
     }
@@ -1269,12 +1269,12 @@ internal fun checkinSummaryText(
             else -> "今日没有新发放的每日积分"
         }
     }
-    val suffix = if (reasons.isEmpty()) "" else "（" + reasons.take(2).joinToString("；") + "）"
+    val suffix = if (reasons.isEmpty()) "" else " · " + reasons.take(2).joinToString("；")
     return when {
         s.claimed == 0 && s.failed == 0 && s.already > 0 ->
-            "今天都已经签过了（" + s.already + " 个账号），明天再来"
+            "今天都已经签过了 " + s.already + " 个账号，明天再来"
         s.claimed == 0 && s.failed == 0 && s.inactive > 0 ->
-            "该渠道当前没有可参与的签到活动（" + s.inactive + " 个账号）"
+            "该渠道当前没有可参与的签到活动，共 " + s.inactive + " 个账号"
         s.claimed > 0 && s.failed == 0 ->
             "签到成功 " + s.claimed + " 个" +
                     if (s.gainedCredits > 0) {

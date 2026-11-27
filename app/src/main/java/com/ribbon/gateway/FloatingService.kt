@@ -193,7 +193,7 @@ class FloatingService : Service() {
             wm.addView(view, params)
             overlayView = view
             overlayAttached = true
-            RLog.i("KeepAlive", "隐形悬浮窗已挂上（1×1 透明）")
+            RLog.i("KeepAlive", "隐形悬浮窗已挂上 · 1×1 透明")
         }.onFailure { e ->
             overlayAttached = false
             RLog.e("KeepAlive", "挂悬浮窗失败，降级为纯前台服务", e)

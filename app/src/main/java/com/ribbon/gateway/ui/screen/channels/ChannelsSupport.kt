@@ -687,7 +687,7 @@ internal fun chExpiry(acc: Account, now: Long): String {
         val raw = acc.accessToken.trim().removePrefix("Bearer ").removePrefix("bearer ")
         val looksJwt = raw.startsWith("eyJ") && raw.count { it == '.' } == 2
         return when {
-            looksJwt -> "凭据到期时间待解析（重启后按 token 校正）"
+            looksJwt -> "凭据到期时间待解析，重启后按 token 校正"
             else -> "凭据寿命上游不告知"
         }
     }
@@ -700,7 +700,7 @@ internal fun chExpiry(acc: Account, now: Long): String {
     // chExpiry 是纯函数，拿不到 Context 去读偏好设置，硬塞一个隐式依赖会让
     // 这个函数在测试里无法调用。开关状态由调用方在文案后自己补。
     val willAutoRenew = channelSupportsRefresh(acc.provider) && acc.refreshToken.isNotEmpty()
-    val tail = if (willAutoRenew) "（到期前自动续期）" else ""
+    val tail = if (willAutoRenew) " · 到期前自动续期" else ""
     return when {
         remain <= 0 -> if (willAutoRenew) "凭据已过期，等待自动续期" else "凭据已过期"
         min < 60 -> "凭据 ${min} 分钟后过期" + tail

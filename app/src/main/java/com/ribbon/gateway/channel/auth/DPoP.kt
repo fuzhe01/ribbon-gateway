@@ -90,7 +90,7 @@ object DPop {
 
         // ES256 = ECDSA with SHA-256
         val signer = Signature.getInstance("SHA256withECDSA")
-        signer.initSign(kp.keyPair.privateKey)
+        signer.initSign(kp.keyPair.private)
         signer.update(signingInput.toByteArray(Charsets.US_ASCII))
         val derSig = signer.sign()
 
@@ -146,8 +146,8 @@ object DPop {
     /** 导出 EC 公钥为 JWK。 */
     private fun ecPublicToJwk(kp: KeyPair): String {
         val pub = kp.public as ECPublicKey
-        val x = pub.w.affineX.toBigInteger().toByteArray().let { trimTo32(it) }
-        val y = pub.w.affineY.toBigInteger().toByteArray().let { trimTo32(it) }
+        val x = pub.w.affineX.toByteArray().let { trimTo32(it) }
+        val y = pub.w.affineY.toByteArray().let { trimTo32(it) }
         return JSONObject()
             .put("kty", "EC")
             .put("crv", "P-256")
@@ -261,7 +261,7 @@ object HuaweiSts {
                 errorCode.contains("STS5.1806") ||
                 errorMsg.contains("refresh token has been used", ignoreCase = true)
             ) {
-                throw TokenExpired("refresh_token 已失效（$errorCode）：请重新登录")
+                throw TokenExpired("refresh_token 已失效 $errorCode，请重新登录")
             }
             throw java.io.IOException("STS 续期失败 HTTP $code: $errorCode $errorMsg")
         }

@@ -64,10 +64,10 @@ object BrowserLogin {
                 if (cred != null) return cred
             } catch (e: Exception) {
                 // 网络抖动继续轮询，不中断
-                RLog.w("BrowserLogin", "轮询失败（第 ${attempt + 1} 次）: ${e.message}")
+                RLog.w("BrowserLogin", "轮询失败 第 ${attempt + 1} 次: ${e.message}")
             }
         }
-        RLog.e("BrowserLogin", "登录超时（$maxAttempts 次轮询未拿到凭据）")
+        RLog.e("BrowserLogin", "登录超时，$maxAttempts 次轮询未拿到凭据")
         return null
     }
 

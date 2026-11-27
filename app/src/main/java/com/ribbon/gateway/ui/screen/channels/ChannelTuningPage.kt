@@ -261,7 +261,7 @@ private fun TuningParamList(
         // 弹窗正文与按钮同口径：changed 只含 K_ALL 里的项。
         // 若 SP 里还有 K_ALL 之外的动态键，必须单独说一句——
         // 否则 changed 为空时会拼出「将把这个渠道改过的 0 项参数全部清掉：」。
-        val changedPart = if (changed.isEmpty()) "将清掉这个渠道在 K_ALL 之外的自定义参数（本页不显示这些键）"
+        val changedPart = if (changed.isEmpty()) "将清掉这个渠道在 K_ALL 之外的自定义参数，本页不显示这些键"
         else "将把这个渠道改过的 " + changed.size + " 项参数全部清掉，恢复出厂默认：" +
             changed.joinToString("、") { ChannelTuning.label(it.key) }
         ChDialog(
@@ -297,7 +297,7 @@ private fun TuningParamList(
                     editing = null
                     onChanged()
                 } else if (e.key == ChannelTuning.K_READ_TIMEOUT && v.toIntOrNull() == null) {
-                    chToast(context, "请填数字（秒）")
+                    chToast(context, "请填数字，单位秒")
                 } else {
                     ChannelTuningStore.set(context, provider, e.key, v)
                     chToast(context, "已保存，立刻生效")

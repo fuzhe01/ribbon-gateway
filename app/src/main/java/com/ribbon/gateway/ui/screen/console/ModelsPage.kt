@@ -262,7 +262,7 @@ class ModelsPage : WbPage {
                 text = {
                     androidx.compose.material3.Text(
                         "将对「" + channelName(selectedId) + "」当前列表里的每个模型" +
-                            "各发一次极小的真实请求（max_tokens=1），用于确认哪些模型" +
+                            "各发一次极小的真实请求 · max_tokens=1，用于确认哪些模型" +
                             "这个号确实能调。\n\n" +
                             "结果会标注在列表里：未开通、欠费、限流的模型会被置灰并关闭开关，" +
                             "避免每次请求都撞一次权限错误。\n\n" +
@@ -298,7 +298,7 @@ class ModelsPage : WbPage {
                                         ModelProbeRunner.Blocked.NoChannel ->
                                             "找不到「" + channelName(selectedId) + "」这个渠道，请回到「渠道」页确认"
                                         ModelProbeRunner.Blocked.NoAccount ->
-                                            "「" + channelName(selectedId) + "」没有可用账号（已停用或凭据失效），" +
+                                            "「" + channelName(selectedId) + "」没有可用账号 · 已停用或凭据失效，" +
                                                 "先在「渠道」页把号登好再校验"
                                         ModelProbeRunner.Blocked.EmptyList ->
                                             "这个渠道当前没有可校验的模型"

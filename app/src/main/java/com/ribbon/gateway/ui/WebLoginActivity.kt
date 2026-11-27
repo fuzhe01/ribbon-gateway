@@ -230,7 +230,7 @@ class WebLoginActivity : android.app.Activity() {
         fun showDiagDialog(host: Activity, title: String) {
             val ctx = host.applicationContext
             var body = diagText(ctx)
-            if (body.isBlank()) body = "（没有诊断记录，授权页可能没启动）"
+            if (body.isBlank()) body = " · 没有诊断记录，授权页可能没启动"
             val shown = if (body.length > 12000) body.takeLast(12000) else body
             runCatching {
                 buildDiagDialog(host, title, shown, "复制全文", body) { text ->
@@ -513,7 +513,7 @@ class WebLoginActivity : android.app.Activity() {
                 }
             }, "wb-callback-http").apply { isDaemon = true; start() }
             appendDiag("LOCAL 回调服务已启动 127.0.0.1:$port" +
-                if (expectState.isNotEmpty() || expectTrace.isNotEmpty()) "（会话绑定已启用）" else "")
+                if (expectState.isNotEmpty() || expectTrace.isNotEmpty()) " · 会话绑定已启用" else "")
         }.onFailure {
             appendDiag("LOCAL 回调服务启动失败：${it.javaClass.simpleName} ${it.message}")
         }
@@ -752,7 +752,7 @@ class WebLoginActivity : android.app.Activity() {
         )
 
         if (cookieEvidenceHost.isNotEmpty()) {
-            appendDiag("COOKIE 兜底通道已启用 host=$cookieEvidenceHost（基线在清理登录态后记录）")
+            appendDiag("COOKIE 兜底通道已启用 host=$cookieEvidenceHost · 基线在清理登录态后记录")
         }
 
         v.findViewById<TextView>(R.id.btn_close).setOnClickListener { cancelAndFinish() }
@@ -850,13 +850,13 @@ class WebLoginActivity : android.app.Activity() {
         // 唯一的出口，被这样卡死等于没有任何出口。
         if (cookieEvidenceHost.isNotEmpty()) {
             cookieEvidenceBaseline = bestCookie(cookieEvidenceHost).length
-            appendDiag("COOKIE 兜底基线（清理后记录）长度=$cookieEvidenceBaseline")
+            appendDiag("COOKIE 兜底基线 · 清理后记录长度=$cookieEvidenceBaseline")
         }
 
         setupWeb()
 
         if (startUrl.isBlank()) {
-            showError("缺少授权地址（url）")
+            showError("缺少授权地址 · url")
         } else {
             runCatching {
                 val p = callbackPrefix.toUri().port
@@ -1000,7 +1000,7 @@ class WebLoginActivity : android.app.Activity() {
                         appendDiag("ERR 上游中转带票但加载失败，直接结算 ${failedUrl.take(160)}")
                         if (intercept(failedUrl)) return
                     }
-                    appendDiag("ERR 上游中转加载失败（等待 Cookie 兜底）${failedUrl.take(160)}")
+                    appendDiag("ERR 上游中转加载失败 · 等待 Cookie 兜底${failedUrl.take(160)}")
                     statusView.visibility = View.VISIBLE
                     statusView.text = "上游跳转失败，正在从登录状态补齐…"
                     statusView.setTextColor(getColor(R.color.warn))
@@ -1023,7 +1023,7 @@ class WebLoginActivity : android.app.Activity() {
                     }
                     return
                 }
-                showError("$desc（$code）")
+                showError("$desc · $code")
             }
 
             override fun onReceivedHttpError(
@@ -1038,7 +1038,7 @@ class WebLoginActivity : android.app.Activity() {
                         "mime=${errorResponse?.mimeType.orEmpty()} reason=${errorResponse?.reasonPhrase.orEmpty()}")
                 if (code >= 400) {
                     showError(
-                        if (isCallback) "云端拒绝了这次授权回调（HTTP $code）"
+                        if (isCallback) "云端拒绝了这次授权回调 · HTTP $code"
                         else "授权页返回 HTTP $code")
                 }
             }
@@ -1047,7 +1047,7 @@ class WebLoginActivity : android.app.Activity() {
                 view: WebView?, handler: SslErrorHandler?, error: SslError?
             ) {
                 handler?.cancel()
-                showError("证书校验失败（${error?.primaryError ?: -1}）")
+                showError("证书校验失败 ${error?.primaryError ?: -1}")
             }
         }
     }
@@ -1056,7 +1056,7 @@ class WebLoginActivity : android.app.Activity() {
         if (nonce != null && nonce == bridgeNonce) return true
         if (!bridgeNonceRejectLogged) {
             bridgeNonceRejectLogged = true
-            runCatching { appendDiag("桥调用未带本页会话令牌，已忽略（可能来自子帧或外部脚本）") }
+            runCatching { appendDiag("桥调用未带本页会话令牌，已忽略 · 可能来自子帧或外部脚本") }
         }
         return false
     }
@@ -1083,7 +1083,7 @@ class WebLoginActivity : android.app.Activity() {
             if (capturedBody != null || body.isNullOrEmpty()) return
             if (!isBridgeCallTrusted()) { appendDiag("onApiResponse 来源不可信，已忽略"); return }
             if (cookieDomain.isNotEmpty()) {
-                appendDiag("onApiResponse 忽略（Cookie 模式渠道）url=${url?.take(50)}")
+                appendDiag("onApiResponse 忽略 · Cookie 模式渠道url=${url?.take(50)}")
                 return
             }
             if (interceptApis.isNotEmpty() &&
@@ -1092,7 +1092,7 @@ class WebLoginActivity : android.app.Activity() {
             val tok = Regex("\"access_token\"\\s*:\\s*\"([^\"]+)\"").find(body)
                 ?.groupValues?.get(1).orEmpty()
             if (tok.isNotEmpty() && isVisitorToken(tok)) {
-                runOnUiThread { appendDiag("忽略访客 token（来自响应 $url）") }
+                runOnUiThread { appendDiag("忽略访客 token · 来自响应 $url") }
                 return
             }
             capturedBody = body
@@ -1108,7 +1108,7 @@ class WebLoginActivity : android.app.Activity() {
             if (capturedBody != null || value.isNullOrEmpty()) return
             if (!isBridgeCallTrusted()) { appendDiag("onAuthHeader 来源不可信，已忽略"); return }
             if (cookieDomain.isNotEmpty()) {
-                appendDiag("onAuthHeader 忽略（Cookie 模式渠道不自动完成）")
+                appendDiag("onAuthHeader 忽略 · Cookie 模式渠道不自动完成")
                 return
             }
             val token = value.removePrefix("Bearer ").removePrefix("bearer ").trim()
@@ -1460,7 +1460,7 @@ class WebLoginActivity : android.app.Activity() {
         navLog.clear()
         statusView.visibility = View.GONE
         val target = web.url?.takeIf { it.startsWith("http") } ?: startUrl
-        if (target.isNotBlank()) web.loadUrl(target) else showError("缺少授权地址（url）")
+        if (target.isNotBlank()) web.loadUrl(target) else showError("缺少授权地址 · url")
     }
 
     private fun activateLogin() {
@@ -1846,7 +1846,7 @@ class WebLoginActivity : android.app.Activity() {
         statusView.visibility = View.VISIBLE
         statusView.text = "正在确认登录状态…"
         statusView.setTextColor(getColor(R.color.text_secondary))
-        appendDiag("开始校验凭据（$what），长度=${cookie.length}")
+        appendDiag("开始校验凭据 · $what，长度=${cookie.length}")
         try {
             Thread {
                 val ok = runCatching { validator(cookie) }.getOrDefault(false)
@@ -1859,7 +1859,7 @@ class WebLoginActivity : android.app.Activity() {
                         lastValidatedCookie = ""
                         statusView.text = "登录还没完成，请继续完成页面上的步骤"
                     }
-                    appendDiag("校验凭据（$what）→ ${if (ok) "可用" else "还不可用，继续等待"}")
+                    appendDiag("校验凭据 · $what→ ${if (ok) "可用" else "还不可用，继续等待"}")
                     onValid(ok)
                 }
             }.apply { isDaemon = true }.start()
@@ -2043,7 +2043,7 @@ class WebLoginActivity : android.app.Activity() {
                         url.toUri().getQueryParameter(k).orEmpty()
                     }.getOrDefault("").isNotEmpty()
                 }
-                appendDiag("CB 上游中转**带票**（拦下交付）键=${keysHit.joinToString(",")} " +
+                appendDiag("CB 上游中转**带票** · 拦下交付键=${keysHit.joinToString(",")} " +
                     "url=${url.take(150)}")
                 if (!delivered) {
                     delivered = true
@@ -2060,8 +2060,8 @@ class WebLoginActivity : android.app.Activity() {
                 url.toUri().getQueryParameter("code").orEmpty().length
             }.getOrDefault(0)
             appendDiag(
-                "CB 上游中转（放行）code 长度=$hopCodeLen" +
-                    "（该 code 不可换票，需 Cookie 兜底）" + url.take(150))
+                "CB 上游中转 · 放行code 长度=$hopCodeLen" +
+                    "该 code 不可换票，需 Cookie 兜底 · " + url.take(150))
             statusView.visibility = View.VISIBLE
             statusView.text = "正在完成上游跳转…"
             statusView.setTextColor(getColor(R.color.text_secondary))
@@ -2152,7 +2152,7 @@ class WebLoginActivity : android.app.Activity() {
                     val flag = raw?.trim()?.trim('"').orEmpty()
                     when {
                         flag == "W" -> {
-                            appendDiag("检测到 WAF 挑战脚本，等待页面自行完成校验（不重载）" +
+                            appendDiag("检测到 WAF 挑战脚本，等待页面自行完成校验 · 不重载" +
                                 " url=${web.url.orEmpty().take(120)}")
                             showDiagOverlay()
                             if (wafWaits == 0) {
@@ -2208,7 +2208,7 @@ class WebLoginActivity : android.app.Activity() {
                 diag.toString().trimEnd().lines().takeLast(200)
             }
             val body = lines.joinToString("\n").ifEmpty { "暂无诊断输出" }
-            buildDiagDialog(this, "登录诊断（最近 200 行）", body, "复制", body) { text ->
+            buildDiagDialog(this, "登录诊断 · 最近 200 行", body, "复制", body) { text ->
                 runCatching {
                     val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE)
                         as? android.content.ClipboardManager
@@ -2231,7 +2231,7 @@ class WebLoginActivity : android.app.Activity() {
         errorPage = false
         statusView.text = LOADING_HINT
         statusView.setTextColor(getColor(R.color.text_secondary))
-        if (startUrl.isNotBlank()) web.loadUrl(startUrl) else showError("缺少授权地址（url）")
+        if (startUrl.isNotBlank()) web.loadUrl(startUrl) else showError("缺少授权地址 · url")
     }
 
     private fun errorHtml(message: String): String {

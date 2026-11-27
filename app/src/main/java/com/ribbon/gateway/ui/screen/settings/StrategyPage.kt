@@ -78,7 +78,7 @@ internal fun StrategyPage(onBack: () -> Unit) {
                     version++
                     stToast(
                         context,
-                        if (on) "已开启粘性会话（24 小时）" else "已关闭粘性会话",
+                        if (on) "已开启粘性会话 · 24 小时" else "已关闭粘性会话",
                     )
                 },
             )

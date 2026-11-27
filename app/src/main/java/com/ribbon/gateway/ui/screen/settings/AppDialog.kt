@@ -191,7 +191,7 @@ private fun StNumberInputBody(spec: StDialogSpec.NumberInput, onDismiss: () -> U
     var text by remember { mutableStateOf(spec.current) }
     val parsed = text.trim().toIntOrNull()
     val inRange = parsed != null && parsed >= spec.min && parsed <= spec.max
-    val rangeText = if (spec.allowZeroUnlimited) "${spec.min} - ${spec.max}（0 = 不限）"
+    val rangeText = if (spec.allowZeroUnlimited) "${spec.min} - ${spec.max} · 0 = 不限"
     else "${spec.min} - ${spec.max}"
     val bad = text.isNotEmpty() && !inRange
 

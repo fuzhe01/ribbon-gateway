@@ -74,14 +74,14 @@ object ChannelTuning {
     fun label(key: String): String = when (key) {
         K_APP_VERSION -> "客户端版本"
         K_IDE_VERSION -> "IDE 版本"
-        K_IDE_VERSION_CODE -> "IDE 版本号（构建号）"
+        K_IDE_VERSION_CODE -> "IDE 版本号 · 构建号"
         K_PLUGIN_VERSION -> "插件版本"
         K_PLUGIN_VERSION_ALT -> "票据插件版本"
         K_UA -> "User-Agent"
         K_CLIENT_PLATFORM -> "客户端平台"
         K_HOST -> "主接口域名"
         K_AUTH_HOST -> "鉴权域名"
-        K_STS -> "凭证域名（STS）"
+        K_STS -> "凭证域名 STS"
         K_EP_CHAT -> "对话路径"
         K_EP_MODELS -> "模型列表路径"
         K_EP_CREDITS -> "积分路径"
@@ -94,7 +94,7 @@ object ChannelTuning {
         K_EP_DRAW -> "抽奖路径"
         K_EP_ACTIVITY_STATUS -> "活动状态路径"
         K_EP_REFRESH -> "续期路径"
-        K_READ_TIMEOUT -> "读取超时（秒）"
+        K_READ_TIMEOUT -> "读取超时 秒"
         K_SIGN_URI_TRAILING_SLASH -> "签名路径补尾斜杠"
         else -> key  // 动态键直接回显原始 key
     }

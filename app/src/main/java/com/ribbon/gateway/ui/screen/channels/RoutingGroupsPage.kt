@@ -130,7 +130,7 @@ private fun GroupListScreen(
 
         item(key = "title") {
             ChText(
-                text = "已有路由组（" + groups.size + "）",
+                text = "已有路由组 " + groups.size,
                 style = WbTheme.type.label,
                 color = WbTheme.colors.textTertiary,
                 weight = FontWeight.Medium,
@@ -201,7 +201,7 @@ private fun GroupListScreen(
     if (creating) {
         ChDialog(
             title = "新建路由组",
-            message = "组名就是客户端要填的模型名（会加上 group/ 前缀）。",
+            message = "组名就是客户端要填的模型名，会加上 group/ 前缀。",
             confirmText = "创建",
             onConfirm = {
                 val name = newName.trim()
@@ -372,7 +372,7 @@ private fun GroupDetailScreen(
                     }
                 } else {
                     ChText(
-                        text = "路由策略（选一个）",
+                        text = "路由策略 · 选一个",
                         style = WbTheme.type.micro,
                         color = WbTheme.colors.textTertiary,
                         maxLines = 1,
@@ -886,7 +886,7 @@ private fun AddMembersDialog(
                     }
                 }
             }.onFailure { e ->
-                loadError = "读取模型表时发生未知错误（" +
+                loadError = "读取模型表时发生未知错误 " +
                         (e.message ?: e.javaClass.simpleName) + "）"
             }
             out to bad
@@ -899,7 +899,7 @@ private fun AddMembersDialog(
     ChDialog(
         title = "添加成员",
         message = "点渠道名展开模型列表，点模型行可多选，最后点「添加」。" +
-                "行尾是上游倍率（免费显示「免费」，上游没给就不显示）。",
+                "行尾是上游倍率，免费显示为「免费」，上游没给就不显示。",
         confirmText = if (pending.isEmpty()) "添加" else "添加 " + pending.size + " 个",
         discardText = "关闭",
         onConfirm = {
@@ -1025,7 +1025,7 @@ private fun AddMembersDialog(
             Spacer(Modifier.height(WbTheme.dimens.md))
             ChText(
                 text = "以下渠道没读到模型：" +
-                        failures.joinToString("；") { it.first + "（" + it.second + "）" } +
+                        failures.joinToString("；") { it.first + " " + it.second } +
                         "\n\n可先在「渠道」页点「刷新」确认账号可用，再回来重试；" +
                         "凭据失效的号需要重新登录。",
                 style = WbTheme.type.micro,
@@ -1065,7 +1065,7 @@ private fun ModelPickRow(
     ) {
         Column(Modifier.weight(1f)) {
             ChText(
-                text = displayName + if (already) "（已添加）" else "",
+                text = displayName + if (already) " · 已添加" else "",
                 style = WbTheme.type.label,
                 color = if (already) WbTheme.colors.textTertiary else WbTheme.colors.textPrimary,
                 maxLines = 1,
@@ -1104,12 +1104,12 @@ private fun ModelPickRow(
 }
 
 private val CAP_CONTEXT = listOf(
-    0 to "跟随模型（上游值）", 32000 to "32K", 64000 to "64K", 128000 to "128K",
+    0 to "跟随模型 · 上游值", 32000 to "32K", 64000 to "64K", 128000 to "128K",
     200000 to "200K", 256000 to "256K", 400000 to "400K", 1000000 to "1M",
 )
 
 private val CAP_OUTPUT = listOf(
-    0 to "跟随模型（上游值）", 8000 to "8K", 16000 to "16K", 32000 to "32K",
+    0 to "跟随模型 · 上游值", 8000 to "8K", 16000 to "16K", 32000 to "32K",
     64000 to "64K", 128000 to "128K", 256000 to "256K",
 )
 

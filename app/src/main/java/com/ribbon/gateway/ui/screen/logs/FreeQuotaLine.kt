@@ -40,4 +40,4 @@ package com.ribbon.gateway.ui.screen.logs
  */
 internal fun freeQuotaLine(freeQuota: Boolean): Pair<String, String>? =
     if (!freeQuota) null
-    else "额度" to "本次免费额度（积分仍按用量扣）"
+    else "额度" to "本次免费额度 · 积分仍按用量扣"

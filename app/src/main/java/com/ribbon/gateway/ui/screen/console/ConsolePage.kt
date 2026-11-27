@@ -558,7 +558,7 @@ private fun HeroCard(
                 CcKeyValueRow(
                     tokens = tokens,
                     label = "API 密钥",
-                    value = if (noKey) "未启用（已开启无 Key 调用）" else "未配置 API 密钥",
+                    value = if (noKey) "未启用 · 已开启无 Key 调用" else "未配置 API 密钥",
                 )
             }
 
@@ -582,7 +582,7 @@ private fun HeroCard(
                             val (d, t) = refreshing
                             "刷新中 " + d + "/" + t
                         }
-                        !running -> "刷新积分（需启动）"
+                        !running -> "刷新积分 · 需启动"
                         else -> "刷新积分"
                     },
                     onClick = onRefreshCredits,
@@ -729,7 +729,7 @@ private fun GuideImportCard(
                 text = "在「渠道」页选择平台，登录或导入账号 ZIP。" +
                     "支持 Trae / Qoder / WorkBuddy / Loomy 等渠道，" +
                     "同一渠道可加多个账号，按「选号策略」调度" +
-                    "（默认稳定优先：同一会话固定一个号，只有它失效才换）。",
+                    "默认稳定优先：同一会话固定一个号，只有它失效才换。",
                 style = tokens.caption,
                 color = tokens.textSecondary,
             )
@@ -869,7 +869,7 @@ private fun GuideClientCard(
             }
         } else {
             CcText(
-                text = if (noKey) "密钥：未启用（已开启无 Key 调用）" else "密钥：未配置 API 密钥",
+                text = if (noKey) "密钥：未启用 · 已开启无 Key 调用" else "密钥：未配置 API 密钥",
                 style = tokens.caption,
                 color = tokens.textTertiary,
             )
@@ -1008,7 +1008,7 @@ private fun TokenCard(
             maxLines = 1,
         )
         val cachedText = if (cachedSamples > 0) {
-            "（缓存命中 " + formatTokenCount(cachedTokens.toDouble()) + "）"
+            " · 缓存命中 " + formatTokenCount(cachedTokens.toDouble())
         } else ""
         CcText(
             text = "输入 " + formatTokenCount(inTokens.toDouble()) + cachedText +
@@ -1231,7 +1231,7 @@ private fun gatewayErrorText(raw: String): String {
     val low = raw.lowercase()
     return when {
         low.contains("startnotallowed") || low.contains("foregroundservice") ->
-            "系统不允许 App 在后台启动网关（多半是省电或后台运行限制）。" +
+            "系统不允许 App 在后台启动网关 · 多半是省电或后台运行限制。" +
                 "到「设置 → 后台保活」放行后，再点一次启动"
         low.contains("address already in use") || low.contains("eaddrinuse") ||
             low.contains("bind") ->
