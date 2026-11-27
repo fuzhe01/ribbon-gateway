@@ -11,6 +11,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -53,14 +54,27 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
     override val brandColor = 0xFF0B63CE
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://www.workbuddy.ai"
-    private const val EP_CHAT = "/v2/plugin/chat/completions"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://www.workbuddy.ai")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v2/plugin/chat/completions")
+
+    /**
+     * `X-Domain` 头的值。
+     *
+     * **从 [BASE] 派生**：这两处必须一致，分开写会出现
+     * 「改了 BASE 忘了改 X-Domain」→ 上游 403。
+     */
+    private val DOMAIN: String
+        get() = BASE.removePrefix("https://").removePrefix("http://").trimEnd('/')
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
         "Accept" to "text/event-stream",
         "Authorization" to "Bearer ${account.accessToken}",
-        "X-Domain" to "www.workbuddy.ai",
+        "X-Domain" to DOMAIN,
     )
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
