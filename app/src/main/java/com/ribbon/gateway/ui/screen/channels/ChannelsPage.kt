@@ -268,7 +268,7 @@ private fun ChannelListScreen(
     // pool 传入是为了让「可用 N」与网关真实可达性同口径（isAvailable && isCredentialUsable），
     // 见 ChannelCards.channelStats 的注释。注意 remember 的 key 里要带 store：
     // 账号池状态变化（如续期隔离）时要重算，否则渠道卡数字不更新。
-    val channelStats = remember(accounts, now, regionFilter, store) { channelStats(channels, accounts, now, store) }
+    val channelStats = remember(accounts, now, regionFilter, store) { channelStats(channels, accounts, now, store.pool) }
 
     var exportPickOpen by remember { mutableStateOf(false) }
     var exportScope by remember { mutableIntStateOf(ExportScope.ALL) }

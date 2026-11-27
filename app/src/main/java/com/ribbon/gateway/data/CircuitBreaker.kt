@@ -102,4 +102,19 @@ class Breakers {
     fun clear(provider: String, uid: String) {
         breakers.remove("$provider/$uid")
     }
+
+    companion object {
+        /**
+         * 进程级默认实例。
+         *
+         * 网关层按需自建实例（[Breakers] 本身不带状态，实例化很轻）；
+         * 这个默认实例只给**界面只读快照**用 —— 账号卡片要显示「熔断中」标记，
+         * 而 UI 拿不到网关层的实例。
+         *
+         * ⚠️ 只有网关层真正调用了 [breakerFor] 的实例才有状态。
+         * 如果网关用的是自建实例，这个默认实例是空的，UI 不会显示熔断标记。
+         * 将来若要严格一致，应把网关层的实例注入到这里（或反过来，让网关用这个）。
+         */
+        val default: Breakers by lazy { Breakers() }
+    }
 }

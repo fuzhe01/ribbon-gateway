@@ -177,7 +177,7 @@ private fun KaSwitchGroup(
             onCheckedChange = { on ->
                 KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_WAKELOCK, on)
                 onVersionBump()
-                val running = GatewayService.isRunning()
+                val running = GatewayService.isRunning
                 if (on) {
                     stToast(
                         context,
@@ -204,9 +204,9 @@ private fun KaSwitchGroup(
                 stToast(
                     context,
                     when {
-                        on && GatewayService.isRunning() -> "已开启，熄屏后 WiFi 不再休眠 · 更耗电"
+                        on && GatewayService.isRunning -> "已开启，熄屏后 WiFi 不再休眠 · 更耗电"
                         on -> "已开启；启动网关后生效 · 更耗电"
-                        GatewayService.isRunning() -> "已关闭，WiFi 锁已释放"
+                        GatewayService.isRunning -> "已关闭，WiFi 锁已释放"
                         else -> "已关闭"
                     },
                 )
@@ -274,7 +274,7 @@ private fun kaToggleFloating(context: Context, on: Boolean, onVersionBump: () ->
     KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_FLOATING, true)
     try {
         val startedGateway = kaStartGatewayIfNeeded(context)
-        if (!GatewayService.isRunning() && !startedGateway) {
+        if (!GatewayService.isRunning && !startedGateway) {
             throw IllegalStateException("网关未能启动")
         }
         if (!FloatingService.isRunning) FloatingService.start(context)
@@ -522,7 +522,7 @@ private fun readSnapshot(context: Context): KaSnapshot = KaSnapshot(
     floatingRunning = FloatingService.isRunning,
     overlayAttached = FloatingService.overlayAttached,
     floatingIntent = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_FLOATING, false),
-    gatewayRunning = GatewayService.isRunning(),
+    gatewayRunning = GatewayService.isRunning,
     wakelock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WAKELOCK, true),
     wifiLock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WIFI_LOCK, true),
     alarmTask = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_ALARM_TASK, false),
@@ -618,7 +618,7 @@ private fun kaOpenAutoStartSettings(context: Context) {
 }
 
 private fun kaStartGatewayIfNeeded(context: Context): Boolean {
-    if (GatewayService.isRunning()) return false
+    if (GatewayService.isRunning) return false
     GatewayService.lastError = ""
     return try {
         GatewayService.start(context)

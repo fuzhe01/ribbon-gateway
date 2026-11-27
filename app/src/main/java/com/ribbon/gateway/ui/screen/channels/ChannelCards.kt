@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountPool
@@ -182,7 +183,7 @@ internal fun ChannelCard(
             // 所以账号卡片上不会有它——用户实测反馈「熔断了但卡片没任何标识」。
             // 这里在渠道卡片上把 OPEN/HALF_OPEN 显式标出来。
             val breakerOpen = remember(channel.id) {
-                com.ribbon.gateway.data.Breakers.snapshot().any { (k, st, _) ->
+                com.ribbon.gateway.data.Breakers.default.snapshot().any { (k, st, _) ->
                     st != com.ribbon.gateway.data.BreakerState.CLOSED &&
                         (k == "p:" + channel.id || k.startsWith("m:" + channel.id + "/"))
                 }

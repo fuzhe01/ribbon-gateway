@@ -18,7 +18,16 @@ import com.ribbon.gateway.channel.Credits
  *
  * 真正的存储在 [AccountPool]，这里做一层包装，让 UI 代码无需改接口。
  */
-class AccountStore(private val pool: AccountPool) {
+class AccountStore(
+    /**
+     * 账号池。公开是为了让 UI 的纯函数（如 channelStats）能按
+     * 「网关真实可达性」口径判断，而不必把整个 AccountStore 传进去。
+     *
+     * 只读用途：调用方可以查，但改账号请走 AccountStore 的方法，
+     * 否则会漏掉索引/通知更新。
+     */
+    val pool: AccountPool,
+) {
 
     /** 签到汇总。 */
     data class CheckinSummary(
@@ -187,6 +196,71 @@ class AccountStore(private val pool: AccountPool) {
                 onProgress(done, accounts.size)
             }
             onDone(done)
+        }.start()
+    }
+
+    /**
+     * 批量查询某渠道下所有账号的签到状态（不领取）。
+     *
+     * 界面在「渠道详情」页要一次看到整个渠道的签到情况，
+     * 逐个调 [fetchCheckinStatus] 会起 N 个线程并各自回写，
+     * 界面会抖 N 次。这里合成一个线程顺序跑，只在每个账号完成后
+     * 回调一次 [onEach]（用于局部刷新），全部结束再回调 [onDone]。
+     *
+     * @param provider 渠道 id。null = 所有渠道
+     * @param minAgeMs 跳过这个毫秒数内刚查过的账号。
+     *        0 = 全部重查。默认 0 是因为用户点「刷新」就是要最新值。
+     * @param onEach 每个账号查完后回调，界面可在这里重新 snapshot
+     * @param onDone 全部完成
+     */
+    fun fetchCheckinStatus(
+        provider: String? = null,
+        minAgeMs: Long = 0L,
+        onEach: () -> Unit = {},
+        onDone: () -> Unit = {},
+    ) {
+        Thread {
+            val now = TimeSource.millis()
+            val targets = pool.all().filter { acc ->
+                if (provider != null && acc.provider != provider) return@filter false
+                if (!acc.enabled || acc.authInvalid) return@filter false
+                // 刚查过就跳过（minAgeMs = 0 时不过滤）
+                if (minAgeMs > 0) {
+                    val last = acc.checkinInfo?.atMs ?: 0L
+                    if (last > 0 && now - last < minAgeMs) return@filter false
+                }
+                true
+            }
+            for (acc in targets) {
+                val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                    as? com.ribbon.gateway.channel.CredentialChannel
+                val r = ch?.let {
+                    runCatching { kotlinx.coroutines.runBlocking { it.checkin(acc) } }.getOrNull()
+                }
+                if (r != null) {
+                    // 把结果写回账号，界面下次 snapshot 就能看到
+                    val status = when (r) {
+                        is CheckinResult.Claimed -> CheckinStatus(
+                            active = true, todayCheckedIn = true,
+                            atMs = TimeSource.millis(),
+                        )
+                        is CheckinResult.AlreadyClaimed -> CheckinStatus(
+                            active = true, todayCheckedIn = true,
+                            atMs = TimeSource.millis(),
+                        )
+                        is CheckinResult.NotEligible -> CheckinStatus(
+                            active = false, todayCheckedIn = false,
+                            atMs = TimeSource.millis(),
+                        )
+                        else -> null
+                    }
+                    if (status != null) {
+                        pool.put(acc.copy(checkinInfo = status))
+                    }
+                }
+                onEach()
+            }
+            onDone()
         }.start()
     }
 

@@ -48,7 +48,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
     val modelCooldownMs = remember(refresh) { StrategyPrefs.modelCooldownMs }
     val modelCapMs = remember(refresh) { StrategyPrefs.modelCooldownCapMs }
     val tripped = remember(refresh) {
-        Breakers.snapshot().filter { it.second != BreakerState.CLOSED }
+        Breakers.default.snapshot().filter { it.second != BreakerState.CLOSED }
     }
     val inFlight = remember(refresh) { Gate.gate.inFlightGlobal() }
 
