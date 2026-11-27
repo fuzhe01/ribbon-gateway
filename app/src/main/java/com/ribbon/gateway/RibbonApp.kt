@@ -8,6 +8,10 @@ class RibbonApp : Application() {
 
     lateinit var pool: com.ribbon.gateway.store.AccountPool
         private set
+    lateinit var groups: com.ribbon.gateway.store.RoutingGroupStore
+        private set
+    lateinit var sticky: com.ribbon.gateway.store.StickySessionStore
+        private set
     lateinit var gateway: com.ribbon.gateway.server.GatewayServer
         private set
 
@@ -17,6 +21,8 @@ class RibbonApp : Application() {
         RLog.i("App", "Ribbon 网关启动")
 
         pool = com.ribbon.gateway.store.AccountPool.create(filesDir)
+        groups = com.ribbon.gateway.store.RoutingGroupStore.create(filesDir)
+        sticky = com.ribbon.gateway.store.StickySessionStore.create(filesDir)
         gateway = com.ribbon.gateway.server.GatewayServer(pool)
         gateway.start()
     }
