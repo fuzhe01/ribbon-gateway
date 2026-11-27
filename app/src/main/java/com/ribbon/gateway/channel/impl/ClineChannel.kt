@@ -120,7 +120,9 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val userId = account.extra.optString("account_id")
         if (userId.isEmpty()) return@withContext null
-        val url = "$BASE/api/v1/users/me/balance"
+        // 路径里带的是**账号 id**，不是 `me`：pack.js 是
+        // `${apiBase}/api/v1/users/${encodeURIComponent(userId)}/balance`。
+        val url = "$BASE/api/v1/users/${java.net.URLEncoder.encode(userId.trim(), "UTF-8")}/balance"
         try {
             val req = Request.Builder()
                 .url(url)
@@ -168,11 +170,12 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     private companion object {
         /**
-         * 上游余额的缩放因子。对照 pack.js 的 CLINE_BALANCE_SCALE = 1。
+         * 上游余额的缩放因子。对照 pack.js 的 `CLINE_BALANCE_SCALE = 1e5`
+         * （cline-credits.ts：`rawBalance / CLINE_BALANCE_SCALE`）。
          *
-         * 实测上游返回的就是美元金额，不需要缩放。
-         * 保留这个常量是为了将来上游改单位时只改一处。
+         * ⚠️ 不是 1：上游返回的是**十万分之一美元**的整数计数，
+         * 除以 1e5 才是 USD。写成 1 会让 $12.34 显示成 $1,234,000。
          */
-        const val BALANCE_SCALE = 1.0
+        const val BALANCE_SCALE = 1e5
     }
 }
