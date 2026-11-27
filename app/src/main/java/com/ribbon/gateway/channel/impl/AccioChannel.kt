@@ -358,10 +358,13 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
         val refreshToken = data.optString("refreshToken").ifEmpty { rt }
         val expMs = expiresAtMs(data.opt("expiresAt"))
+        if (expMs <= 0L) {
+            throw RefreshFailure.Other("续期响应缺少 expiresAt")
+        }
         account.copy(
             accessToken = access,
             refreshToken = refreshToken,
-            expiresAtMs = if (expMs > 0L) expMs else account.expiresAtMs,
+            expiresAtMs = expMs,
             issuedAtMs = TimeSource.millis(),
             authInvalid = false,
         )
