@@ -110,6 +110,69 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 账户余额（USD）。
+     *
+     * 端点：GET https://api.cline.bot/api/v1/users/me/balance
+     * 响应：`{"success":true,"data":{"balance":<原始值>}}`
+     * 余额要除以 [BALANCE_SCALE] 才是美元金额。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val userId = account.extra.optString("account_id")
+        if (userId.isEmpty()) return@withContext null
+        val url = "$BASE/api/v1/users/me/balance"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(headers(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optBoolean("success", true).not() && o.optString("error").isNotEmpty()) {
+                return@withContext null
+            }
+            val data = o.optJSONObject("data") ?: return@withContext null
+            val raw = data.optDouble("balance", -1.0)
+            if (raw < 0) return@withContext null
+            val total = Math.round(raw / BALANCE_SCALE * 100) / 100.0
+            Credits(
+                total = total,
+                unit = "USD",
+                packages = listOf(
+                    CreditPackage(
+                        name = "Cline 账户余额",
+                        remaining = total,
+                        total = total,
+                        used = 0.0,
+                        unit = "USD",
+                    )
+                ),
+            )
+        } catch (e: Exception) {
+            RLog.e("Cline", "查询余额失败", e)
+            null
+        }
+    }
+
+    /**
+     * Cline 没有每日签到接口。
+     *
+     * 它是纯按量计费（USD 余额），没有积分活动。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = null
+
+    private companion object {
+        /**
+         * 上游余额的缩放因子。对照 pack.js 的 CLINE_BALANCE_SCALE = 1。
+         *
+         * 实测上游返回的就是美元金额，不需要缩放。
+         * 保留这个常量是为了将来上游改单位时只改一处。
+         */
+        const val BALANCE_SCALE = 1.0
+    }
 }

@@ -160,6 +160,162 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         )
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 积分余额。
+     *
+     * 端点：GET /api/user/profile-summary
+     * 响应：`{"code":0,"data":{"creditItems":[{creditsRemaining,type,label,expiresAt}]}}`
+     *
+     * 包名用 `label`（如「每日登录奖励」）而不是 `type`（"campaign"）——
+     * type 是机器分类码，label 才是人看的名字。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/api/user/profile-summary"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(chatHeaders(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optInt("code") != 0) return@withContext null
+            val data = o.optJSONObject("data") ?: return@withContext null
+            val items = data.optJSONArray("creditItems") ?: return@withContext null
+
+            var total = 0.0
+            val packages = mutableListOf<CreditPackage>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                val remaining = item.optDouble("creditsRemaining", 0.0)
+                val type = item.optString("type")
+                val label = item.optString("label")
+                val expiresAt = item.optString("expiresAt")
+                val expired = expiresAt.isNotEmpty() && runCatching {
+                    java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss").parse(
+                        expiresAt.replace(" ", "T")
+                    ).time <= TimeSource.millis()
+                }.getOrDefault(false)
+                if (!expired) total += remaining
+                packages.add(
+                    CreditPackage(
+                        name = label.ifEmpty { type }.ifEmpty { "积分" },
+                        remaining = remaining,
+                        total = remaining,
+                        used = 0.0,
+                        unit = "credit",
+                    )
+                )
+            }
+            Credits(total = Math.round(total * 100) / 100.0, unit = "credit", packages = packages)
+        } catch (e: Exception) {
+            RLog.e("Lobsterai", "查询积分失败", e)
+            null
+        }
+    }
+
+    /**
+     * 每日签到。
+     *
+     * 三步流程（对照 pack.js claimLobsteraiDailyCheckin）：
+     * 1. GET /api/client-activities/slot → 拿活动点位（slotState / activityCode / configRevision）
+     * 2. GET /api/client-activities/{code} → 拿上下文（claimedToday / actions）
+     * 3. POST /api/client-activities/{code}/actions/check_in → 领取
+     *
+     * 第三步要带 configRevision 和 idempotencyKey（服务端据此去重）。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        try {
+            // ① 查活动点位
+            val slotUrl = "$BASE/api/client-activities/slot"
+            val slotReq = Request.Builder()
+                .url(slotUrl)
+                .headers(chatHeaders(account).toHeaders())
+                .get()
+                .build()
+            val slotResp = Http.client.newCall(slotReq).execute()
+            val slotText = slotResp.body?.string().orEmpty()
+            val slotCode = slotResp.code
+            slotResp.close()
+            if (slotCode !in 200..299) {
+                return@withContext CheckinResult.Failed("活动点位查询失败 HTTP $slotCode")
+            }
+            val slotO = runCatching { JSONObject(slotText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            if (slotO.optInt("code") != 0) {
+                return@withContext CheckinResult.Failed("业务码 ${slotO.optInt("code")}")
+            }
+            val slot = slotO.optJSONObject("data") ?: return@withContext CheckinResult.NotEligible("无活动点位")
+            val slotState = slot.optString("slotState")
+            val activityCode = slot.optString("activityCode")
+            val configRevision = slot.optLong("configRevision", 0L)
+            if (slotState != "available" || activityCode.isEmpty()) {
+                return@withContext CheckinResult.NotEligible("无可用活动（slotState=$slotState）")
+            }
+
+            // ② 查上下文
+            val ctxUrl = "$BASE/api/client-activities/$activityCode"
+            val ctxReq = Request.Builder()
+                .url(ctxUrl)
+                .headers(chatHeaders(account).toHeaders())
+                .get()
+                .build()
+            val ctxResp = Http.client.newCall(ctxReq).execute()
+            val ctxText = ctxResp.body?.string().orEmpty()
+            val ctxCode = ctxResp.code
+            ctxResp.close()
+            if (ctxCode !in 200..299) {
+                return@withContext CheckinResult.Failed("活动上下文查询失败 HTTP $ctxCode")
+            }
+            val ctxO = runCatching { JSONObject(ctxText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            val ctxData = ctxO.optJSONObject("data") ?: return@withContext CheckinResult.NotEligible("无上下文")
+            if (ctxData.optBoolean("claimedToday", false)) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+            val actions = ctxData.optJSONArray("actions")
+            val hasCheckIn = actions != null && (0 until actions.length()).any {
+                actions.optString(it) == "check_in"
+            }
+            if (!hasCheckIn) return@withContext CheckinResult.NotEligible("当前不可签到")
+
+            // ③ 领取
+            val claimUrl = "$BASE/api/client-activities/$activityCode/actions/check_in"
+            val claimBody = JSONObject()
+                .put("configRevision", configRevision)
+                .put("idempotencyKey", java.util.UUID.randomUUID().toString())
+                .put("payload", JSONObject())
+                .toString()
+            val claimReq = Request.Builder()
+                .url(claimUrl)
+                .headers(chatHeaders(account).toHeaders())
+                .post(claimBody.toRequestBody("application/json".toMediaType()))
+                .build()
+            val claimResp = Http.client.newCall(claimReq).execute()
+            val claimText = claimResp.body?.string().orEmpty()
+            val claimCode = claimResp.code
+            claimResp.close()
+            if (claimCode !in 200..299) {
+                return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
+            }
+            val claimO = runCatching { JSONObject(claimText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            if (claimO.optInt("code") != 0) {
+                return@withContext CheckinResult.Failed("业务码 ${claimO.optInt("code")}")
+            }
+            val result = claimO.optJSONObject("data")?.optJSONObject("result")
+            val gained = listOf("creditsGranted", "rewardCredits", "credits")
+                .firstNotNullOfOrNull { key ->
+                    result?.optDouble(key, Double.NaN)?.takeIf { !it.isNaN() }
+                } ?: 0.0
+            CheckinResult.Claimed(credit = gained, unit = "credit")
+        } catch (e: Exception) {
+            RLog.e("Lobsterai", "签到失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
 }
