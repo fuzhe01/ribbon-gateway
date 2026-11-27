@@ -93,6 +93,18 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     private const val EP_CLAIM = "/v1/ops/claim"
     private const val EP_CONFIRM = "/v1/ops/confirm"
 
+    /**
+     * SNAP 网关要求的额外头。
+     *
+     * 对照 pack.js 的 SNAP_EXTRA_HEADERS：不传会被网关拒
+     * （Agent-Type 标识调用方是 PromptCenter 插件，X-Language 决定返回文案语言）。
+     * **不参与签名** —— 只发不签。
+     */
+    private val SNAP_EXTRA = mapOf(
+        "Agent-Type" to "PromptCenter",
+        "X-Language" to "zh-cn",
+    )
+
     // IDE 形状的 UA。上游按 UA 决定是否放行，且拒绝信息伪装成签名错误。
     private const val USER_AGENT = "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)"
 
@@ -169,7 +181,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val url = "$SNAP$EP_ACCOUNT"
         val cred = credentialOf(account)
-        val headers = HuaweiSigner.sign(cred, "GET", url, ByteArray(0))
+        val headers = HuaweiSigner.sign(cred, "GET", url, ByteArray(0)) + SNAP_EXTRA
 
         try {
             val req = Request.Builder().url(url).headers(headers.toHeaders()).get().build()
@@ -224,7 +236,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 securityToken = account.extra.optString("st"),
             )
             val infoUrl = "$SNAP$EP_ACCOUNT"
-            val infoHeaders = HuaweiSigner.sign(cred, "GET", infoUrl, ByteArray(0))
+            val infoHeaders = HuaweiSigner.sign(cred, "GET", infoUrl, ByteArray(0)) + SNAP_EXTRA
             val infoResp = Http.client.newCall(
                 Request.Builder().url(infoUrl).headers(infoHeaders.toHeaders()).get().build()
             ).execute()
@@ -238,7 +250,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
 
             // ② 拉活动列表，找每日签到
             val actUrl = "$SNAP$EP_ACTIVITIES?channel=IDE"
-            val actHeaders = HuaweiSigner.sign(cred, "GET", actUrl, ByteArray(0))
+            val actHeaders = HuaweiSigner.sign(cred, "GET", actUrl, ByteArray(0)) + SNAP_EXTRA
             val actResp = Http.client.newCall(
                 Request.Builder().url(actUrl).headers(actHeaders.toHeaders()).get().build()
             ).execute()
