@@ -23,6 +23,14 @@ import org.json.JSONObject
  */
 class Forwarder {
 
+    /** 转发结果，调用方据此记录统计。 */
+    data class ForwardOutcome(
+        val ok: Boolean,
+        val httpCode: Int,
+        val errorKind: com.ribbon.gateway.channel.ErrorKind? = null,
+        val reason: String = "",
+    )
+
     /**
      * 转发一次对话请求。
      *
@@ -30,13 +38,14 @@ class Forwarder {
      * @param account 用哪个账号。
      * @param body OpenAI 格式的请求体。
      * @param out 客户端的输出流。
+     * @return 转发结果。
      */
     suspend fun forward(
         channel: ChatChannel,
         account: Account,
         body: JSONObject,
         out: BufferedOutputStream,
-    ) {
+    ): ForwardOutcome {
         when (val result = channel.chat(account, body)) {
             is ChatResult.Streaming -> {
                 // 上游可能回非流式 JSON（contentType 不是 event-stream）。
@@ -59,7 +68,7 @@ class Forwarder {
                             "Content-Length: ${err.size}\r\nConnection: close\r\n\r\n")
                             .toByteArray(Charsets.US_ASCII)
                         out.write(h); out.write(err); out.flush()
-                        return
+                        return ForwardOutcome(false, 502, reason = "读取上游响应失败")
                     }
                     runCatching { result.stream.close() }
                     val payload = text.toByteArray(Charsets.UTF_8)
@@ -68,7 +77,7 @@ class Forwarder {
                         "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
                         .toByteArray(Charsets.US_ASCII)
                     out.write(head); out.write(payload); out.flush()
-                    return
+                    return ForwardOutcome(true, 200)
                 }
                 // 写 SSE 响应头
                 val head = ("HTTP/1.1 200 OK\r\n" +
@@ -80,6 +89,7 @@ class Forwarder {
 
                 // 逐帧转发
                 val parser = SseParser()
+                var interrupted = false
                 try {
                     for (event in parser.parse(result.stream)) {
                         if (event.isDone) {
@@ -93,9 +103,14 @@ class Forwarder {
                     }
                 } catch (e: Exception) {
                     RLog.e("Forwarder", "流式转发中断", e)
+                    interrupted = true
                 } finally {
                     runCatching { result.stream.close() }
                 }
+                if (interrupted) {
+                    return ForwardOutcome(false, 200, reason = "流式转发中断")
+                }
+                return ForwardOutcome(true, 200)
             }
             is ChatResult.Failed -> {
                 // code=-1 表示没走到网络层（DNS/连接失败），对外映射成 502 Bad Gateway。
@@ -113,6 +128,7 @@ class Forwarder {
                 out.write(head)
                 out.write(payload)
                 out.flush()
+                return ForwardOutcome(false, httpCode, result.kind, result.message)
             }
         }
     }

@@ -279,9 +279,36 @@ class GatewayServer(
                     // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
                     json.put("model", resolution.model)
                     // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
-                    runBlocking {
+                    val startedAt = com.ribbon.gateway.core.TimeSource.millis()
+                    val outcome = runBlocking {
                         forwarder.forward(channel, account, json, out)
                     }
+                    val elapsed = com.ribbon.gateway.core.TimeSource.millis() - startedAt
+
+                    // 记请求记录：内存列表 + 每日汇总持久化
+                    val rec = RequestRecord(
+                        provider = account.provider,
+                        model = resolution.model,
+                        ok = outcome.ok,
+                        promptTokens = 0L,
+                        completionTokens = 0L,
+                        cachedTokens = 0L,
+                        totalTokens = 0L,
+                        elapsedMs = elapsed,
+                        atMs = startedAt,
+                        error = if (outcome.ok) "" else outcome.reason,
+                        accountKey = account.provider + "/" + account.uid,
+                        groupName = resolution.group?.name.orEmpty(),
+                        detail = outcome.reason,
+                        account = account.nickname.ifEmpty { account.uid },
+                    )
+                    runtime.recordRequest(rec)
+                    com.ribbon.gateway.data.DailyLogStore.record(
+                        provider = account.provider,
+                        model = resolution.model,
+                        ok = outcome.ok,
+                        elapsedMs = elapsed,
+                    )
                 } finally {
                     gate.release(gateKey)
                 }

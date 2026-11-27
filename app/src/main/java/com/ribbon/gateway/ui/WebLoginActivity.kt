@@ -21,6 +21,7 @@ import android.webkit.WebViewClient
 import android.widget.TextView
 import androidx.core.net.toUri
 import com.ribbon.gateway.R
+import com.ribbon.gateway.channel.auth.CookieCredential
 
 class WebLoginActivity : android.app.Activity() {
 
@@ -137,15 +138,18 @@ class WebLoginActivity : android.app.Activity() {
         fun startCookieLogin(
             host: Activity, url: String, title: String, cookieDomain: String,
             urlCredKeys: String = "",
+            channelId: String = "",
             validator: ((String) -> Boolean)? = null,
             onCaptured: (String?) -> Unit
         ) {
+            // cookie 域留空时按渠道表补，调用方只传渠道 id 也能落到正确域上
+            val domain = cookieDomain.ifBlank { CookieCredential.cookieDomainOf(channelId) }
             setPendingCaptured(onCaptured, validator)
             host.startActivity(Intent(host, WebLoginActivity::class.java)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_TITLE, title)
                 .putExtra(EXTRA_INTERCEPT_API, "")
-                .putExtra(EXTRA_COOKIE_DOMAIN, cookieDomain)
+                .putExtra(EXTRA_COOKIE_DOMAIN, domain)
                 .putExtra(EXTRA_URL_CRED_KEYS, urlCredKeys))
         }
 
@@ -437,6 +441,15 @@ class WebLoginActivity : android.app.Activity() {
 
     private var cookieEvidenceBaseline = -1
 
+    /** cookie 登录模式的基线（清登录态之后的长度）。 */
+    private var cookieDomainBaseline = -1
+
+    /** 自动探测提示过的 Cookie，同一串不重复交付。 */
+    private var cookieDomainLastSeen = ""
+
+    /** 上一轮看到的 Cookie，连续两轮相同才交付。 */
+    private var cookieDomainPending = ""
+
     private var evidenceProbeRunning = false
 
     private var evidenceProbeLeft = 0
@@ -727,8 +740,9 @@ class WebLoginActivity : android.app.Activity() {
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }
         cookieEvidenceHost = extras?.getStringExtra(EXTRA_COOKIE_EVIDENCE_HOST).orEmpty()
         captureMode = extras?.hasExtra(EXTRA_INTERCEPT_API) == true
-        cookieDomain = extras?.getStringExtra(EXTRA_COOKIE_DOMAIN).orEmpty()
-        captureCookieDomain = extras?.getStringExtra(EXTRA_CAPTURE_COOKIE_DOMAIN).orEmpty()
+        cookieDomain = withScheme(extras?.getStringExtra(EXTRA_COOKIE_DOMAIN).orEmpty())
+        captureCookieDomain =
+            withScheme(extras?.getStringExtra(EXTRA_CAPTURE_COOKIE_DOMAIN).orEmpty())
         urlCredKeys = extras?.getStringExtra(EXTRA_URL_CRED_KEYS).orEmpty()
             ?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
         interceptApis = extras?.getStringExtra(EXTRA_INTERCEPT_API)
@@ -851,6 +865,10 @@ class WebLoginActivity : android.app.Activity() {
         if (cookieEvidenceHost.isNotEmpty()) {
             cookieEvidenceBaseline = bestCookie(cookieEvidenceHost).length
             appendDiag("COOKIE 兜底基线 · 清理后记录长度=$cookieEvidenceBaseline")
+        }
+        if (cookieDomain.isNotEmpty()) {
+            cookieDomainBaseline = bestCookie(cookieDomain).length
+            appendDiag("COOKIE 登录基线 · 清理后长度=$cookieDomainBaseline")
         }
 
         setupWeb()
@@ -985,6 +1003,7 @@ class WebLoginActivity : android.app.Activity() {
                 startLoginProbe()
                 startStateProbe()
                 startCookieEvidenceProbe()
+                startCookieLoginProbe()
             }
 
             override fun onReceivedError(
@@ -1294,6 +1313,63 @@ class WebLoginActivity : android.app.Activity() {
         stateProbeRunning = true
         stateProbeLeft = 24
         stateProbeTick()
+    }
+
+    private var cookieLoginProbeRunning = false
+    private var cookieLoginProbeLeft = 0
+
+    /** cookie 登录模式的自动探测：登录后 cookie 变长即交付。 */
+    private fun startCookieLoginProbe() {
+        if (cookieDomain.isEmpty() || cookieLoginProbeRunning) return
+        cookieLoginProbeRunning = true
+        cookieLoginProbeLeft = 40
+        cookieLoginProbeTick()
+    }
+
+    private fun cookieLoginProbeTick() {
+        if (cookieLoginProbeLeft <= 0 || delivered || isFinishing || isDestroyed) return
+        cookieLoginProbeLeft--
+        tryCookieLoginAuto()
+        if (delivered) return
+        runCatching { web.postDelayed({ cookieLoginProbeTick() }, 3000) }
+    }
+
+    /** 检测到 cookie 出现登录态变化时交付；同一串只交付一次。 */
+    private fun tryCookieLoginAuto() {
+        if (delivered || cookieDomain.isEmpty()) return
+        val cookie = bestCookie(cookieDomain)
+        if (cookie.isBlank()) return
+        if (cookieDomainBaseline >= 0 && cookie.length <= cookieDomainBaseline + 8) return
+        if (!hasLoginHintKey(cookie)) return
+        if (cookie == cookieDomainLastSeen) return
+        // 连续两轮拿到同一串才算登录完成，避免把访客态的半成品 cookie 交出去
+        if (cookie != cookieDomainPending) {
+            cookieDomainPending = cookie
+            appendDiag("COOKIE 登录候选：长度=${cookie.length} 等下一轮确认")
+            return
+        }
+        cookieDomainLastSeen = cookie
+        appendDiag("COOKIE 登录自动探测：长度=${cookie.length} 基线=$cookieDomainBaseline")
+        dumpStorageThen(cookie) { merged ->
+            if (merged.isBlank() || delivered) return@dumpStorageThen
+            if (cookieValidator != null) {
+                cookieUsable(cookie, "自动探测") { ok ->
+                    if (ok && !delivered) finishWithCaptured(merged)
+                }
+            } else {
+                finishWithCaptured(merged)
+            }
+        }
+    }
+
+    /** cookie 里是否有登录态特征键。 */
+    private fun hasLoginHintKey(cookie: String): Boolean {
+        for (kv in cookie.split(";")) {
+            val k = kv.substringBefore('=').trim().lowercase()
+            if (k.isEmpty()) continue
+            if (COOKIE_LOGIN_HINTS.any { k.contains(it) }) return true
+        }
+        return false
     }
 
     private fun stateProbeTick() {
@@ -1686,6 +1762,14 @@ class WebLoginActivity : android.app.Activity() {
 
     @Volatile private var lastKnownPageUrl: String = ""
 
+    /** 域名补 scheme：纯 host 补成 https://host，已带 scheme 的原样返回。 */
+    private fun withScheme(raw: String): String {
+        val t = raw.trim()
+        if (t.isEmpty()) return ""
+        if (t.contains("://")) return t
+        return "https://" + t.substringBefore('/')
+    }
+
     private fun uriHostOf(raw: String): String {
         if (raw.isBlank()) return ""
         return runCatching { java.net.URI(raw).host?.lowercase().orEmpty() }
@@ -1797,6 +1881,22 @@ class WebLoginActivity : android.app.Activity() {
                 "www.aliyun.com", "account.aliyun.com", "aliyun.com",
             ),
             "xfyun.cn" to listOf("sso.xfyun.cn", "agent.xfyun.cn", "xfyun.cn"),
+            // 讯飞账号体系：登录在 xfyun.cn，业务在 xunfei.cn / xf-yun.com
+            "xunfei.cn" to listOf(
+                "loomyad.xunfei.cn", "www.xunfei.cn", "xunfei.cn",
+                "sso.xfyun.cn", "agent.xfyun.cn", "www.xfyun.cn", "xfyun.cn",
+            ),
+            // 华为云：登录在 huaweicloud.com，STS 在 myhuaweicloud.com
+            "huaweicloud.com" to listOf(
+                "www.huaweicloud.com", "auth.huaweicloud.com", "console.huaweicloud.com",
+                "huaweicloud.com", "snap-access.cn-north-4.myhuaweicloud.com",
+                "sts.cn-north-4.myhuaweicloud.com",
+            ),
+            // 百度：登录在 passport.baidu.com，控制台在 console.bce.baidu.com
+            "baidu.com" to listOf(
+                "passport.baidu.com", "console.bce.baidu.com", "login.bce.baidu.com",
+                "bce.baidu.com", "dumate.baidu.com", "dumate-svc.baidu.com", "baidu.com",
+            ),
         )
         RELATED_HOSTS[rootDomain]?.forEach { h -> hosts.add("https://$h") }
 
