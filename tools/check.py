@@ -244,7 +244,55 @@ def check_private_companion():
     return bad
 
 
+# ── 检查 7：找 CI 日志里的第一条真错误 ──────────────────────────────
+#
+# 这条是排查方法论，不是代码检查。
+#
+# Kotlin 编译分阶段：前端解析 → IR 生成。**IR 阶段一旦中断，
+# 整个模块的类型信息就不可靠**，编译器会对后续文件给出
+# "Unresolved reference" + "actual type is 'Any'" 这类下游症状。
+#
+# 实例：LoomyChannel.kt 一处 `tokenHeaders` 笔误（实际叫 `headers`），
+# 表现为 ChannelRegistry.of 未解析 + 5 个文件 10 处 of 报错，
+# 而 ChannelRegistry 自身 0 错误 —— 所有下游报错都是噪声。
+#
+# 用法：把 CI 日志存成文件，跑
+#     python3 tools/check.py --ci build.log
+def find_root_error(log_path):
+    try:
+        log = pathlib.Path(log_path).read_text(errors="replace")
+    except OSError as e:
+        print(f"读不了日志：{e}")
+        return []
+    # "Caused by: ... CompilationErrorException" 后面的第一条 e: 才是根因
+    lines = log.split("\n")
+    for i, line in enumerate(lines):
+        if "Caused by:" in line and "CompilationErrorException" not in line:
+            continue
+        if "Caused by:" in line:
+            # 往后找第一条 e:
+            for j in range(i, min(i + 30, len(lines))):
+                if lines[j].lstrip().startswith("e:"):
+                    return [lines[j].strip()]
+    # 没找到 Caused by 时退化为「第一条 e:」
+    for line in lines:
+        if line.lstrip().startswith("e:"):
+            return [line.strip()]
+    return []
+
+
 def main():
+    # --ci 模式：只找根因，不做常规检查
+    if len(sys.argv) >= 3 and sys.argv[1] == "--ci":
+        roots = find_root_error(sys.argv[2])
+        if roots:
+            print("根因（先修这条，下游报错多半会一起消失）：")
+            for r in roots:
+                print(f"  {r}")
+        else:
+            print("没找到 e: 开头的错误行")
+        return 0
+
     # 硬错误：确定会编译失败，且静态分析判得准
     hard = [
         ("data class 主构造内 get()", check_ctor_get),

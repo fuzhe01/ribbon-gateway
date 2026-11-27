@@ -387,7 +387,7 @@ internal fun creditRows(acc: Account): List<Pair<String, String>> {
 }
 
 internal fun packageRows(
-    p: Channel.CreditPackage,
+    p: CreditPackage,
     nowMs: Long,
 ): List<Pair<String, String>> {
     val rows = mutableListOf<Pair<String, String>>()
@@ -405,7 +405,7 @@ internal fun packageRows(
     return rows
 }
 
-internal fun packageProgress(p: Channel.CreditPackage): Pair<Float, String>? {
+internal fun packageProgress(p: CreditPackage): Pair<Float, String>? {
     if (p.total <= 0) return null
     val ratio = (p.used / p.total).toFloat().coerceIn(0f, 1f)
     val pct = (ratio * 100).toInt()
@@ -419,7 +419,7 @@ internal fun packageProgress(p: Channel.CreditPackage): Pair<Float, String>? {
  * 没有总量记录的包（上游只给剩余不给总量）不判死 ——
  * 那种情况下 remaining=0 可能只是没查到，不代表用完了。
  */
-internal fun isDeadPackage(p: Channel.CreditPackage, nowMs: Long): Boolean =
+internal fun isDeadPackage(p: CreditPackage, nowMs: Long): Boolean =
     p.total > 0 && p.remaining <= 0.0
 
 private fun copyToClipboard(context: Context, text: String) {
