@@ -47,16 +47,20 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log || true
-          grep -E '^e:|FAILURE|error:|Unresolved' build.log | head -50 > build-errors.txt || true
-          grep -q 'BUILD SUCCESSFUL' build.log || exit 1
+          ./gradlew assembleDebug --no-daemon --stacktrace > build.log 2>&1 || true
+          grep -q 'BUILD SUCCESSFUL' build.log || {
+            echo "=== 错误摘要 ==="
+            grep -B2 -A5 -E 'FAILURE|error:|^e:|Unresolved|Could not|What went wrong' build.log | tail -80
+            echo "=== 完整日志已存为 artifact ==="
+            exit 1
+          }
 
-      - name: Upload Build Errors
+      - name: Upload Build Log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: build-errors
-          path: build-errors.txt
+          name: build-log
+          path: build.log
           retention-days: 1
 
       - name: Upload APK
