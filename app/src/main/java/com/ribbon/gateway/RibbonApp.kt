@@ -32,6 +32,8 @@ class RibbonApp : Application() {
         com.ribbon.gateway.data.StickySession.attach(sticky)
         com.ribbon.gateway.data.StrategyPrefs.attach(this)
         com.ribbon.gateway.data.DailyLogPrefs.attach(this)
+        com.ribbon.gateway.data.ChannelTuningStore.attach(this)
+        com.ribbon.gateway.channel.ProtocolRules.attach(this)
         val router = com.ribbon.gateway.server.Router(pool)
         val forwarder = com.ribbon.gateway.server.Forwarder()
         val runtime = com.ribbon.gateway.server.GatewayRuntime()
