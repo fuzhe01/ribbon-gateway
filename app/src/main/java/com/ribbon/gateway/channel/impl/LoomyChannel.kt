@@ -133,7 +133,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         try {
             val req = Request.Builder()
                 .url(url)
-                .headers(tokenHeaders(account).toHeaders())
+                .headers(headers(account).toHeaders())
                 .get()
                 .build()
             val resp = Http.client.newCall(req).execute()

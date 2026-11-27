@@ -216,13 +216,29 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             val data = o.optJSONObject("data") ?: return@withContext null
             val balance = data.optDouble("total_balance", -1.0)
             if (balance < 0) return@withContext null
-            Credits(
-                total = balance,
-                unit = "积分",
-                packages = listOf(
-                    CreditPackage("AutoClaw 积分", balance, balance, 0.0, "积分")
-                ),
-            )
+
+            // 实测结构（schema_version = "wallets.v2"）：
+            // {"total_balance":4792,"wallets":[
+            //   {"public_wallet_type":"reward","display_name":"奖励积分",
+            //    "balance":4792,"balance_view":"4792","display":true,"priority":10}, ...]}
+            // 五类钱包：reward / daily / subscription / fuel_pack / other
+            val packages = mutableListOf<CreditPackage>()
+            data.optJSONArray("wallets")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val w = arr.optJSONObject(i) ?: continue
+                    // display=false 的零余额钱包不展示，避免列一堆 0
+                    if (!w.optBoolean("display", true)) continue
+                    val name = w.optString("display_name").ifEmpty {
+                        w.optString("public_wallet_type")
+                    }
+                    val b = w.optDouble("balance", 0.0)
+                    packages.add(CreditPackage(name, b, b, 0.0, "积分"))
+                }
+            }
+            if (packages.isEmpty()) {
+                packages.add(CreditPackage("AutoClaw 积分", balance, balance, 0.0, "积分"))
+            }
+            Credits(total = balance, unit = "积分", packages = packages)
         } catch (e: Exception) {
             RLog.e("AutoClawCN", "查询积分失败", e)
             null
