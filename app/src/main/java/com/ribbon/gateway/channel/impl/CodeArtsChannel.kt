@@ -1,5 +1,6 @@
 package com.ribbon.gateway.channel.impl
 
+import java.security.KeyPair
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -172,10 +173,105 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }
     }
 
+    /**
+     * 续期。
+     *
+     * 对照 pack.js 的 `exchangeRefreshToken` + `requestToken`：
+     * 用 refresh_token + code_verifier + DPoP 私钥换新的 AK/SK/ST 三元组。
+     *
+     * ## 三件套缺一不可
+     * - `refresh_token`：一次性，用掉就废
+     * - `code_verifier`：登录时的 PKCE 原值
+     * - `dpop_private_key_jwk`：登录时生成的 P-256 私钥
+     *
+     * 缺任何一个都返回 null（表示「无法续期」而非「失败」），
+     * 让调度器跳过而不是反复重试。
+     */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        // CodeArts 的续期走 refresh_token → 新 AK/SK/ST 三元组
-        // 具体实现在 CodeArtsAuth.kt
-        null
+        val refreshToken = account.extra.optString("refresh_token").ifEmpty { account.refreshToken }
+        val codeVerifier = account.extra.optString("code_verifier")
+        val dpopJwk = account.extra.optString("dpop_private_key_jwk")
+
+        if (refreshToken.isEmpty() || codeVerifier.isEmpty() || dpopJwk.isEmpty()) {
+            RLog.w("CodeArts", "缺少续期三件套（refresh_token/code_verifier/dpop_jwk），跳过续期")
+            return@withContext null
+        }
+
+        // 从存储的 JWK 恢复密钥对
+        val dpop = runCatching { restoreDpop(dpopJwk) }.getOrElse { e ->
+            RLog.e("CodeArts", "DPoP 私钥恢复失败", e)
+            return@withContext null
+        }
+
+        try {
+            val cred = com.ribbon.gateway.channel.auth.HuaweiSts.refresh(
+                refreshToken = refreshToken,
+                codeVerifier = codeVerifier,
+                dpop = dpop,
+            )
+            // 新凭据写回。refresh_token 是一次性的，必须立即持久化
+            account.copy(
+                accessToken = cred.securityToken,
+                refreshToken = cred.refreshToken,
+                expiresAtMs = parseExpiry(cred.expiresAt),
+                issuedAtMs = TimeSource.millis(),
+                authInvalid = false,
+                extra = JSONObject(account.extra.toString()).apply {
+                    put("ak", cred.accessKeyId)
+                    put("sk", cred.secretAccessKey)
+                    put("st", cred.securityToken)
+                    put("refresh_token", cred.refreshToken)
+                },
+            )
+        } catch (e: com.ribbon.gateway.channel.auth.HuaweiSts.TokenExpired) {
+            // 终态：refresh_token 已废，不重试
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired(e.message ?: "refresh_token 失效")
+        } catch (e: java.io.IOException) {
+            // 网络层：可重试
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+        } catch (e: Exception) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other(e.message ?: "未知错误")
+        }
+    }
+
+    /** 从存储的 JWK JSON 恢复 DPoP 密钥对。 */
+    private fun restoreDpop(jwkJson: String): com.ribbon.gateway.channel.auth.DPop.KeyPairJwk {
+        val jwk = JSONObject(jwkJson)
+        val d = java.util.Base64.getUrlDecoder().decode(jwk.getString("d"))
+        val x = java.util.Base64.getUrlDecoder().decode(jwk.getString("x"))
+        val y = java.util.Base64.getUrlDecoder().decode(jwk.getString("y"))
+
+        val params = java.security.AlgorithmParameters.getInstance("EC")
+        params.init(java.security.spec.ECGenParameterSpec("secp256r1"))
+        val ecSpec = params.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
+
+        val privSpec = java.security.spec.ECPrivateKeySpec(
+            java.math.BigInteger(1, d), ecSpec)
+        val pubSpec = java.security.spec.ECPublicKeySpec(
+            java.security.spec.ECPoint(
+                java.math.BigInteger(1, x),
+                java.math.BigInteger(1, y),
+            ),
+            ecSpec,
+        )
+        val kf = java.security.KeyFactory.getInstance("EC")
+        val keyPair = KeyPair(kf.generatePrivate(privSpec), kf.generatePublic(pubSpec))
+        return com.ribbon.gateway.channel.auth.DPop.KeyPairJwk(
+            keyPair = keyPair,
+            privateKeyJwk = jwkJson,
+            publicKeyJwk = JSONObject()
+                .put("kty", "EC").put("crv", "P-256")
+                .put("x", jwk.getString("x")).put("y", jwk.getString("y"))
+                .toString(),
+        )
+    }
+
+    /** 解析 ISO 时间串为毫秒。失败按 24 小时兜底（华为 STS 默认寿命）。 */
+    private fun parseExpiry(raw: String): Long {
+        if (raw.isEmpty()) return TimeSource.millis() + 86_400_000L
+        return runCatching {
+            java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
+        }.getOrElse { TimeSource.millis() + 86_400_000L }
     }
 
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
