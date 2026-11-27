@@ -1,0 +1,41 @@
+package com.ribbon.gateway.channel
+
+/**
+ * 渠道注册表。**所有已知渠道在这里登记**。
+ *
+ * 按 id 查找，不支持模糊匹配 —— 渠道 id 是稳定标识，
+ * 改名等于换一个渠道（旧项目的 `ChannelRegistry` 就是这么设计的）。
+ *
+ * ## 加渠道的顺序
+ * 1. 在 `channel/impl/` 下写 `XxxChannel.kt`，实现 [Channel]（需要对话就再实现 [ChatChannel]）
+ * 2. 在 [all] 里加一行
+ * 3. 界面会自动出现该渠道的登录入口
+ *
+ * 不需要在别处登记。旧项目里加渠道要改 App.kt、ChannelRegistry、LoginDialog 三处，
+ * 漏一处就静默不生效。
+ */
+object ChannelRegistry {
+
+    private val byId = mutableMapOf<String, Channel>()
+
+    init {
+        // 渠道按字母序排列，方便查找。
+        // 加新渠道时插到正确位置，不要追加到末尾。
+        register(com.ribbon.gateway.channel.impl.CodeArtsChannel)
+        // 其余渠道待移植：AutoClaw、WorkBuddy、TRAE、Loomy、Raccoon、MiniMax、Qoder、LobsterAI、豆包等
+        // 加一个渠道 = 在 impl/ 下写 XxxChannel.kt + 在这里加一行，不需要改别处。
+    }
+
+    private fun register(channel: Channel) {
+        byId[channel.id] = channel
+    }
+
+    /** 按 id 查找。找不到返回 null。 */
+    fun byId(id: String): Channel? = byId[id]
+
+    /** 列出所有已注册渠道。 */
+    fun all(): List<Channel> = byId.values.sortedBy { it.id }
+
+    /** 是否已注册。 */
+    fun has(id: String): Boolean = byId.containsKey(id)
+}

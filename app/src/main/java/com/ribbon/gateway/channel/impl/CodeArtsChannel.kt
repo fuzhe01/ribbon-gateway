@@ -1,0 +1,269 @@
+package com.ribbon.gateway.channel.impl
+
+import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ChatChannel
+import com.ribbon.gateway.channel.ChatResult
+import com.ribbon.gateway.channel.CredentialChannel
+import com.ribbon.gateway.channel.CreditPackage
+import com.ribbon.gateway.channel.Credits
+import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.ErrorClassifier
+import com.ribbon.gateway.channel.ErrorKind
+import com.ribbon.gateway.channel.RefreshFailure
+import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.net.Crypto
+import com.ribbon.gateway.net.HuaweiSigner
+import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.SseParser
+import com.ribbon.gateway.store.Account
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Headers.Companion.toHeaders
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+
+/**
+ * CodeArts（华为云）。
+ *
+ * ## 端点
+ * - 对话：`POST https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions`
+ * - 账号信息：`GET /snap-manager/v1/statistics/plugin`
+ * - 活动列表：`GET /v1/ops/delivery?channel=IDE`
+ * - 领取：`POST /v1/ops/claim`
+ * - 确认：`POST /v1/ops/confirm`
+ *
+ * ## 关键约束（实测）
+ * 1. **尾斜杠必须补**：`/api/v2/chat/completions` → `/api/v2/chat/completions/`
+ * 2. **只签 5 个头**：host / x-sdk-date / x-sdk-content-sha256 / x-security-token / content-type
+ * 3. **UA 用 IDE 形状**：`CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)`
+ * 4. **maas_type: benefit 永不再发**：上游已下线该通道，带它会 404
+ * 5. **会话 ID 复用**：Chat-Id / Session-Id 与 body.prompt_cache_key 一致，避免并发上限
+ *
+ * ## 与旧项目的区别
+ * - 旧项目（`CodeArtsClient.kt`）1886 行，签名、登录、续期、对话、签到混在一起
+ * - 这里拆成四个部分：对话、账号信息、签到、模型表（模型表在另一个文件）
+ */
+object CodeArtsChannel : Channel, ChatChannel, CredentialChannel {
+
+    override val id = "codearts"
+    override val displayName = "CodeArts"
+    override val vendor = "华为云"
+    override val brandColor = 0xFFC7000B
+    override val loginKind = Channel.LoginKind.BROWSER
+
+    private const val SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
+    private const val EP_CHAT = "/api/v2/chat/completions"
+    private const val EP_ACCOUNT = "/snap-manager/v1/statistics/plugin"
+    private const val EP_ACTIVITIES = "/v1/ops/delivery"
+    private const val EP_CLAIM = "/v1/ops/claim"
+    private const val EP_CONFIRM = "/v1/ops/confirm"
+
+    // IDE 形状的 UA。上游按 UA 决定是否放行，且拒绝信息伪装成签名错误。
+    private const val USER_AGENT = "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)"
+
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
+        val url = "$SNAP$EP_CHAT"
+        val raw = body.toString().toByteArray(Charsets.UTF_8)
+
+        // 签名
+        val cred = HuaweiSigner.Credential(
+            accessKey = account.extra.optString("ak"),
+            secretKey = account.extra.optString("sk"),
+            securityToken = account.extra.optString("st"),
+        )
+        val headers = HuaweiSigner.sign(
+            cred = cred,
+            method = "POST",
+            url = url,
+            body = raw,
+            extra = mapOf(
+                "User-Agent" to USER_AGENT,
+                "Accept" to "text/event-stream",
+                "app-id" to "CodeAgent3.0",
+                "is_confidential" to "false",
+                "Chat-Id" to account.extra.optString("chat_id"),
+                "Session-Id" to account.extra.optString("session_id"),
+                "lang" to "en",
+            ),
+        )
+
+        val req = Request.Builder()
+            .url(url)
+            .headers(headers.toHeaders())
+            .post(raw.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        return withContext(Dispatchers.IO) {
+            try {
+                val resp = Http.client.newCall(req).execute()
+                if (!resp.isSuccessful) {
+                    val text = resp.body?.string().orEmpty()
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code,
+                        kind = ErrorClassifier.classify(resp.code, text),
+                        message = "HTTP ${resp.code}: ${text.take(200)}",
+                        raw = text,
+                        retryAfter = resp.header("Retry-After"),
+                    )
+                }
+                ChatResult.Streaming(
+                    stream = resp.body?.byteStream() ?: throw Exception("空响应"),
+                    contentType = resp.header("Content-Type"),
+                    headers = resp.headers.toMap(),
+                )
+            } catch (e: Exception) {
+                RLog.e("CodeArts", "请求失败", e)
+                ChatResult.Failed(
+                    code = -1,
+                    kind = ErrorKind.Unknown,
+                    message = e.message ?: "网络错误",
+                )
+            }
+        }
+    }
+
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        // CodeArts 的续期走 refresh_token → 新 AK/SK/ST 三元组
+        // 具体实现在 CodeArtsAuth.kt
+        null
+    }
+
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$SNAP$EP_ACCOUNT"
+        val cred = HuaweiSigner.Credential(
+            accessKey = account.extra.optString("ak"),
+            secretKey = account.extra.optString("sk"),
+            securityToken = account.extra.optString("st"),
+        )
+        val headers = HuaweiSigner.sign(cred, "GET", url, ByteArray(0))
+
+        try {
+            val req = Request.Builder().url(url).headers(headers.toHeaders()).get().build()
+            val resp = Http.client.newCall(req).execute()
+            if (!resp.isSuccessful) return@withContext null
+            val text = resp.body?.string().orEmpty()
+            resp.close()
+
+            val data = JSONObject(text).optJSONObject("data") ?: return@withContext null
+            val pkg = data.optJSONObject("package") ?: return@withContext null
+
+            val isCredit = pkg.optBoolean("is_credit_package", false)
+            if (!isCredit) return@withContext null
+
+            // 解析积分包
+            val metrics = data.optJSONArray("metrics") ?: return@withContext null
+            var total = 0.0
+            val packages = mutableListOf<CreditPackage>()
+            for (i in 0 until metrics.length()) {
+                val m = metrics.getJSONObject(i)
+                val name = m.optString("name")
+                if (name.startsWith("usage") && name.contains("PackageCredit")) {
+                    val amount = m.optDouble("package_credit_amount", 0.0)
+                    val remain = m.optDouble("package_credit_remain", 0.0)
+                    if (amount > 0 || remain > 0) {
+                        total += remain
+                        packages.add(
+                            CreditPackage(
+                                name = name,
+                                remaining = remain,
+                                total = amount,
+                                used = m.optDouble("package_credit_used", 0.0),
+                                unit = "credit",
+                            )
+                        )
+                    }
+                }
+            }
+            Credits(total = total, unit = "credit", packages = packages)
+        } catch (e: Exception) {
+            RLog.e("CodeArts", "查询额度失败", e)
+            null
+        }
+    }
+
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        try {
+            // ① 查账号信息，判断是否积分计费
+            val cred = HuaweiSigner.Credential(
+                accessKey = account.extra.optString("ak"),
+                secretKey = account.extra.optString("sk"),
+                securityToken = account.extra.optString("st"),
+            )
+            val infoUrl = "$SNAP$EP_ACCOUNT"
+            val infoHeaders = HuaweiSigner.sign(cred, "GET", infoUrl, ByteArray(0))
+            val infoResp = Http.client.newCall(
+                Request.Builder().url(infoUrl).headers(infoHeaders.toHeaders()).get().build()
+            ).execute()
+            val infoText = infoResp.body?.string().orEmpty()
+            infoResp.close()
+            val infoData = JSONObject(infoText).optJSONObject("data") ?: return@withContext null
+            val pkg = infoData.optJSONObject("package") ?: return@withContext null
+            if (!pkg.optBoolean("is_credit_package", false)) {
+                return@withContext CheckinResult.NotEligible("非积分计费账号")
+            }
+
+            // ② 拉活动列表，找每日签到
+            val actUrl = "$SNAP$EP_ACTIVITIES?channel=IDE"
+            val actHeaders = HuaweiSigner.sign(cred, "GET", actUrl, ByteArray(0))
+            val actResp = Http.client.newCall(
+                Request.Builder().url(actUrl).headers(actHeaders.toHeaders()).get().build()
+            ).execute()
+            val actText = actResp.body?.string().orEmpty()
+            actResp.close()
+            val items = JSONObject(actText).optJSONArray("items") ?: return@withContext null
+
+            var activity: JSONObject? = null
+            for (i in 0 until items.length()) {
+                val item = items.getJSONObject(i)
+                if (item.optString("type") == "USER_LOGIN") {
+                    activity = item
+                    break
+                }
+            }
+            if (activity == null) return@withContext CheckinResult.NotEligible("未找到每日签到活动")
+            if (!activity.optBoolean("claimable", false)) {
+                val status = activity.optString("status")
+                return@withContext if (status in listOf("CLAIMED", "CONFIRMED", "CONSUMED")) {
+                    CheckinResult.AlreadyClaimed
+                } else {
+                    CheckinResult.NotEligible("当前不可领取（status=$status）")
+                }
+            }
+
+            // ③ 领取
+            val campaignId = activity.optString("campaignId")
+            if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 campaignId")
+            val claimUrl = "$SNAP$EP_CLAIM"
+            val claimBody = JSONObject().put("campaignId", campaignId).put("channel", "IDE").toString()
+            val claimHeaders = HuaweiSigner.sign(cred, "POST", claimUrl, claimBody.toByteArray())
+            val claimResp = Http.client.newCall(
+                Request.Builder().url(claimUrl).headers(claimHeaders.toHeaders())
+                    .post(claimBody.toRequestBody("application/json".toMediaType())).build()
+            ).execute()
+            val claimText = claimResp.body?.string().orEmpty()
+            claimResp.close()
+            val claimData = JSONObject(claimText).optJSONObject("data")
+
+            // ④ 确认
+            if (claimData?.opt("id") != null) {
+                val confirmUrl = "$SNAP$EP_CONFIRM"
+                val confirmBody = JSONObject().put("campaignId", campaignId).toString()
+                val confirmHeaders = HuaweiSigner.sign(cred, "POST", confirmUrl, confirmBody.toByteArray())
+                Http.client.newCall(
+                    Request.Builder().url(confirmUrl).headers(confirmHeaders.toHeaders())
+                        .post(confirmBody.toRequestBody("application/json".toMediaType())).build()
+                ).execute().close()
+            }
+
+            val credit = claimData?.optDouble("benefitAmount", 0.0)
+                ?: activity.optDouble("benefitAmount", 0.0)
+            CheckinResult.Claimed(credit = credit, unit = "credit")
+        } catch (e: Exception) {
+            RLog.e("CodeArts", "签到失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
+}
