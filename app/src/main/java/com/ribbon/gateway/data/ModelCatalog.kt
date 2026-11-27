@@ -32,6 +32,12 @@ object ModelCatalog {
     private val lock = Any()
     private val entries = mutableMapOf<String, Entry>()
 
+    /** 各渠道最近一次拉取成功的时刻（毫秒）。用于 [isFresh] 判 TTL。 */
+    private val fetchedAt = mutableMapOf<String, Long>()
+
+    /** 模型表缓存有效期。上游加新模型不会让旧的失效，过期只是「可能已变」。 */
+    private val TTL_MS = 6 * 60 * 60 * 1000L
+
     /** 模型 key 格式：`provider/model`。 */
     fun allKeys(): List<String> = synchronized(lock) {
         entries.keys.toList().sorted()
@@ -69,6 +75,7 @@ object ModelCatalog {
                 entries["${ticket.provider}/$id"] = entry
                 any = true
             }
+            if (any) fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()
             return any
         }
     }
@@ -85,8 +92,10 @@ object ModelCatalog {
      *
      * 与 [allKeys] 的区别：这个按渠道分组，界面按渠道展开时用。
      */
-    fun entriesOf(provider: String): Map<String, Entry> =
-        models[provider]?.toMap() ?: emptyMap()
+    fun entriesOf(provider: String): Map<String, Entry> = synchronized(lock) {
+        entries.filterKeys { it.startsWith("$provider/") }
+            .mapKeys { it.key.removePrefix("$provider/") }
+    }
 
     /**
      * 某渠道的模型列表是否还新鲜（在 TTL 内）。
