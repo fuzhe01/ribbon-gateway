@@ -91,13 +91,17 @@ ui/                界面
 | 登录方式 | 渠道 |
 |---|---|
 | **SMS** | AutoClaw、AutoClawCN、Loomy、Raccoon |
-| **OAUTH** | CodeArts、Trae、Qoder、QoderCN、Dumate、MiniMax、QwenOffice、Gemini、Lobsterai、ZCode、Marvis、WorkBuddy、WorkBuddyIntl |
+| **OAUTH** | Accio、CodeArts、Trae、Qoder、QoderCN、Dumate、MiniMax、QwenOffice、Gemini、Lobsterai、ZCode、Marvis、WorkBuddy、WorkBuddyIntl |
 | **DEVICE_CODE** | Cline |
-| **COOKIE** | Astudio、Xfyun、Doubao、Meoo |
-| **BROWSER** | Accio、Magicrew、MagicrewIntl、MonkeyCode、MonkeyCodeIntl |
+| **COOKIE** | Astudio、Xfyun、Doubao、Meoo、Magicrew、MagicrewIntl、MonkeyCode、MonkeyCodeIntl |
 
-BROWSER 的四个渠道，两个真源都没有可用凭据通道（roster 只标 `paste`，用户禁用粘贴），
-只能走内置浏览器抓登录态。
+**27 个渠道全部有真实登录，没有 BROWSER 兜底。**
+每个渠道的 `loginKind` 与对应协议实现都已对齐，UI 走共享层接口，
+不存在「声明了类型却没有实现」或「从回调 URL 抠 token 造假号」的情况。
+
+真源有三个：旧项目 `ap-aggregator-open`、参考项目 `reference/xdpool`、
+以及 GitHub 上的 magpie 渠道仓库（`magpie-accio-auth`、`magpie-magicrew-auth`、
+`magpie-monkeycode`）。冲突时按 AGENTS.md 0.3 旧项目优先。
 
 ### 完整实现
 
@@ -120,15 +124,18 @@ BROWSER 的四个渠道，两个真源都没有可用凭据通道（roster 只�
 | Xfyun / Astudio | ✓ | ✓ | ✓ | ✓ |
 | Meoo | ✓ | ✓ | 无（服务端自动发） | 无 |
 | Doubao | ✓ | 待实测端点 | 无 | 无 |
+| Accio | ✓ | ✓ | 无 | ✓（轮换 refresh_token） |
+| Magicrew / MagicrewIntl | ✓ | ✓ | ✓ | 无（JWT 30 天寿命） |
+| MonkeyCode | ✓ | ✓ | ✓ | 无（会话 cookie 换 Key） |
+| MonkeyCodeIntl | ✓ | ✓ | 待补（需 PoW 验证码） | 无 |
 
 ### 端点缺失（不编造，返回 null）
 
 | 渠道 | 缺什么 | 原因 |
 |---|---|---|
-| Accio | 额度 / 签到 / 续期 | 两个真源都没有实现 |
-| Magicrew / MagicrewIntl | 额度 / 签到 / 续期 | 两个真源都没有实现 |
-| Marvis | 续期 | 旧项目新端点要 qimei 指纹，未实测通 |
+| Marvis | 续期 | 旧项目新端点要 qimei 指纹，无实测结论 |
 | Doubao | 额度 | 参考项目依赖的 `doubao-upstream.ts` 不在参考目录，留了调参口 |
+| MonkeyCodeIntl | 签到 | 端点有，但需要把 PoW 验证码逐行译成 Kotlin（国内版已译，可直接搬） |
 
 **这些渠道的 credits/checkin 返回 null 并在注释里注明原因。**
 编造端点会发出真实请求拿到 404，比「不显示额度」更难排查。
@@ -148,11 +155,13 @@ BROWSER 的四个渠道，两个真源都没有可用凭据通道（roster 只�
 
 ## 已知待办
 
-1. **MonkeyCode 登录** —— 两个真源都没有，第三个参考项目
-   `/sdcard/AI工作区/magpie-monkeycode/` 有账号密码登录（含 PoW 验证码），待复刻
-2. **Accio / Magicrew×2 的额度与签到** —— 两个真源都没有端点，需实测抓包
-3. **Doubao 额度端点** —— 参考项目依赖的 `doubao-upstream.ts` 不在参考目录，
+1. **出包与真机验证** —— 27 个渠道的登录已全部按真源复刻，
+   代码层无 BROWSER 兜底。等 CI 编译通过后装到手机，
+   走通全流程与全生命周期（`flow-checker` 负责）
+2. **Doubao 额度端点** —— 参考项目依赖的 `doubao-upstream.ts` 不在参考目录，
    拿到后填 `ChannelTuningPage` 的 `epCredits` 即可生效
-4. **Marvis 续期** —— 旧项目新端点要 qimei 指纹，无实测结论
+3. **Marvis 续期** —— 旧项目新端点要 qimei 指纹，无实测结论
+4. **MonkeyCodeIntl 签到** —— 端点有，PoW 验证码的 Kotlin 实现已在
+   `MonkeyCodeChannel.kt` 里，搬过去即可
 5. **渠道专属任务页** —— 已接 buddy / dumate / raccoon / xfyun，
    其余渠道暂无活动任务，无需入口
