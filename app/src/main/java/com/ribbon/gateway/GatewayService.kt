@@ -70,6 +70,10 @@ object GatewayService {
     val failedRecords: Collection<RequestRecord> get() = runtime.failedRecords
     val logs: Collection<String> get() = runtime.logs
 
+    /** 在途请求快照（含刚结束仍在停留期内的）。 */
+    fun inFlightSnapshot(): List<com.ribbon.gateway.server.InFlight> =
+        runtime.inFlightSnapshot()
+
     /** token 采样。旧项目 UI 用它画趋势，这里从 records 现算。 */
     val tokenSamples: List<Long>
         get() = runtime.records.take(60).map { it.totalTokens }.reversed()

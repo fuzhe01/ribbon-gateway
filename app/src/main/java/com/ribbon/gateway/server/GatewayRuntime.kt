@@ -74,7 +74,84 @@ class GatewayRuntime {
 
     companion object {
         const val MAX_LOGS = 500
+
+        /** 在途条目上限，防止泄漏。 */
+        const val MAX_IN_FLIGHT = 200
+
+        /** 成功条目在快照里停留多久（让用户看见「刚成功」）。 */
+        const val SUCCESS_RETENTION_MS = 1_500L
+
+        /** 失败条目停留更久，用户要能读到原因。 */
+        const val FAILED_RETENTION_MS = 8_000L
     }
+
+    // ── 在途请求 ────────────────────────────────────────────────────
+
+    /** 在途（含刚结束仍处停留期的）请求。key = 自增 id。 */
+    private val inFlight = ConcurrentHashMap<Long, InFlight>()
+    private val nextInFlightId = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /**
+     * 登记一条在途请求，返回 id。
+     *
+     * 调用方在请求结束时用 [endInFlight] 标记结局。不标记的条目会在
+     * 超过 [MAX_IN_FLIGHT] 时被淘汰，但那样界面上会一直显示「在途」——
+     * 所以**必须**在 finally 里配对调用。
+     */
+    fun beginInFlight(
+        providerId: String,
+        model: String,
+        accountUid: String?,
+        streaming: Boolean,
+        requestedModel: String = "",
+        groupId: String = "",
+    ): Long {
+        val id = nextInFlightId.incrementAndGet()
+        inFlight[id] = InFlight(
+            providerId = providerId,
+            model = model,
+            accountUid = accountUid,
+            startedAtMs = TimeSource.millis(),
+            streaming = streaming,
+            requestedModel = requestedModel,
+            groupId = groupId,
+        )
+        while (inFlight.size > MAX_IN_FLIGHT) {
+            inFlight.keys.minOrNull()?.let { inFlight.remove(it) }
+        }
+        return id
+    }
+
+    /** 标记请求结束。不改变开始时刻，只补结局。 */
+    fun endInFlight(id: Long, outcome: InFlightOutcome, failReason: String = "") {
+        val cur = inFlight[id] ?: return
+        inFlight[id] = cur.copy(
+            endedAtMs = TimeSource.millis(),
+            outcome = outcome,
+            failReason = failReason,
+        )
+    }
+
+    /**
+     * 在途快照（含刚结束仍在停留期内的）。
+     *
+     * 停留期按结局区分：成功 1.5s（看一眼就走）、失败 8s（要能读到原因）。
+     * 过期条目在这里清理，读取方不需要关心清理时机。
+     */
+    fun inFlightSnapshot(): List<InFlight> {
+        val now = TimeSource.millis()
+        val iter = inFlight.entries.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next().value
+            val ended = e.endedAtMs ?: continue
+            val keep = if (e.outcome == InFlightOutcome.FAILED) FAILED_RETENTION_MS else SUCCESS_RETENTION_MS
+            if (now - ended > keep) iter.remove()
+        }
+        return inFlight.values.toList()
+    }
+
+    /** 仅仍在途的条目数（不含停留期内的已结束条目）。 */
+    fun inFlightLiveCount(): Int = inFlight.values.count { it.endedAtMs == null }
 
     // ── 状态更新（由 GatewayServer 调用） ────────────────────────────
 

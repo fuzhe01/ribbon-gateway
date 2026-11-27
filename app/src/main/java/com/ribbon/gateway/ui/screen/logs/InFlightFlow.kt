@@ -37,7 +37,6 @@ import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.data.NetworkPrefs
 import com.ribbon.gateway.data.RoutingGroups
-import com.ribbon.gateway.server.GatewayServer
 import com.ribbon.gateway.server.InFlightOutcome
 import com.ribbon.gateway.server.InFlightPhase
 import kotlin.math.sqrt
@@ -676,7 +675,7 @@ private fun compactAccount(uid: String): String {
 }
 
 fun buildInFlightRows(store: AccountStore): Pair<List<FlowRow>, Int> {
-    val flights = GatewayServer.inFlightSnapshot()
+    val flights = GatewayService.inFlightSnapshot()
     if (flights.isEmpty()) return emptyList<FlowRow>() to 0
     val nickOf = store.snapshot().associate { it.uid to it.nickname }
     val rows = flights

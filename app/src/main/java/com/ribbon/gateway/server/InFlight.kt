@@ -30,3 +30,27 @@ enum class InFlightOutcome {
     /** 本地未完成（超时/并发排队没排上/客户端断开）——不是上游故障。 */
     INCOMPLETE,
 }
+
+/**
+ * 一条在途（或刚结束）的请求。
+ *
+ * 结束态故意与在途分开：已结束的条目在快照里多留 1.5~8 秒，
+ * 让用户看见「刚才那条成了没有」，而不是凭空消失。
+ */
+data class InFlight(
+    val providerId: String,
+    val model: String,
+    val accountUid: String?,
+    val startedAtMs: Long,
+    val streaming: Boolean,
+    val requestedModel: String = "",
+    val groupId: String = "",
+    /** 阶段。默认 SELECTING：构造时不传即为「还没选到号」。 */
+    val phase: InFlightPhase = InFlightPhase.SELECTING,
+    /** 结束时刻。null = 仍在途。 */
+    val endedAtMs: Long? = null,
+    /** 结束结果。仅 endedAtMs != null 时有意义。 */
+    val outcome: InFlightOutcome? = null,
+    /** 失败原因。仅 outcome == FAILED 时有意义，来自本地收口判断，不猜。 */
+    val failReason: String = "",
+)

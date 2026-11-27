@@ -79,10 +79,6 @@ class GatewayServer(
             com.ribbon.gateway.data.StrategyPrefs.setQueueTimeoutSec(ctx, (ms / 1000).coerceAtLeast(1))
         }
 
-        /** 在途请求快照。 */
-        fun inFlightSnapshot(): List<com.ribbon.gateway.server.InFlight> =
-            runtime.inFlightSnapshot()
-
         /**
          * 模型名 → 渠道 id。
          *
