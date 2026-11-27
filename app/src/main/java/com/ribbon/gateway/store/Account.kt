@@ -115,6 +115,9 @@ data class Account(
     /** 上次登录所在的页面 URL（浏览器登录时记录，用于续期）。 */
     val lastKnownPageUrl: String = "",
 
+    /** 企业/组织 ID（部分渠道的账号属于某个企业，计费按企业走）。 */
+    val enterpriseId: String = "",
+
     /** 渠道特有状态。公共层不解释内容，只原样存取。 */
     val extra: JSONObject = JSONObject(),
 ) {
@@ -160,6 +163,7 @@ data class Account(
         put("risk_clear_at", riskClearAtMs)
         put("rate_limited_until", rateLimitedUntilMs)
         put("last_known_page_url", lastKnownPageUrl)
+        put("enterprise_id", enterpriseId)
         if (creditDetail.length() > 0) put("credit_detail", creditDetail)
         if (checkinInfo.length() > 0) put("checkin_info", checkinInfo)
         if (modelCooldown.length() > 0) put("model_cooldown", modelCooldown)
@@ -196,6 +200,7 @@ data class Account(
             checkinInfo = o.optJSONObject("checkin_info") ?: JSONObject(),
             modelCooldown = o.optJSONObject("model_cooldown") ?: JSONObject(),
             lastKnownPageUrl = o.optString("last_known_page_url"),
+            enterpriseId = o.optString("enterprise_id"),
             extra = o.optJSONObject("extra") ?: JSONObject(),
         )
     }
