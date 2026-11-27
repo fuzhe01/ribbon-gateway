@@ -262,6 +262,23 @@ class GatewayServer(
                     // 所有候选都占不到槽位 → 429。
                     // 不用 503：那会让客户端以为服务坏了；429 才表示「稍后重试」。
                     writeJson(out, 429, errorJson("rate_limited", "并发已满，请稍后重试"))
+                    // 本机没排上队，属于 WARN 不是上游故障
+                    runtime.recordRequest(
+                        RequestRecord(
+                            provider = resolution.provider.orEmpty(),
+                            model = resolution.model,
+                            ok = false,
+                            promptTokens = 0L, completionTokens = 0L,
+                            cachedTokens = 0L, totalTokens = 0L,
+                            elapsedMs = 0L,
+                            error = "并发已满",
+                            accountKey = account.provider + "/" + account.uid,
+                            groupName = resolution.group?.name.orEmpty(),
+                            detail = "并发已满，请稍后重试",
+                            localIncomplete = true,
+                        )
+                    )
+                    runtime.addLog("并发已满 " + resolution.model + " uid=" + account.uid.take(8))
                     return
                 }
                 // 槽位必须释放，用 finally 保证上游异常/客户端断开都不漏 ——
@@ -314,6 +331,8 @@ class GatewayServer(
                         groupName = resolution.group?.name.orEmpty(),
                         detail = outcome.reason,
                         account = account.nickname.ifEmpty { account.uid },
+                        localIncomplete = !outcome.ok && outcome.httpCode == 502 &&
+                            outcome.reason.contains("读取上游"),
                     )
                     runtime.recordRequest(rec)
                     com.ribbon.gateway.data.DailyLogStore.record(
