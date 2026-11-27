@@ -330,6 +330,14 @@ class GatewayServer(
                             " " + elapsed + "ms" +
                             if (outcome.reason.isEmpty()) "" else " " + outcome.reason
                     )
+                    // 对话失败原因写进 ChannelErrors，账号卡据此显示
+                    if (!outcome.ok && outcome.reason.isNotEmpty()) {
+                        com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                            account.provider, account.uid,
+                            com.ribbon.gateway.channel.ChannelErrors.CHAT,
+                            outcome.reason,
+                        )
+                    }
                 } finally {
                     gate.release(gateKey)
                 }

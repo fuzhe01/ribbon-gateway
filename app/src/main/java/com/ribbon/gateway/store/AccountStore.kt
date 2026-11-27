@@ -246,6 +246,13 @@ class AccountStore(
                 val r = ch?.let {
                     runCatching { kotlinx.coroutines.runBlocking { it.checkin(acc) } }.getOrNull()
                 }
+                if (r is CheckinResult.Failed) {
+                    com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                        acc.provider, acc.uid,
+                        com.ribbon.gateway.channel.ChannelErrors.CHECKIN,
+                        r.message,
+                    )
+                }
                 if (r != null) {
                     // 把结果写回账号，界面下次 snapshot 就能看到
                     val status = when (r) {
@@ -399,7 +406,28 @@ class AccountStore(
         if (!canRenew(acc)) return null
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
             as? com.ribbon.gateway.channel.CredentialChannel ?: return null
-        val renewed = ch.refresh(acc) ?: return null
+        val renewed = try {
+            ch.refresh(acc)
+        } catch (e: Exception) {
+            com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                acc.provider, acc.uid,
+                com.ribbon.gateway.channel.ChannelErrors.REFRESH,
+                e.message ?: e.javaClass.simpleName,
+            )
+            throw e
+        }
+        if (renewed == null) {
+            com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                acc.provider, acc.uid,
+                com.ribbon.gateway.channel.ChannelErrors.REFRESH,
+                "续期未成功",
+            )
+            return null
+        }
+        com.ribbon.gateway.channel.ChannelErrors.clearFor(
+            acc.provider, acc.uid,
+            com.ribbon.gateway.channel.ChannelErrors.REFRESH,
+        )
         pool.put(renewed)
         return renewed
     }

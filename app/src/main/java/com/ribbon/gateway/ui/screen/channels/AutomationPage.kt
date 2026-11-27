@@ -121,7 +121,7 @@ private fun BuddyAutomation(accounts: List<Account>) {
                                 busy = true
                                 val r = ch?.travelClaim(acc)
                                 message = if (r == null) {
-                                    "领取失败：" + ch.lastTravelError
+                                    "领取失败：" + ch?.lastTravelError.orEmpty()
                                 } else {
                                     "领取成功，获得 " + r.credit + " 积分"
                                 }
@@ -153,7 +153,7 @@ private fun BuddyAutomation(accounts: List<Account>) {
                                 busy = true
                                 val st = ch?.travelDepart(acc, loc.id)
                                 message = if (st == null) {
-                                    "出发失败：" + ch.lastTravelError
+                                    "出发失败：" + ch?.lastTravelError.orEmpty()
                                 } else "已出发前往 " + loc.name
                                 busy = false
                                 reload()
