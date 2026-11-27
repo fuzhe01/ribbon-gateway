@@ -66,7 +66,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     override val id = "xfyun"
     override val displayName = "讯飞星辰"
-    override val vendor = "科大讯飞"
+    override val vendor = "讯飞 · 星辰"
     override val brandColor = 0xFF1E6FFF
     // 讯飞星辰走网页 SSO，不是独立短信接口。
     // 标 SMS 但无 SmsProtocol 实现 → 点登录直接抛错。

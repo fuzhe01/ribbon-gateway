@@ -53,7 +53,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
 
     override val id = "magicrew"
     override val displayName = "超级麦吉"
-    override val vendor = "Magicrew"
+    override val vendor = "Magicrew · 国内"
     override val brandColor = 0xFF7C5CFF
     override val loginKind = Channel.LoginKind.BROWSER
 

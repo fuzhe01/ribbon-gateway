@@ -51,7 +51,7 @@ object MagicrewIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWit
     override val iconName = "ic_ch_magicrew"
     override val displayName = "MagiCrew 国际"
     override val region = Channel.Region.INTL
-    override val vendor = "Magicrew"
+    override val vendor = "Magicrew · 国际"
     override val brandColor = 0xFF9B7CFF
     override val loginKind = Channel.LoginKind.BROWSER
 

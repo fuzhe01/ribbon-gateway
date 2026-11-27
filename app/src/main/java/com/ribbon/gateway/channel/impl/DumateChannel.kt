@@ -72,7 +72,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     override val id = "dumate"
     override val displayName = "Dumate 搭子"
-    override val vendor = "百度"
+    override val vendor = "百度 · 搭子"
     override val brandColor = 0xFF2932E1
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "ernie-4.5"
