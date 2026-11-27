@@ -39,6 +39,21 @@ class Forwarder {
     ) {
         when (val result = channel.chat(account, body)) {
             is ChatResult.Streaming -> {
+                // 上游可能回非流式 JSON（contentType 不是 event-stream）。
+                // 那种情况不能当 SSE 拆帧，要原样读出来包成一条 data: 事件。
+                val isSse = result.contentType?.contains("event-stream", ignoreCase = true) == true
+                if (!isSse) {
+                    val text = runCatching { result.stream.readBytes().toString(Charsets.UTF_8) }
+                        .getOrDefault("")
+                    runCatching { result.stream.close() }
+                    val payload = text.toByteArray(Charsets.UTF_8)
+                    val head = ("HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: application/json; charset=utf-8\r\n" +
+                        "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
+                        .toByteArray(Charsets.US_ASCII)
+                    out.write(head); out.write(payload); out.flush()
+                    return
+                }
                 // 写 SSE 响应头
                 val head = ("HTTP/1.1 200 OK\r\n" +
                     "Content-Type: text/event-stream; charset=utf-8\r\n" +
@@ -67,12 +82,15 @@ class Forwarder {
                 }
             }
             is ChatResult.Failed -> {
+                // code=-1 表示没走到网络层（DNS/连接失败），对外映射成 502 Bad Gateway。
+                // 直接拼 "HTTP/1.1 -1 Error" 是非法状态行，客户端会解析失败。
+                val httpCode = if (result.code < 0) 502 else result.code
                 val error = JSONObject().put("error", JSONObject()
                     .put("message", result.message)
                     .put("type", result.kind.name.lowercase())
                     .put("code", result.code))
                 val payload = error.toString().toByteArray(Charsets.UTF_8)
-                val head = ("HTTP/1.1 ${result.code} Error\r\n" +
+                val head = ("HTTP/1.1 $httpCode Error\r\n" +
                     "Content-Type: application/json; charset=utf-8\r\n" +
                     "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
                     .toByteArray(Charsets.US_ASCII)

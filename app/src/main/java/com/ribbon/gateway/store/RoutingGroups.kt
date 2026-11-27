@@ -95,7 +95,7 @@ data class GroupMember(
  * 路由组存储。原子写（tmp + rename）。
  */
 class RoutingGroupStore(private val file: File) {
-    private val groups = mutableMapOf<String, RoutingGroup>()
+    private val groups = java.util.concurrent.ConcurrentHashMap<String, RoutingGroup>()
 
     init { load() }
 

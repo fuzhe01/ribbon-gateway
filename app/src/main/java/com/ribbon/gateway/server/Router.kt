@@ -53,12 +53,16 @@ class Router(private val pool: AccountPool) {
             }
         }
 
-        // ② 裸名：在所有渠道的已知模型里找
+        // ② 裸名：在所有渠道的已知模型里找。
+        // 多渠道同名模型时返回**全部候选**，不是只用第一个 ——
+        // 否则「候选列表」语义不成立，故障转移也无从谈起。
         val bare = raw.substringAfterLast('/')
-        for (account in pool.usable()) {
-            if (account.knownModels.any { it.equals(bare, ignoreCase = true) }) {
-                return Resolution(account.provider, bare, listOf(account))
-            }
+        val hits = pool.usable().filter { acc ->
+            acc.knownModels.any { it.equals(bare, ignoreCase = true) }
+        }
+        if (hits.isNotEmpty()) {
+            // provider 取第一个命中的（候选里可能跨渠道，调用方按 account.provider 区分）
+            return Resolution(hits.first().provider, bare, hits)
         }
 
         // ③ 找不到

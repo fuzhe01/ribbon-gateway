@@ -257,12 +257,6 @@ class WbDimens(
     val radiusPill: Dp,
     val hairline: Dp,
 ) {
-    val gapXxs: Dp get() = xxs
-    val gapXs: Dp get() = xs
-    val gapSm: Dp get() = sm
-    val gapMd: Dp get() = md
-    val gapLg: Dp get() = lg
-    val gapXl: Dp get() = xl
 }
 
 val WbDimensDefault: WbDimens = WbDimens(

@@ -138,8 +138,14 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                         retryAfter = resp.header("Retry-After"),
                     )
                 }
+                val body = resp.body
+                if (body == null) {
+                    resp.close()  // 不 close 会泄漏连接
+                    return@withContext ChatResult.Failed(
+                        code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
+                }
                 ChatResult.Streaming(
-                    stream = resp.body?.byteStream() ?: throw Exception("空响应"),
+                    stream = body.byteStream(),
                     contentType = resp.header("Content-Type"),
                     headers = resp.headers.toMap(),
                 )
@@ -269,7 +275,12 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                     .post(claimBody.toRequestBody("application/json".toMediaType())).build()
             ).execute()
             val claimText = claimResp.body?.string().orEmpty()
+            val claimCode = claimResp.code
             claimResp.close()
+            // 签到是写操作：非 2xx 直接失败，不能走到 Claimed(0) 假装成功
+            if (claimCode !in 200..299) {
+                return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
+            }
             val claimData = JSONObject(claimText).optJSONObject("data")
 
             // ④ 确认

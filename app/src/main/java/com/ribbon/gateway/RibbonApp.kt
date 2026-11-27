@@ -23,6 +23,8 @@ class RibbonApp : Application() {
         pool = com.ribbon.gateway.store.AccountPool.create(filesDir)
         groups = com.ribbon.gateway.store.RoutingGroupStore.create(filesDir)
         sticky = com.ribbon.gateway.store.StickySessionStore.create(filesDir)
+        // UiBridge 是 UI 层的兼容入口，必须在任何 UI 调用前赋值
+        com.ribbon.gateway.ui.adapter.UiBridge.pool = pool
         gateway = com.ribbon.gateway.server.GatewayServer(pool)
         gateway.start()
     }

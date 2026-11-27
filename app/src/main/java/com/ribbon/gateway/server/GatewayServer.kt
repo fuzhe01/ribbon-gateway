@@ -36,6 +36,11 @@ class GatewayServer(
     private val bindAddress: String = "127.0.0.1",
     private val apiKey: () -> String = { "" },
 ) {
+    companion object {
+        /** 请求体上限 32MB。超出直接 413，不读进内存。 */
+        const val MAX_BODY_BYTES = 32L * 1024 * 1024
+    }
+
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
     private val executor = Executors.newCachedThreadPool()
@@ -100,8 +105,13 @@ class GatewayServer(
                     return
                 }
 
-                // 读请求体
+                // 读请求体。上限 32MB：恶意大 Content-Length 会直接 OOM。
                 val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
+                if (contentLength > MAX_BODY_BYTES) {
+                    writeJson(output, 413, errorJson("payload_too_large",
+                        "请求体 $contentLength 字节超过上限 $MAX_BODY_BYTES"))
+                    return
+                }
                 val body = if (contentLength > 0) {
                     val buf = ByteArray(contentLength.toInt())
                     var read = 0

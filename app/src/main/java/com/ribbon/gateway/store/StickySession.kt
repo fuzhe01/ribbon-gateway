@@ -16,7 +16,7 @@ import org.json.JSONObject
  */
 class StickySessionStore(private val file: File) {
     /** sessionKey → "provider/uid" */
-    private val map = mutableMapOf<String, String>()
+    private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     init { load() }
 
