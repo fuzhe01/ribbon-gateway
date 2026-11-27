@@ -53,11 +53,18 @@ object ChannelErrors {
     }
 
     /**
-     * 读最近一条错误。
+     * 读最近一条错误的**文本**。
+     *
+     * 返回 String 而非 [Snapshot]：调用方（`failureReason`）只需要文案，
+     * 不需要时间戳。要时间戳用 [snapshotFor]。
      *
      * @return null 表示没有错误记录（不代表成功，只是没记录）
      */
-    fun lastFor(provider: String, uid: String, category: String): Snapshot? =
+    fun lastFor(provider: String, uid: String, category: String): String? =
+        latest[key(provider, uid, category)]?.message
+
+    /** 读最近一条错误的完整快照（含时间戳）。 */
+    fun snapshotFor(provider: String, uid: String, category: String): Snapshot? =
         latest[key(provider, uid, category)]
 
     /** 清除某账号某分类的错误。 */

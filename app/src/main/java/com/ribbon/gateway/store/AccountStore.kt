@@ -212,8 +212,8 @@ class AccountStore(private val pool: AccountPool) {
         pool.put(
             acc.copy(
                 authInvalid = false,
-                riskActive = false,
-                riskClearAtMs = 0L,
+                riskFlagged = false,
+                riskClearAt = 0L,
                 rateLimitedUntilMs = 0L,
                 lastErrorMsg = "",
                 lastErrorKind = "",

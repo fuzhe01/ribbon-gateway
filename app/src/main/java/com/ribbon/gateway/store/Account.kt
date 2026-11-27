@@ -97,11 +97,20 @@ data class Account(
     /** 刷新令牌到期时间（毫秒）。0 = 无刷新令牌。 */
     val refreshExpiresAtMs: Long = 0L,
 
-    /** 风控标记：账号是否处于风控中。 */
-    val riskActive: Boolean = false,
+    /**
+     * 风控标记：账号是否处于风控中。
+     *
+     * 与 [riskClearAtMs] 配合：设了清除时间的，过了时间自动解除。
+     * 用 `riskActive(now)` 读实际状态，直接读这个字段只能知道「曾经标记过」。
+     */
+    val riskFlagged: Boolean = false,
 
-    /** 风控解除时间（毫秒）。0 = 无风控。 */
-    val riskClearAtMs: Long = 0L,
+    /**
+     * 风控解除时间（毫秒）。0 = 无风控。
+     *
+     * 读实际解除时间用 `riskClearAtMs()`（有默认回退）。
+     */
+    val riskClearAt: Long = 0L,
 
     /** 限流解除时间（毫秒）。0 = 未限流。 */
     val rateLimitedUntilMs: Long = 0L,
@@ -130,7 +139,7 @@ data class Account(
      * 能直接发请求，不只是凭据没过期。
      */
     val isAvailable: Boolean
-        get() = isUsable() && !riskActive &&
+        get() = isUsable() && !riskActive() &&
             (rateLimitedUntilMs <= 0 || TimeSource.millis() >= rateLimitedUntilMs)
 
     /**
@@ -142,12 +151,30 @@ data class Account(
     val status: String
         get() = when {
             authInvalid -> "凭据失效"
-            riskActive -> "风控中"
+            riskActive() -> "风控中"
             rateLimitedUntilMs > 0 && TimeSource.millis() < rateLimitedUntilMs -> "限流中"
             !enabled -> "已停用"
             !isUsable() -> "已过期"
             else -> "可用"
         }
+
+    /**
+     * 现在是否处于风控中。
+     *
+     * 判据：[riskActive] 标记为真，且（没设清除时间 或 清除时间还没到）。
+     * 过了清除时间自动失效 —— 否则一次误标会永久卡住这个账号。
+     */
+    fun riskActive(nowMs: Long = TimeSource.millis()): Boolean =
+        riskFlagged && (riskClearAt <= 0 || nowMs < riskClearAt)
+
+    /**
+     * 风控解除时间。
+     *
+     * 没设具体时间但有风控标记时，按「现在 + 1 小时」兜底 ——
+     * 否则 UI 会显示「风控 null」。
+     */
+    fun riskClearAtMs(nowMs: Long = TimeSource.millis()): Long =
+        if (riskClearAt > 0) riskClearAt else if (riskFlagged) nowMs + 3_600_000L else 0L
 
     fun isUsable(nowMs: Long = TimeSource.millis()): Boolean =
         enabled && !authInvalid && accessToken.isNotEmpty() &&
@@ -185,8 +212,8 @@ data class Account(
         put("last_error_kind", lastErrorKind)
         put("credit_failed", creditFailed)
         put("refresh_expires_at", refreshExpiresAtMs)
-        put("risk_active", riskActive)
-        put("risk_clear_at", riskClearAtMs)
+        put("risk_active", riskFlagged)
+        put("risk_clear_at", riskClearAt)
         put("rate_limited_until", rateLimitedUntilMs)
         put("last_known_page_url", lastKnownPageUrl)
         put("enterprise_id", enterpriseId)
@@ -220,8 +247,8 @@ data class Account(
             creditDetail = o.optJSONObject("credit_detail") ?: JSONObject(),
             creditFailed = o.optBoolean("credit_failed", false),
             refreshExpiresAtMs = o.optLong("refresh_expires_at", 0L),
-            riskActive = o.optBoolean("risk_active", false),
-            riskClearAtMs = o.optLong("risk_clear_at", 0L),
+            riskFlagged = o.optBoolean("risk_active", false),
+            riskClearAt = o.optLong("risk_clear_at", 0L),
             rateLimitedUntilMs = o.optLong("rate_limited_until", 0L),
             checkinInfo = o.optJSONObject("checkin_info") ?: JSONObject(),
             modelCooldown = o.optJSONObject("model_cooldown") ?: JSONObject(),
