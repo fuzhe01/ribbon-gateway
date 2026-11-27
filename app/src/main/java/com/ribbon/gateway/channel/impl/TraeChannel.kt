@@ -70,6 +70,15 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * 拿对话域名去请求会 404（实测三个端点全 404）。
      */
     private const val UG_HOST = "https://api.trae.cn"
+
+    /** OAuth 域名。续期在 api.trae.com.cn，与 UG_HOST 不同。 */
+    private const val OAUTH_HOST = "https://api.trae.com.cn"
+
+    /** 续期用的固定 client_id。 */
+    private const val CLIENT_ID = "en1oxy7wnw8j9n"
+
+    /** 续期请求的 UA，与对话不同。 */
+    private const val OAUTH_UA = "Trae/0.1.52"
     private const val FUNCTION = "solo_work_lite"
 
     /** SOLO 头：Cloud-IDE-JWT 而非 Bearer，加一整套设备指纹。 */

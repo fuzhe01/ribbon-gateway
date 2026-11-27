@@ -9,6 +9,15 @@ import android.content.SharedPreferences
  * 对照旧项目 NetworkPrefs，只保留 UI 实际用到的成员。
  */
 object NetworkPrefs {
+    /**
+     * 界面上显示的访问地址。
+     *
+     * 允许局域网时给真实 IP，否则给 127.0.0.1 ——
+     * 用户拿这个地址填到别的客户端里，显示错了就连不上。
+     */
+    fun displayHost(ctx: android.content.Context): String =
+        if (allowLan(ctx)) LanAddress.realIp().ifEmpty { "127.0.0.1" } else "127.0.0.1"
+
     private const val FILE = "network"
     private const val KEY_PORT = "port"
     private const val KEY_LAN = "allow_lan"
@@ -40,6 +49,22 @@ object NetworkPrefs {
  * 空 key = 不校验（方便本地调试）。用户设置了 key 才校验。
  */
 object ApiKeyStore {
+    /**
+     * 重新生成一个随机 key。
+     *
+     * 用于「怀疑 key 泄露了」的场景 —— 换掉之后旧客户端立刻 401。
+     */
+    fun regenerate(ctx: Context): String {
+        val key = "rg-" + com.ribbon.gateway.net.Crypto.randomHex(24)
+        set(ctx, key, noKey = false)
+        return key
+    }
+
+    /** 设为「不校验 key」（局域网内图省事）。 */
+    fun setNoKey(ctx: Context) {
+        set(ctx, key = "", noKey = true)
+    }
+
     private const val FILE = "api_key.txt"
     private const val PREF = "access_key"
     private const val K_KEY = "key"

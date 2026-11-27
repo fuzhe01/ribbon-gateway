@@ -57,6 +57,9 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private const val EP_CHAT = "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions"
     private const val EP_REFRESH = "/userapi/v1/refresh"
     private const val UA = "autoglm_app/1.0"
+    private const val SOURCE_ID = "autoclaw"
+    private const val CLIENT_VERSION = "1.0.0"
+
     private const val APP_ID = "100001"
     private const val SIGN_SECRET = "f327a8dd69decacbd47a7e388731f788"
     private const val IDENTITY_PREFIX =
@@ -155,18 +158,34 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val url = "$BASE$EP_REFRESH"
         val ts = TimeSource.millis().toString()
+        // 实测：这套头缺一个就 400001 Request data error
+        val deviceId = account.extra.optString("device_id")
+            .ifEmpty { com.ribbon.gateway.net.Crypto.randomHex(32) }
         val headers = mapOf(
             "Content-Type" to "application/json",
+            "Accept" to "application/json, text/plain, */*",
             "User-Agent" to UA,
+            "X-Version" to CLIENT_VERSION,
+            "X-Tm" to "mac",
+            "X-Product" to SOURCE_ID,
+            "X-Client-Type" to "pc",
+            "X-Channel" to "official",
+            "X-Lang" to "zh-CN",
             "X-Auth-Appid" to APP_ID,
             "X-Auth-TimeStamp" to ts,
             "X-Auth-Sign" to md5Hex("$APP_ID&$ts&$SIGN_SECRET"),
             "Authorization" to account.accessToken,
         )
+        // 实测 body 必须有这三个字段，空 {} 会 400001
+        val body = JSONObject()
+            .put("refresh_token", account.refreshToken.replace("Bearer ", "").trim())
+            .put("source_id", SOURCE_ID)
+            .put("device_id", deviceId)
+            .toString()
         val req = Request.Builder()
             .url(url)
             .headers(headers.toHeaders())
-            .post("{}".toRequestBody("application/json".toMediaType()))
+            .post(body.toRequestBody("application/json".toMediaType()))
             .build()
         val resp = try { Http.client.newCall(req).execute() }
             catch (e: java.io.IOException) { throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误") }
@@ -274,22 +293,33 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             val tasks = listO.optJSONArray("data") ?: listO.optJSONArray("tasks")
                 ?: return@withContext CheckinResult.NotEligible("无任务列表")
 
+            // 实测（2026-11-27）任务结构：
+            // {"data":[{"task_id":"daily_signin","title":"每日签到",
+            //   "task_type":"daily","status":"incomplete","reward_points":200,
+            //   "display":true,"client_triggered":true}, ...]}
+            //
+            // 字段名是 task_id / task_type，不是 id / type。
+            // 签到任务固定 id = "daily_signin"，直接认准它，
+            // 不要「遍历选第一个 daily」—— 实测有多个 daily 任务
+            // （daily_inspiration_center 也是 daily），选错会去领别的。
             var dailyTaskId: String? = null
             var alreadyDone = false
+            var rewardPoints = 0.0
             for (i in 0 until tasks.length()) {
                 val task = tasks.optJSONObject(i) ?: continue
-                if (task.optString("type") != "daily") continue
-                when (task.optString("status")) {
-                    "completed", "claimed" -> alreadyDone = true
-                    else -> {
-                        val id = task.optString("id").ifEmpty { task.optString("taskId") }
-                        if (id.isNotEmpty() && dailyTaskId == null) dailyTaskId = id
-                    }
+                if (task.optString("task_id") != DAILY_SIGNIN_ID) continue
+                rewardPoints = task.optDouble("reward_points", 0.0)
+                val status = task.optString("status")
+                if (status == "completed" || status == "claimed") {
+                    alreadyDone = true
+                } else {
+                    dailyTaskId = DAILY_SIGNIN_ID
                 }
+                break
             }
             if (dailyTaskId == null) {
                 return@withContext if (alreadyDone) CheckinResult.AlreadyClaimed
-                else CheckinResult.NotEligible("无每日任务")
+                else CheckinResult.NotEligible("上游没有下发每日签到任务")
             }
 
             val completeUrl = "$BASE/autoclaw-proxy/proxy/autoclaw-task-complete"
@@ -311,7 +341,19 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             if (completeO.optInt("code") != 0) {
                 return@withContext CheckinResult.Failed("业务码 ${completeO.optInt("code")}")
             }
-            val gained = completeO.optJSONObject("data")?.optDouble("credit", 0.0) ?: 0.0
+            // 实测领取响应：
+            // {"data":{"already_completed":false,"reward_points":200,
+            //           "success":true,"task_id":"daily_signin"}}
+            val cdata = completeO.optJSONObject("data") ?: completeO
+            if (cdata.optBoolean("already_completed", false)) {
+                return@withContext CheckinResult.AlreadyClaimed
+            }
+            if (!cdata.optBoolean("success", false)) {
+                val msg = cdata.optString("msg").ifEmpty { cdata.optString("message") }
+                return@withContext CheckinResult.Failed(msg.ifEmpty { "领取未成功" })
+            }
+            // 字段是 reward_points 不是 credit
+            val gained = cdata.optDouble("reward_points", rewardPoints)
             CheckinResult.Claimed(credit = gained, unit = "积分")
         } catch (e: Exception) {
             RLog.e("AutoClawCN", "签到失败", e)

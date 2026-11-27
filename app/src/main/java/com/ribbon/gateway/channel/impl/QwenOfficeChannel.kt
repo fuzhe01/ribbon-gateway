@@ -162,7 +162,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
      *
      * 只取 `qwork` 数组 —— 其余字段是其他产品线的模型，与本渠道无关。
      */
-    suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         val jwt = account.accessToken
         val (uid, name, email) = QwenworkCosy.jwtClaims(jwt)
         val machineId = account.extra.optString("machine_id")

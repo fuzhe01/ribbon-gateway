@@ -58,6 +58,76 @@ object RoutingGroups {
     }
 
     /**
+     * 可选的路由策略：(id, 名称, 说明)。
+     *
+     * id 与 [com.ribbon.gateway.store.RoutingGroup.Strategy] 的枚举名小写对应。
+     */
+    val STRATEGIES: List<Triple<String, String, String>> = listOf(
+        Triple(
+            "failover", "故障转移",
+            "按优先级依次尝试，第一个成功的就用。优先级数字小的先试。",
+        ),
+        Triple(
+            "round_robin", "轮询",
+            "每次请求换下一个成员，均匀分摊。适合多个等价账号。",
+        ),
+        Triple(
+            "balanced", "均衡",
+            "按剩余额度加权分配，额度多的多分担。需要先刷新额度。",
+        ),
+        Triple(
+            "cost_first", "成本优先",
+            "优先用免费额度，用完才用付费的。适合混合账号。",
+        ),
+    )
+
+    /** 策略 id → 中文名。未知 id 原样返回。 */
+    fun strategyName(id: String): String =
+        STRATEGIES.firstOrNull { it.first == id }?.second ?: id
+
+    /**
+     * 设策略。
+     *
+     * @return 是否落盘成功
+     */
+    fun setStrategy(ctx: android.content.Context, groupId: String, strategyId: String): Boolean {
+        val cur = findAny(groupId) ?: return false
+        val st = com.ribbon.gateway.store.RoutingGroup.Strategy.entries
+            .firstOrNull { it.name.equals(strategyId, ignoreCase = true) }
+            ?: return false
+        return upsert(ctx, cur.copy(strategy = st))
+    }
+
+    /** 显式保存（store 内部每次 put 已落盘，这里给 UI 一个语义明确的方法）。 */
+    fun save(): Boolean = store != null
+
+    /**
+     * 预览该组的路由顺序。
+     *
+     * 按策略算出「如果现在发一个请求，会依次试哪些成员」。
+     * 只做展示用，不参与真实选号 —— 真实选号在 Router 里，
+     * 还要考虑熔断、限流、可用性。
+     */
+    fun previewOrder(group: com.ribbon.gateway.store.RoutingGroup): List<String> {
+        val members = group.members
+        if (members.isEmpty()) return emptyList()
+        return when (group.strategy) {
+            com.ribbon.gateway.store.RoutingGroup.Strategy.FAILOVER ->
+                members.sortedBy { it.priority }.map { it.key }
+            com.ribbon.gateway.store.RoutingGroup.Strategy.ROUND_ROBIN ->
+                // 轮询的「顺序」是循环的，预览按 priority 排（下一个取决于计数器）
+                members.sortedBy { it.priority }.map { it.key }
+            com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED ->
+                // 按权重降序（权重高的先试）
+                members.sortedByDescending { it.weight }.map { it.key }
+            com.ribbon.gateway.store.RoutingGroup.Strategy.COST_FIRST ->
+                // 成本优先：免费额度的排前面。这里没有额度信息，
+                // 只能按 priority（用户应把免费的设小）
+                members.sortedBy { it.priority }.map { it.key }
+        }
+    }
+
+    /**
      * 变更后钩子。
      *
      * 现在只清模型缓存 —— 路由组的成员变了，可用模型集合跟着变。
