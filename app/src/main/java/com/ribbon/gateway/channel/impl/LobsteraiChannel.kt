@@ -12,6 +12,7 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
@@ -61,10 +62,37 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override val brandColor = 0xFFFF5722
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://lobsterai.com"
-    private const val EP_CHAT = "/api/proxy/v1/chat/completions"
-    private const val EP_REFRESH = "/api/auth/refresh"
-    private const val UA = "LobsterAI/1.0.0"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://lobsterai.com")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
+            "/api/proxy/v1/chat/completions")
+
+    private val EP_REFRESH: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/api/auth/refresh")
+
+    private val UA: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "LobsterAI/1.0.0")
+
+    private val EP_PROFILE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
+            "/api/user/profile-summary")
+
+    private val EP_ACTIVITY_SLOT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
+            "/api/client-activities/slot")
+
+    /** 活动详情。{code} 由 activityCode 替换。 */
+    private val EP_ACTIVITY: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS,
+            "/api/client-activities/{code}")
+
+    /** 签到动作。{code} 由 activityCode 替换。 */
+    private val EP_ACTIVITY_CHECKIN: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
+            "/api/client-activities/{code}/actions/check_in")
     private const val CLIENT_VERSION = "1.0.0"
     private const val CLIENT_CAPABILITIES = "chat,stream"
 
@@ -172,7 +200,7 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
      * type 是机器分类码，label 才是人看的名字。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/api/user/profile-summary"
+        val url = BASE + EP_PROFILE
         try {
             val req = Request.Builder()
                 .url(url)
@@ -233,7 +261,7 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
             // ① 查活动点位
-            val slotUrl = "$BASE/api/client-activities/slot"
+            val slotUrl = BASE + EP_ACTIVITY_SLOT
             val slotReq = Request.Builder()
                 .url(slotUrl)
                 .headers(chatHeaders(account).toHeaders())
@@ -260,7 +288,7 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             }
 
             // ② 查上下文
-            val ctxUrl = "$BASE/api/client-activities/$activityCode"
+            val ctxUrl = BASE + EP_ACTIVITY.replace("{code}", activityCode)
             val ctxReq = Request.Builder()
                 .url(ctxUrl)
                 .headers(chatHeaders(account).toHeaders())
@@ -286,7 +314,7 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             if (!hasCheckIn) return@withContext CheckinResult.NotEligible("当前不可签到")
 
             // ③ 领取
-            val claimUrl = "$BASE/api/client-activities/$activityCode/actions/check_in"
+            val claimUrl = BASE + EP_ACTIVITY_CHECKIN.replace("{code}", activityCode)
             val claimBody = JSONObject()
                 .put("configRevision", configRevision)
                 .put("idempotencyKey", java.util.UUID.randomUUID().toString())

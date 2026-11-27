@@ -6,6 +6,7 @@ import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
@@ -57,11 +58,17 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val brandColor = 0xFF2F6BFF
     override val loginKind = Channel.LoginKind.BROWSER
 
-    private const val BASE = "https://loomyad.xunfei.cn/api/v1"
+    /** 主域名（含 /api/v1 前缀）。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://loomyad.xunfei.cn/api/v1")
 
     /** 业务成功码。注意是**字符串**，不是数字 0。 */
     private const val OK_CODE = "000000"
-    private const val EP_CHAT = "/chat/completions"
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/chat/completions")
+
+    private val EP_BALANCE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/points/balance")
 
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
@@ -131,7 +138,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      * 业务码是**字符串** `"000000"`，不是数字 0 —— 这点与多数渠道不同。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        val url = "$BASE/points/balance"
+        val url = BASE + EP_BALANCE
         try {
             val req = Request.Builder()
                 .url(url)
