@@ -193,8 +193,11 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             val packages = mutableListOf<CreditPackage>()
             for (i in 0 until accounts.length()) {
                 val item = accounts.getJSONObject(i)
-                val name = item.optString("PackageName")
-                    .ifEmpty { item.optString("SubProductName") }
+                // 实测 SubProductName 更精确：
+                //   "腾讯云代码助手 (IDE) - 赠送包" vs PackageName "CodeBuddy个人版国内运营裂变包"
+                // 前者能看出是什么包，后者是营销名。
+                val name = item.optString("SubProductName")
+                    .ifEmpty { item.optString("PackageName") }
                     .ifEmpty { item.optString("PackageCode") }
                 if (name.isEmpty()) continue
                 val unit = item.optString("CapacityUnit").ifEmpty { item.optString("OriginUnit") }
@@ -259,15 +262,19 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             if (statusO.optInt("code") != 0) return@withContext null
             val statusData = statusO.optJSONObject("data") ?: return@withContext null
 
-            // 检查是否已领取
-            val claimable = statusData.optBoolean("claimable", false)
-            if (!claimable) {
-                val status = statusData.optString("status")
-                return@withContext if (status in listOf("CLAIMED", "CONFIRMED")) {
-                    CheckinResult.AlreadyClaimed
-                } else {
-                    CheckinResult.NotEligible("当前不可领取 status=$status")
-                }
+            // 实测响应（字段名与猜测完全不同）：
+            // {"active":true,"today_checked_in":true,"streak_days":56,
+            //  "daily_credit":100,"today_credit":100,"is_streak_day":false,
+            //  "week_checkin_days":0,"week_progress":[false x7],"total_credits":5600}
+            //
+            // 之前猜的 claimable / status 两个字段**都不存在**，
+            // optBoolean("claimable") 恒返回 false → 永远判「不可领取」。
+            val active = statusData.optBoolean("active", false)
+            if (!active) {
+                return@withContext CheckinResult.NotEligible("该账号未开通签到活动")
+            }
+            if (statusData.optBoolean("today_checked_in", false)) {
+                return@withContext CheckinResult.AlreadyClaimed
             }
 
             // ② 领取
@@ -314,9 +321,10 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         put("X-Domain", DOMAIN)
         put("X-Product", "SaaS")
         put("X-Product-Code", "codebuddy")
-        val uid = account.extra.optString("uid")
-        if (uid.isNotEmpty()) put("X-User-Id", uid)
-        val eid = account.extra.optString("enterprise_id")
+        // uid 在 account.uid 上，不在 extra 里 —— 实测 403 就是因为缺这个头。
+        val uid = account.uid
+        if (uid.isNotEmpty() && !uid.startsWith("buddy-")) put("X-User-Id", uid)
+        val eid = account.enterpriseId
         if (eid.isNotEmpty()) {
             put("X-Enterprise-Id", eid)
             put("X-Tenant-Id", eid)
