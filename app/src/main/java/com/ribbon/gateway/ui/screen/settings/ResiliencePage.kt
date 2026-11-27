@@ -295,7 +295,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                     confirmText = "重置",
                     danger = true,
                 ) {
-                    Breakers.resetAll()
+                    Breakers.default.resetAll()
                     GatewayService.log("用户手动重置了全部熔断器")
                     version++
                     stToast(context, "已重置 " + tripped.size + " 个熔断器")

@@ -393,8 +393,8 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
         val credentialDead = isCredentialDead(acc, now)
         val value = when {
             credentialDead -> "登录已过期"
-            kind == com.ribbon.gateway.channel.Channel.ErrorKind.PolicyBlocked -> "被上游拒绝"
-            kind == com.ribbon.gateway.channel.Channel.ErrorKind.RateLimited -> "查询被限流"
+            kind == com.ribbon.gateway.channel.ErrorKind.PolicyBlocked -> "被上游拒绝"
+            kind == com.ribbon.gateway.channel.ErrorKind.RateLimited -> "查询被限流"
             else -> "没查到"
         }
         // why == null 是真实情况：签到后复查走的是不带 uid 的 report（AccountStore:1868），
@@ -406,7 +406,7 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
         // 不需要非空断言，也不必为编译器补一个走不到的分支。
         val note = if (credentialDead) {
             "请回本渠道重新登录这个号"
-        } else if (kind == com.ribbon.gateway.channel.Channel.ErrorKind.PolicyBlocked) {
+        } else if (kind == com.ribbon.gateway.channel.ErrorKind.PolicyBlocked) {
             "上游拒绝了这次查询，换个网络或稍后再点刷新"
         } else if (why != null) {
             why

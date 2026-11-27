@@ -24,6 +24,56 @@ object DailyLogStore {
     private val days = mutableMapOf<String, DayStats>()
     private val lock = Any()
 
+    /**
+     * 统计日志文件占用字节数。
+     *
+     * 只算主文件（daily_stats.json）—— 那是唯一持久化文件。
+     * 未 attach 或文件不存在时返回 0。
+     */
+    fun statsBytes(): Long {
+        val f = file ?: return 0L
+        return runCatching { if (f.exists()) f.length() else 0L }.getOrDefault(0L)
+    }
+
+    /**
+     * 字节数转人类可读。
+     *
+     * 用 1024 进制，保留一位小数；小于 1KB 显示整数 B。
+     * 例：0 → "0 B"，512 → "512 B"，2048 → "2.0 KB"，5242880 → "5.0 MB"
+     */
+    fun formatSize(bytes: Long): String {
+        if (bytes < 1024) return bytes.toString() + " B"
+        val units = arrayOf("KB", "MB", "GB")
+        var v = bytes.toDouble() / 1024
+        var i = 0
+        while (v >= 1024 && i < units.size - 1) {
+            v /= 1024
+            i++
+        }
+        return String.format(java.util.Locale.US, "%.1f %s", v, units[i])
+    }
+
+    /**
+     * 清空详细记录，保留按天汇总。
+     *
+     * 「详细记录」指小时桶和失败原因明细 —— 它们体积大且只用于当日分析。
+     * 按天汇总（tokens / 请求数）保留，因为那是趋势图的数据源。
+     *
+     * @return 落盘成功 true。落盘失败返回 false 且**不标记完成**，
+     *         避免界面显示「已清理」但下次启动数据又回来了。
+     */
+    fun cleanDetail(): Boolean = synchronized(lock) {
+        hourBuckets.clear()
+        days.keys.toList().forEach { k ->
+            days[k] = days[k]?.copy(failReasons = emptyMap()) ?: return@forEach
+        }
+        val f = file ?: return@synchronized false
+        runCatching {
+            save()
+            f.exists()
+        }.getOrDefault(false)
+    }
+
     fun attach(dir: File) {
         synchronized(lock) {
             file = File(dir, FILE)

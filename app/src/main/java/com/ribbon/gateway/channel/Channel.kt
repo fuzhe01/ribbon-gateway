@@ -150,6 +150,23 @@ interface Channel {
      * 会在上游改名后静默失效。
      */
     val defaultModel: String get() = ""
+
+    companion object {
+        /**
+         * 固定寿命渠道的续期提前量。
+         *
+         * FIXED 类渠道（如 CodeArts 的 STS 临时票）寿命是上游写死的，
+         * 到期即失效、无法延长。这类渠道的续期要在**到期前**发起，
+         * 提前量取寿命的一成 —— 寿命越短提前越少，避免刚拿到就续。
+         *
+         * 下限 60 秒：寿命极短（如 5 分钟）时一成只有 30 秒，
+         * 不够一次网络往返，所以兜到 1 分钟。
+         */
+        fun fixedGraceMs(lifespanMs: Long): Long {
+            if (lifespanMs <= 0) return 60_000L
+            return (lifespanMs / 10).coerceAtLeast(60_000L)
+        }
+    }
 }
 
 /**

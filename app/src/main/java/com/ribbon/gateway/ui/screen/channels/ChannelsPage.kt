@@ -81,6 +81,10 @@ class ChannelsPage(
         var openChannel by remember { mutableStateOf<String?>(null) }
         var openAccount by remember { mutableStateOf<String?>(null) }
         var openRouting by remember { mutableStateOf(false) }
+        // 二级页面状态：协议调优页 / 续期日志页。
+        // 必须在 BackHandler 之前声明 —— 它要用这两个状态决定是否拦截返回键。
+        var openTuning by remember { mutableStateOf(false) }
+        var openRenewalLog by remember { mutableStateOf<String?>(null) }
         val routingPage = remember { RoutingGroupsPage() }
         val rev = revision
 
@@ -112,10 +116,6 @@ class ChannelsPage(
         }
 
         val pageStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-
-        // 新增两个二级页面状态
-        var openTuning by remember { mutableStateOf(false) }
-        var openRenewalLog by remember { mutableStateOf<String?>(null) }
 
         val pageKey = when {
             openAccount != null -> "account"
@@ -1178,7 +1178,9 @@ private fun startCheckin(
                     if (isCurrent()) onAccountsChanged()
                 }
             }
-            chToast(context, checkinSummaryText(s, store.lastCheckinReasons, channelId))
+            // lastCheckinReasons 是 provider -> (uid -> 原因)，这里只取本渠道的原因值
+            val reasons = store.lastCheckinReasons[channelId]?.values?.toList().orEmpty()
+            chToast(context, checkinSummaryText(s, reasons, channelId))
         },
     )
     return true

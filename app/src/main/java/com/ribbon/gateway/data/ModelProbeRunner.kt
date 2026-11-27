@@ -39,6 +39,39 @@ object ModelProbeRunner {
     }
 
     /**
+     * 把探测结果压成一句话给用户看。
+     *
+     * 只报**有用的结论**：可用几个、不可用分别是什么原因。
+     * 全可用时说「全部可用」，全不可用时按原因归类，
+     * 而不是把每个模型的 state 逐个念一遍 —— 那对用户没有信息量。
+     */
+    fun summarize(results: List<ModelProbe.Result>): String {
+        if (results.isEmpty()) return "没有探测到任何模型"
+        val ok = results.count { it.state == ModelProbe.State.OK }
+        val total = results.size
+        if (ok == total) return "全部 " + total + " 个模型可用"
+
+        // 按状态归类，只列非 OK 的
+        val byState = results
+            .filter { it.state != ModelProbe.State.OK }
+            .groupingBy { it.state }
+            .eachCount()
+        val parts = byState.entries
+            .sortedByDescending { it.value }
+            .map { (st, n) -> stateLabel(st) + " " + n + " 个" }
+        return "可用 " + ok + "/" + total + "，" + parts.joinToString("，")
+    }
+
+    /** 状态的中文说明。 */
+    private fun stateLabel(state: ModelProbe.State): String = when (state) {
+        ModelProbe.State.OK -> "可用"
+        ModelProbe.State.NO_ACCESS -> "未开通"
+        ModelProbe.State.QUOTA -> "额度用尽"
+        ModelProbe.State.RATE_LIMITED -> "限流"
+        ModelProbe.State.UNCLASSIFIED -> "无法判定"
+    }
+
+    /**
      * 对某渠道的所有模型做一次探测。
      *
      * @param pool 账号池。

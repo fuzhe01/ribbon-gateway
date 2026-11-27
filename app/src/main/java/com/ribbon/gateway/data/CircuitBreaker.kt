@@ -103,6 +103,16 @@ class Breakers {
         breakers.remove("$provider/$uid")
     }
 
+    /**
+     * 清除全部熔断器。
+     *
+     * 给界面「全部重置熔断」用。注意：清空只是让它们重新从 CLOSED 开始，
+     * 上游若仍未恢复，请求会很快再次把它们熔断 —— 这是预期行为。
+     */
+    fun resetAll() {
+        breakers.clear()
+    }
+
     companion object {
         /**
          * 进程级默认实例。

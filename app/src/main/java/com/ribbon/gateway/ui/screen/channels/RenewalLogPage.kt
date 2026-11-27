@@ -460,7 +460,15 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                 )
                 // 与 KeepAlivePrefs.anyChannelWakeRenewOn 共用同一个判定：两处各写一份，
                 // 就会出现「开关能打开但闹钟不排」或「闹钟在排但用户看不到开关」。
-                if (com.ribbon.gateway.data.KeepAlivePrefs.needsWakeRenew(policy)) {
+                // anyExpiringSoon：本渠道有账号即将到期（沿用 nextRenewSummary 的判定口径）
+                val anyExpiringSoon = channelAccounts.any { acc ->
+                    val exp = acc.expiresAtMs
+                    exp > 0 && exp - nowMs <= 60L * 60 * 1000
+                }
+                if (com.ribbon.gateway.data.KeepAlivePrefs.needsWakeRenew(
+                        appContext, channelId, anyExpiringSoon
+                    )
+                ) {
                 ChDivider(Modifier.padding(vertical = WbTheme.dimens.xs))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
