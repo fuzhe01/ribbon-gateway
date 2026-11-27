@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -103,6 +104,129 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             }
         }
     }
+
+    /**
+     * 续期。
+     *
+     * 端点：`POST https://xiaohuanxiong.com/api/web/auth/v1/refresh`
+     *
+     * ## 实测结论（2026-11-27）
+     *
+     * `refresh_token` 字段里存的往往是**整串 cookie**：
+     * `registration_source=web; _c_WBKFRo=xxx; xhx_token=eyJ...`
+     *
+     * 把整串当 refresh_token 发会 `400 params_invalid_error`
+     * （"param token invalid format invalid"）。
+     *
+     * **真正的续期值是 accessToken**（它就等于 cookie 里的 `xhx_token`）。
+     * 用它请求能拿到 200，响应里有新的 access_token + refresh_token。
+     *
+     * 实测还发现：如果原 token 未过期，返回的 access_token 与原来**相同**，
+     * 但 refresh_token 会换成新的 JWT —— 说明这是「刷新」而非「重签」。
+     *
+     * ## Cookie 头
+     * refresh_token 含 `=` 说明是 cookie 串，那种情况下要同时发 `Cookie` 头 ——
+     * 上游的会话校验依赖它。
+     *
+     * 响应：`{code:0, data:{access_token | token, refresh_token}}`
+     * 注意 access_token 字段有两种名字，取到哪个用哪个。
+     */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        // 实测（2026-11-27）：
+        // - refresh_token 字段里存的往往是**整串 cookie**（含 xhx_token / _c_WBKFRo 等），
+        //   不是专门的续期票
+        // - 真正的续期值是 accessToken（= cookie 里的 xhx_token）
+        // - 用 cookie 串本身当 refresh_token 会 400 params_invalid_error
+        //
+        // 所以优先级：raccoon_refresh_token 键 → accessToken
+        val fromCookie = cookieValue(account.refreshToken, "raccoon_refresh_token")
+        val refreshValue = fromCookie.ifEmpty { account.accessToken }
+        if (refreshValue.isEmpty()) return@withContext null
+
+        val body = JSONObject().put("refresh_token", refreshValue).toString()
+        val hb = mutableMapOf(
+            "Content-Type" to "application/json",
+            "Accept" to "application/json",
+            "Authorization" to "Bearer " + account.accessToken,
+        )
+        if (account.refreshToken.contains('=')) {
+            hb["Cookie"] = account.refreshToken
+        }
+
+        val req = Request.Builder()
+            .url("$BASE/api/web/auth/v1/refresh")
+            .headers(hb.toHeaders())
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+
+        if (code == 401 || code == 403) {
+            throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired("HTTP " + code)
+        }
+        if (code !in 200..299) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
+        }
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+        val bizCode = o.optInt("code", -1)
+        if (bizCode != 0) {
+            // 200003 = 登录态已过期，终态
+            if (bizCode == 200003) {
+                throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired(
+                    "登录态已过期，需重新登录"
+                )
+            }
+            throw com.ribbon.gateway.channel.RefreshFailure.Other(
+                "业务码 " + bizCode + ": " + o.optString("message")
+            )
+        }
+        val data = o.optJSONObject("data")
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
+        // 字段名有两种：access_token 或 token
+        val newAccess = data.optString("access_token").ifEmpty { data.optString("token") }
+        if (newAccess.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
+        }
+        account.copy(
+            accessToken = newAccess,
+            refreshToken = data.optString("refresh_token").ifEmpty { account.refreshToken },
+            expiresAtMs = jwtExp(newAccess).takeIf { it > 0 } ?: account.expiresAtMs,
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
+
+    /** 从 cookie 串里取指定键的值。取不到返回空串。 */
+    private fun cookieValue(raw: String, key: String): String {
+        if (raw.isEmpty()) return ""
+        for (part in raw.split(';')) {
+            val kv = part.trim()
+            val eq = kv.indexOf('=')
+            if (eq <= 0) continue
+            if (kv.substring(0, eq).trim() == key) {
+                return kv.substring(eq + 1).trim()
+            }
+        }
+        return ""
+    }
+
+    /** JWT 的 exp 转毫秒。解析失败返回 0。 */
+    private fun jwtExp(token: String): Long = runCatching {
+        val seg = token.split(".")[1]
+        val padded = seg + "=".repeat((4 - seg.length % 4) % 4)
+        val json = String(
+            android.util.Base64.decode(padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        )
+        JSONObject(json).optLong("exp", 0L) * 1000
+    }.getOrDefault(0L)
 
     /**
      * 积分余额。
