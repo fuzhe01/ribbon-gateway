@@ -23,12 +23,13 @@ fun signingValue(key: String): String =
 
 android {
     namespace = "com.ribbon.gateway"
-    compileSdk = 36
+    compileSdk = 37
+    compileSdkMinor = 1
 
     defaultConfig {
         applicationId = "com.ribbon.gateway"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = 37
 
         // versionCode 由 CI 从 gh-pages 的 latest.json 读已发布值再 +1 注入。
         // 不注入时用这个基线，仅作本地占位 —— 本机不出包。
@@ -116,31 +117,30 @@ android {
 
 dependencies {
     // ── Compose ──────────────────────────────────────────────────────
-    implementation(platform("androidx.compose:compose-bom:2025.10.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
-    implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     debugImplementation("androidx.compose.ui:ui-tooling")
 
     // ── AndroidX 基础 ────────────────────────────────────────────────
-    implementation("androidx.core:core-ktx:1.17.0")
-    implementation("androidx.activity:activity-compose:1.11.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
+    implementation("androidx.core:core-ktx:1.18.0")
+    implementation("androidx.activity:activity-compose:1.12.2")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.1")
 
     // ── 协程 ─────────────────────────────────────────────────────────
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 
     // ── 网络 / JSON ──────────────────────────────────────────────────
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("org.json:json:20240303")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("org.json:json:20260814")
 
     // ── 测试 ─────────────────────────────────────────────────────────
     testImplementation("junit:junit:4.13.2")
     // 单元测试要用真的 org.json：android.jar 里那份是空壳
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260814")
 }

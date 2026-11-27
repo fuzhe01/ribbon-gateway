@@ -32,7 +32,7 @@ jobs:
           SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMGR" ] || SDKMGR="$(find "$SDK/cmdline-tools" -name sdkmanager | head -1)"
           yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-          "$SDKMGR" "platform-tools" "platforms;android-36" "build-tools;36.0.0" >/dev/null
+          "$SDKMGR" "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" >/dev/null
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
