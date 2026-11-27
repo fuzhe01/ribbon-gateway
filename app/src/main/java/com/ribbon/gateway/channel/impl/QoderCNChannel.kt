@@ -36,7 +36,11 @@ import org.json.JSONObject
 object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
 
     override val capabilities = ChannelCapabilities(
-        checkin = CheckinCapability(daily = true, repeatable = false),
+        checkin = CheckinCapability(
+            daily = true,
+            repeatable = true,
+            activityScoped = true,
+        ),
         refresh = RefreshCapability(
             supported = true, oneShot = false,
             lifespanMs = 86400_000L, renewAtPercent = 50,
@@ -119,4 +123,13 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      */
     override suspend fun checkin(account: Account): CheckinResult? =
         QoderChannel.checkin(account)
+
+    /**
+     * 续期。
+     *
+     * 国内版与国际版共用 openapi.qoder.com.cn 的续期端点，
+     * 直接委托 [QoderChannel.refresh]。
+     */
+    override suspend fun refresh(account: Account): Account? =
+        QoderChannel.refresh(account)
 }

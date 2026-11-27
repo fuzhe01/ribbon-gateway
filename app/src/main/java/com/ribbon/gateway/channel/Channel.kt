@@ -69,9 +69,9 @@ interface Channel {
      * 没有续期能力时返回一个 `supported = false` 的实例（不是 null）——
      * UI 可以无条件读 `.supported`，不用先判空。
      */
-    fun refreshPolicy(): ChannelCapabilities.RefreshCapability =
+    fun refreshPolicy(): RefreshCapability =
         capabilitiesOf(this).refresh
-            ?: ChannelCapabilities.RefreshCapability(supported = false)
+            ?: RefreshCapability(supported = false)
 
     /**
      * 续期策略的一句话描述（界面显示）。

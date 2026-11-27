@@ -126,7 +126,7 @@ private fun refreshTicketSummary(
 private fun nextRenewSummary(
     list: List<com.ribbon.gateway.store.Account>,
     now: Long,
-    policy: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability,
+    policy: com.ribbon.gateway.channel.RefreshCapability,
     lastBatch: com.ribbon.gateway.data.RenewBatch,
     wakeOn: Boolean,
 ): String {
@@ -234,7 +234,7 @@ private fun lastRenewBatch(lines: List<String>): com.ribbon.gateway.data.RenewBa
     com.ribbon.gateway.data.renewBatchOf(lines)
 
 private fun renewStrategyText(
-    policy: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability,
+    policy: com.ribbon.gateway.channel.RefreshCapability,
 ): String {
     if (!policy.supported) return "上游不支持续期，到期只能重新登录"
     if (policy.mode == com.ribbon.gateway.channel.ChannelCapabilities.RefreshMode.FIXED) {
@@ -257,7 +257,7 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
     val channel = remember(channelId) { ChannelRegistry.byId(channelId) }
     val policy = remember(channelId) {
         channel?.refreshPolicy()
-            ?: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability(supported = false)
+            ?: com.ribbon.gateway.channel.RefreshCapability(supported = false)
     }
     val supportsRefresh = policy.supported
     val store = remember(appContext) { AccountStore.get(appContext) }

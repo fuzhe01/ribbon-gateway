@@ -14,6 +14,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -66,25 +67,25 @@ import org.json.JSONObject
  * 签到进的是 **addOnQuota**（资源包）而不是 userQuota（套餐）。
  * 实测：套餐额度用完的账号，签到是唯一额度来源。
  *
- * ## 续期：暂未实现（有原因的）
+ * ## 续期（已实现，实测通过）
  *
- * 试过的端点全部返回 `400 CSRFInvalid`：
- * - `POST /app/auth/refresh`（404）
- * - `POST /api/v1/auth/refresh`
- * - `POST /api/v1/deviceToken/refresh`
+ * 端点：`POST https://openapi.qoder.com.cn/api/v1/deviceToken/refresh`
  *
- * 机制：服务端要求 `x-csrf-token` 头与 `qoder_csrf_token` cookie 配对。
- * cookie 由任意页面响应下发，但**头与 cookie 必须同源配对**，
- * 而且拿到 csrf 后还得过 `User not authenticated` 那道（需要 Bearer）。
+ * 请求 `Authorization: Bearer <旧 access_token>` + body `{refresh_token}`
+ * → 返回新的 `device_token` + 新的 `refresh_token`。
  *
- * 为什么现在不做：
- * - access_token 寿命 30 天（实测 expires_at 是 2026-12-26）
- * - refresh_token 寿命 1 年
- * - 到期重新登录的成本远低于维护一套 CSRF 会话状态
+ * ### 踩过的坑（写下来免得重犯）
+ * 一开始在 `qoder.com.cn` 上试，全部失败：
+ * - `/app/auth/refresh` → 404
+ * - `/api/v1/auth/refresh` → 400 CSRFInvalid
+ * - `/api/v1/deviceToken/refresh` → 400 CSRFInvalid，配好 csrf cookie 后变 401
  *
- * 真要做的话，正确路径是：先用 WebView 登录页把 csrf cookie 种上，
- * 再在同一个 CookieJar 上下文里发续期请求。这与当前「无状态渠道」
- * 的设计冲突，需要单独评估。
+ * 结论：**`qoder.com.cn` 是网页端，走 CSRF + cookie 体系；
+ * `openapi.qoder.com.cn` 是移动端 API，走纯 Bearer**。
+ * 同一个路径在两个域名上行为完全不同，这是最大的坑。
+ *
+ * 另外 `refresh_token` 会轮换 —— 响应里的新 drt 值必须立即落盘，
+ * 旧的作废。不持久化的话下次续期必失败。
  */
 object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities {
 
@@ -125,6 +126,9 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      * - `openapi.qoder.com.cn` → **200，可用**
      */
     private const val SASH = "https://openapi.qoder.com.cn"
+
+    /** 移动端 UA。实测续期和 SASH 接口都认这个。 */
+    private const val UA = "okhttp/4.12.0 QoderCNMobile/0.11.0"
 
     /** 额度查询用的 cosy-clienttype。 */
     private const val CLIENT_TYPE_USAGE = 10
@@ -335,6 +339,100 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             RLog.e("Qoder", "签到失败", e)
             CheckinResult.Failed(e.message ?: "未知错误")
         }
+    }
+
+    /**
+     * 续期。
+     *
+     * 端点：`POST https://openapi.qoder.com.cn/api/v1/deviceToken/refresh`
+     *
+     * ## 实测确认（2026-11-27）
+     *
+     * 请求：
+     * - Header `Authorization: Bearer <当前 access_token>`
+     * - Body `{"refresh_token": "<refresh_token>"}`
+     *
+     * 响应：
+     * ```json
+     * {"device_token":"dt-xxx","refresh_token":"drt-yyy","token_type":"Bearer",
+     *  "expires_at":"2026-12-27T15:20:46Z","refresh_token_expires_at":"2027-11-22T15:20:46Z"}
+     * ```
+     *
+     * ## 三个坑
+     * 1. **域名必须是 openapi**。`qoder.com.cn` 上同一路径会返回
+     *    `401 User not authenticated` —— 因为那边走 CSRF + cookie 体系，
+     *    openapi 走纯 Bearer。之前试错就卡在这里。
+     * 2. **必须带旧 access_token 做 Bearer**。只传 refresh_token 也是 401。
+     * 3. **refresh_token 会轮换**：响应里的 `drt-yyy` 是新的，
+     *    旧的立即作废。必须立即持久化，否则下次续期必失败。
+     */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val rt = account.refreshToken
+        if (rt.isEmpty()) {
+            RLog.w("Qoder", "无 refresh_token，跳过续期")
+            return@withContext null
+        }
+        val url = "$SASH/api/v1/deviceToken/refresh"
+        val body = JSONObject().put("refresh_token", rt).toString()
+
+        val req = Request.Builder()
+            .url(url)
+            .headers(
+                mapOf(
+                    "Authorization" to "Bearer " + account.accessToken,
+                    "Content-Type" to "application/json; charset=utf-8",
+                    "User-Agent" to UA,
+                ).toHeaders()
+            )
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: java.io.IOException) {
+            // 网络层失败 → 可重试
+            throw com.ribbon.gateway.channel.RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+
+        if (code !in 200..299) {
+            // 401/403 说明 refresh_token 也废了 → 终态，不重试
+            if (code == 401 || code == 403) {
+                throw com.ribbon.gateway.channel.RefreshFailure.TokenExpired(
+                    "续期被拒 HTTP " + code + "，需重新登录"
+                )
+            }
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("续期失败 HTTP " + code)
+        }
+
+        val o = runCatching { JSONObject(text) }.getOrNull()
+            ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
+
+        // 字段名是 device_token 不是 access_token
+        val newAccess = o.optString("device_token")
+        if (newAccess.isEmpty()) {
+            throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 device_token")
+        }
+        val newRefresh = o.optString("refresh_token").ifEmpty { rt }
+
+        account.copy(
+            accessToken = newAccess,
+            refreshToken = newRefresh,
+            expiresAtMs = parseIsoTime(o.optString("expires_at")),
+            refreshExpiresAtMs = parseIsoTime(o.optString("refresh_token_expires_at")),
+            issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
+        )
+    }
+
+    /** ISO 时间串转毫秒。解析失败按 30 天兜底。 */
+    private fun parseIsoTime(raw: String): Long {
+        if (raw.isEmpty()) return TimeSource.millis() + 30L * 86_400_000L
+        return runCatching {
+            java.time.Instant.parse(raw).toEpochMilli()
+        }.getOrElse { TimeSource.millis() + 30L * 86_400_000L }
     }
 
     /**
