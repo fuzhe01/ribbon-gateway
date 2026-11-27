@@ -437,18 +437,27 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     // ── 成长计划任务 ──────────────────────────────────────────────────
 
     /** 成长计划任务。 */
+    /** 成长计划任务。 */
     data class ActivityTask(
         val taskId: Int,
         val title: String,
+        val subTitle: String,
+        val groupName: String,
         val taskType: String,
         val rewardPoints: Int,
+        val rewardDraws: Int,
         val done: Int,
         val repeat: Int,
+        /** 这个任务出现在哪些终端的列表里。 */
         val sources: Set<String> = emptySet(),
     ) {
         /** 是否可自动上报。 */
         val automatable: Boolean
             get() = done < repeat && taskType in AUTOMATABLE_TYPES
+
+        /** 上报时用哪个终端。优先 web。 */
+        val reportSource: String
+            get() = if ("web" in sources) "web" else sources.firstOrNull().orEmpty()
 
         companion object {
             /** 可自动上报的任务类型白名单。 */
@@ -458,6 +467,9 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 "MEDIA_SUITE_CREATION", "SUITE",
                 "PC_PUSH", "MOBILE_PUSH",
             )
+
+            /** 查询任务时要遍历的终端。 */
+            val DEVICES = listOf("web", "pc", "android", "ios")
         }
     }
 
@@ -472,35 +484,61 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     /**
      * 拉取成长计划任务列表。
      */
+    /**
+     * 拉取成长计划任务列表。
+     *
+     * 遍历 web / pc / android / ios 四个终端，按 task_id 合并：
+     * 同一任务在不同终端进度可能不同，取进度高的那个，
+     * 并把所有出现过的终端记进 sources。
+     */
     suspend fun fetchActivityTasks(account: Account): List<ActivityTask>? =
         withContext(Dispatchers.IO) {
-            val root = activityCall(account, "tasks", "GET", null) ?: return@withContext null
-            val arr = root.optJSONObject("result")?.optJSONArray("tasks")
-                ?: root.optJSONArray("tasks")
-                ?: return@withContext null
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val sources = mutableSetOf<String>()
-                    o.optJSONArray("sources")?.let { s ->
-                        for (j in 0 until s.length()) {
-                            val v = s.optString(j)
-                            if (v.isNotEmpty()) sources.add(v)
+            val merged = LinkedHashMap<Int, ActivityTask>()
+            var anySuccess = false
+            for (dev in ActivityTask.DEVICES) {
+                val root = activityCall(account, "tasks?device=" + dev, "GET", null)
+                    ?: continue
+                anySuccess = true
+                val groups = root.optJSONArray("groups") ?: continue
+                for (i in 0 until groups.length()) {
+                    val g = groups.optJSONObject(i) ?: continue
+                    val gname = g.optString("group_name")
+                    val gcode = g.optString("group_code")
+                    val tasks = g.optJSONArray("tasks") ?: continue
+                    for (j in 0 until tasks.length()) {
+                        val t = tasks.optJSONObject(j) ?: continue
+                        val tid = t.optInt("task_id", 0)
+                        if (tid == 0) continue
+                        val done = t.optInt("completed_count", 0)
+                        val old = merged[tid]
+                        if (old == null) {
+                            merged[tid] = ActivityTask(
+                                taskId = tid,
+                                title = t.optString("title"),
+                                subTitle = t.optString("sub_title"),
+                                groupName = gname.ifEmpty { gcode },
+                                taskType = t.optString("task_type"),
+                                rewardPoints = t.optInt("reward_points", 0),
+                                rewardDraws = t.optInt("reward_count", 0),
+                                done = done,
+                                repeat = t.optInt("repeat_count", 1),
+                                sources = setOf(dev),
+                            )
+                        } else {
+                            merged[tid] = if (done > old.done) {
+                                old.copy(
+                                    done = done,
+                                    repeat = t.optInt("repeat_count", 1),
+                                    sources = old.sources + dev,
+                                )
+                            } else {
+                                old.copy(sources = old.sources + dev)
+                            }
                         }
                     }
-                    add(
-                        ActivityTask(
-                            taskId = o.optInt("task_id", o.optInt("taskId")),
-                            title = o.optString("title"),
-                            taskType = o.optString("task_type", o.optString("taskType")),
-                            rewardPoints = o.optInt("reward_points", 0),
-                            done = o.optInt("done", 0),
-                            repeat = o.optInt("repeat", 1),
-                            sources = sources,
-                        )
-                    )
                 }
             }
+            if (!anySuccess) null else merged.values.toList()
         }
 
     /**
@@ -516,15 +554,12 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             }
             val body = JSONObject()
                 .put("task_id", task.taskId)
-                .put("source", task.sources.firstOrNull() ?: "web")
-            val root = activityCall(account, "task/complete", "POST", body)
-                ?: return@withContext TaskCompletion(task.taskId, false, false, "上报请求失败")
-            val ok = root.optBoolean("success", true) &&
-                root.optInt("code", 0) == 0
-            if (!ok) {
-                val msg = root.optString("message").ifEmpty { "上报业务失败" }
-                return@withContext TaskCompletion(task.taskId, false, false, msg)
-            }
+                .put("source", task.reportSource)
+            activityCall(account, "task/complete", "POST", body)
+                ?: return@withContext TaskCompletion(
+                    task.taskId, false, false,
+                    lastTaskError.ifEmpty { "上报请求失败" },
+                )
             // 回查进度
             val current = fetchActivityTasks(account)
                 ?.firstOrNull { it.taskId == task.taskId }
@@ -541,7 +576,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         }
 
     /**
-     * 成长计划接口调用。
+     * 成长计划接口调用。返回 result 对象。
      */
     private fun activityCall(
         account: Account,
@@ -565,19 +600,34 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             val text = resp.body?.string().orEmpty()
             val code = resp.code
             resp.close()
+            val o = runCatching { JSONObject(text) }.getOrNull()
             if (code !in 200..299) {
-                RLog.w("Dumate", "成长计划 " + path + " HTTP " + code)
+                lastTaskError = o?.optString("message").orEmpty().ifEmpty { "HTTP " + code }
+                RLog.w("Dumate", "成长计划 " + path + " " + lastTaskError)
                 return null
             }
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+            if (o == null) {
+                lastTaskError = "响应不是 JSON"
+                return null
+            }
             if (o.optInt("code", -1) != OK_CODE) {
-                RLog.w("Dumate", "成长计划 " + path + " code=" + o.optInt("code"))
+                lastTaskError = o.optString("message").orEmpty().ifEmpty {
+                    "code=" + o.optInt("code")
+                }
+                RLog.w("Dumate", "成长计划 " + path + " " + lastTaskError)
                 return null
             }
-            o
+            lastTaskError = ""
+            o.optJSONObject("result") ?: o
         } catch (e: Exception) {
+            lastTaskError = e.message.orEmpty()
             RLog.e("Dumate", "成长计划 " + path + " 失败", e)
             null
         }
     }
+
+    /** 最近一次成长计划调用的失败原因。成功时为空串。 */
+    @Volatile
+    var lastTaskError: String = ""
+        private set
 }

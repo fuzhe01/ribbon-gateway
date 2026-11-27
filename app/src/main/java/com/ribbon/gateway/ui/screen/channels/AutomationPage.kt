@@ -184,10 +184,14 @@ private fun DumateAutomation(accounts: List<Account>) {
         if (ch == null || acc == null) return
         busy = true
         message = "查询中…"
-        val list = ch.fetchActivityTasks(acc)
-        tasks = list.orEmpty()
-        message = if (list == null) "查询失败"
-        else "共 " + tasks.size + " 个任务，" + tasks.count { it.automatable } + " 个可自动完成"
+        val all = ch.fetchActivityTasks(acc)
+        // 只留可自动完成的，其余在 UI 里是死行
+        tasks = all.orEmpty().filter { it.automatable }
+        message = when {
+            all == null -> "查询失败：" + ch.lastTaskError
+            tasks.isEmpty() -> "没有可自动完成的任务"
+            else -> tasks.size.toString() + " 个任务可自动完成"
+        }
         busy = false
     }
 
@@ -235,29 +239,27 @@ private fun DumateAutomation(accounts: List<Account>) {
                     Column(Modifier.weight(1f)) {
                         ChText(text = t.title, weight = FontWeight.Medium)
                         ChText(
-                            text = t.done.toString() + "/" + t.repeat + " · " + t.taskType +
-                                (if (t.automatable) "" else " · 不自动"),
+                            text = t.done.toString() + "/" + t.repeat + " · " +
+                                t.taskType + " · " + t.rewardPoints + " 积分",
                             style = WbTheme.type.caption,
                             color = WbTheme.colors.textSecondary,
                         )
                     }
-                    if (t.automatable) {
-                        ChTextButton(
-                            text = "完成",
-                            enabled = !busy,
-                            onClick = {
-                                scope.launch {
-                                    busy = true
-                                    val r = ch?.completeTask(acc, t)
-                                    message = r?.message.orEmpty().ifEmpty {
-                                        if (r?.verified == true) "已完成" else "未确认"
-                                    }
-                                    busy = false
-                                    reload()
+                    ChTextButton(
+                        text = "完成",
+                        enabled = !busy,
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                val r = ch?.completeTask(acc, t)
+                                message = r?.message.orEmpty().ifEmpty {
+                                    if (r?.verified == true) "已完成" else "未确认"
                                 }
-                            },
-                        )
-                    }
+                                busy = false
+                                reload()
+                            }
+                        },
+                    )
                 }
             }
         }
