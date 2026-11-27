@@ -47,6 +47,24 @@ data class ChannelCapabilities(
 
     /** 会话粘性：同一个对话是否必须留在同一个账号上（上游缓存按账号隔离）。 */
     val stickySession: Boolean = false,
+
+    /** 签到是否按活动灰度下发（查不到活动 ≠ 不支持签到）。 */
+    val checkinActivityScoped: Boolean get() = checkin?.activityScoped == true,
+
+    /** 是否支持签到（便捷读法，等价于 checkin != null && checkin.daily）。 */
+    val supportsCheckin: Boolean get() = checkin?.daily == true,
+
+    /** 积分是否由服务端自动发放（不需要手动签到）。 */
+    val autoDailyGrant: Boolean get() = checkin?.autoDailyGrant == true,
+
+    /** 是否支持活动自动化（任务中心、报名等）。 */
+    val supportsActivityAutomation: Boolean get() = checkin?.claimableTasks == true,
+
+    /** 是否支持续期。 */
+    val supportsRefresh: Boolean get() = refresh?.supported == true,
+
+    /** 额度单位（如「积分」「tokens」）。空串表示不显示单位。 */
+    val creditUnit: String = "",
 )
 
 /**

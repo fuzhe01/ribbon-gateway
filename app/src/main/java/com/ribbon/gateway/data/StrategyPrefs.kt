@@ -25,6 +25,8 @@ object StrategyPrefs {
     private const val K_MAX_GLOBAL = "max_global"
     private const val K_QUEUE_TIMEOUT_S = "queue_timeout_s"
     private const val K_QUEUE_RESERVE_S = "queue_reserve_s"
+    private const val K_MAX_ATTEMPTS = "max_attempts"
+    private const val K_REQUEST_TIMEOUT_S = "request_timeout_s"
 
     @Volatile private var cached: SharedPreferences? = null
 
@@ -51,6 +53,19 @@ object StrategyPrefs {
     val maxGlobal: Int get() = sp(null)?.getInt(K_MAX_GLOBAL, 0) ?: 0
     val queueTimeoutMs: Long get() = (sp(null)?.getLong(K_QUEUE_TIMEOUT_S, 60L) ?: 60L) * 1000
     val queueReserveMs: Long get() = (sp(null)?.getLong(K_QUEUE_RESERVE_S, 5L) ?: 5L) * 1000
+
+    /**
+     * 单请求最多换几个号（故障转移重试次数）。
+     *
+     * **与 [breakerFailureThreshold] 是两回事**：
+     * - 这个管「一次请求内换几个号重试」
+     * - breakerFailureThreshold 管「连续失败几次触发熔断」
+     * 旧实现把两者混成一个，导致改一个另一个跟着变。
+     */
+    val maxAttempts: Int get() = sp(null)?.getInt(K_MAX_ATTEMPTS, 3) ?: 3
+
+    /** 单次上游请求的超时（毫秒）。与 [queueTimeoutMs]（排队超时）独立。 */
+    val requestTimeoutMs: Long get() = (sp(null)?.getLong(K_REQUEST_TIMEOUT_S, 120L) ?: 120L) * 1000
 
     // ── 写（带 ctx） ────────────────────────────────────────────────
 
@@ -108,6 +123,14 @@ object StrategyPrefs {
 
     fun setQueueReserveSec(ctx: Context, seconds: Long) {
         sp(ctx)?.edit()?.putLong(K_QUEUE_RESERVE_S, seconds)?.apply()
+    }
+
+    fun setMaxAttempts(ctx: Context, v: Int) {
+        sp(ctx)?.edit()?.putInt(K_MAX_ATTEMPTS, v)?.apply()
+    }
+
+    fun setRequestTimeoutSec(ctx: Context, seconds: Long) {
+        sp(ctx)?.edit()?.putLong(K_REQUEST_TIMEOUT_S, seconds)?.apply()
     }
 }
 

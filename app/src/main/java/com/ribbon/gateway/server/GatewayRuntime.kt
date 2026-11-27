@@ -244,6 +244,59 @@ data class RequestRecord(
     val elapsedMs: Long,
     val atMs: Long = TimeSource.millis(),
     val error: String = "",
+
+    // ── 请求标识 ────────────────────────────────────────────────────
+    /** 实际使用的账号 key（provider/uid）。 */
+    val accountKey: String = "",
+    /** 路由组名（group/xxx 时非空）。 */
+    val groupName: String = "",
+
+    // ── 结果分类 ────────────────────────────────────────────────────
+    /** 是否成功（与 [ok] 同义，旧 UI 用这个名字）。 */
+    val isSuccess: Boolean get() = ok,
+    /** 错误文本（与 [error] 同义，旧 UI 用这个名字）。 */
+    val errorText: String get() = error,
+    /** 耗时（与 [elapsedMs] 同义）。 */
+    val durationMs: Long get() = elapsedMs,
+
+    /**
+     * 是否客户端中止。
+     *
+     * 中止的请求不计入成功率分母（上游没给出结果）。
+     */
+    val aborted: Boolean = false,
+
+    /**
+     * 是否本地未完成（超时 / 并发排队没排上 / 客户端断开）。
+     *
+     * 与 [aborted] 分开：aborted 是客户端主动断，
+     * localIncomplete 是本地调度没跑完。都不是上游故障。
+     */
+    val localIncomplete: Boolean = false,
+
+    /** 是否本地配置问题（不是上游故障，如没配 API Key）。 */
+    val localConfigIssue: Boolean = false,
+
+    /** 是否因熔断跳过（没发出去）。 */
+    val breakerSkipped: Boolean = false,
+
+    /** 尝试次数（故障转移重试了几轮）。 */
+    val attempts: Int = 1,
+
+    /** 推理 token 数（部分上游单独计）。 */
+    val reasoningTokens: Long = 0,
+
+    /** 是否免费额度模型（不消耗额度）。 */
+    val freeQuota: Boolean = false,
+
+    /** 请求体（仅调试模式记录，正常为空）。 */
+    val requestBody: String = "",
+
+    /** 响应体（仅调试模式记录，正常为空）。 */
+    val responseBody: String = "",
+
+    /** 是否流式响应。 */
+    val streaming: Boolean = false,
 ) {
     /** 格式化成日志行。 */
     fun formatLog(): String {

@@ -36,6 +36,15 @@ interface Channel {
     /** 品牌色，0 表示不指定。 */
     val brandColor: Long get() = 0L
 
+    /**
+     * 图标资源名（不含扩展名）。
+     *
+     * 界面按名字查 `R.drawable.<iconName>`。空串表示用默认图标。
+     * 用字符串而不是 `@DrawableRes Int`：渠道层不该依赖 Android 资源系统，
+     * 否则单元测试跑不了。
+     */
+    val iconName: String get() = "ic_ch_$id"
+
     /** 区域。国际站与国内站是两个独立渠道（端点、账号体系都不同）。 */
     val region: Region get() = Region.CN
 

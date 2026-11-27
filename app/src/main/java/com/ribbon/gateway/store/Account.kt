@@ -77,6 +77,44 @@ data class Account(
     /** 显示标签（渠道自定义的展示文字）。 */
     val label: String = "",
 
+    /**
+     * 上次错误信息（原始文本）。空 = 无错误。
+     *
+     * 与 [lastErrorKind] 分开：这个是**给人看的**上游原文，
+     * 后者是**给程序判定**的结构化分类。
+     */
+    val lastErrorMsg: String = "",
+
+    /** 上次错误类型（[com.ribbon.gateway.channel.ErrorKind] 的名字）。空 = 未判定。 */
+    val lastErrorKind: String = "",
+
+    /** 额度详情的 JSON（各渠道格式不同，UI 自己解释）。 */
+    val creditDetail: JSONObject = JSONObject(),
+
+    /** 上次额度查询是否失败。 */
+    val creditFailed: Boolean = false,
+
+    /** 刷新令牌到期时间（毫秒）。0 = 无刷新令牌。 */
+    val refreshExpiresAtMs: Long = 0L,
+
+    /** 风控标记：账号是否处于风控中。 */
+    val riskActive: Boolean = false,
+
+    /** 风控解除时间（毫秒）。0 = 无风控。 */
+    val riskClearAtMs: Long = 0L,
+
+    /** 限流解除时间（毫秒）。0 = 未限流。 */
+    val rateLimitedUntilMs: Long = 0L,
+
+    /** 签到信息（JSON，各渠道格式不同）。 */
+    val checkinInfo: JSONObject = JSONObject(),
+
+    /** 模型冷却表：model → 冷却解除时间(ms)。 */
+    val modelCooldown: JSONObject = JSONObject(),
+
+    /** 上次登录所在的页面 URL（浏览器登录时记录，用于续期）。 */
+    val lastKnownPageUrl: String = "",
+
     /** 渠道特有状态。公共层不解释内容，只原样存取。 */
     val extra: JSONObject = JSONObject(),
 ) {
@@ -114,6 +152,17 @@ data class Account(
         put("credits_checked_at", creditsCheckedAtMs)
         put("priority", priority)
         put("label", label)
+        put("last_error_msg", lastErrorMsg)
+        put("last_error_kind", lastErrorKind)
+        put("credit_failed", creditFailed)
+        put("refresh_expires_at", refreshExpiresAtMs)
+        put("risk_active", riskActive)
+        put("risk_clear_at", riskClearAtMs)
+        put("rate_limited_until", rateLimitedUntilMs)
+        put("last_known_page_url", lastKnownPageUrl)
+        if (creditDetail.length() > 0) put("credit_detail", creditDetail)
+        if (checkinInfo.length() > 0) put("checkin_info", checkinInfo)
+        if (modelCooldown.length() > 0) put("model_cooldown", modelCooldown)
         if (knownModels.isNotEmpty()) put("known_models", org.json.JSONArray(knownModels))
         if (extra.length() > 0) put("extra", extra)
     }
@@ -136,6 +185,17 @@ data class Account(
             creditsCheckedAtMs = o.optLong("credits_checked_at", 0L),
             priority = o.optInt("priority", 100),
             label = o.optString("label"),
+            lastErrorMsg = o.optString("last_error_msg"),
+            lastErrorKind = o.optString("last_error_kind"),
+            creditDetail = o.optJSONObject("credit_detail") ?: JSONObject(),
+            creditFailed = o.optBoolean("credit_failed", false),
+            refreshExpiresAtMs = o.optLong("refresh_expires_at", 0L),
+            riskActive = o.optBoolean("risk_active", false),
+            riskClearAtMs = o.optLong("risk_clear_at", 0L),
+            rateLimitedUntilMs = o.optLong("rate_limited_until", 0L),
+            checkinInfo = o.optJSONObject("checkin_info") ?: JSONObject(),
+            modelCooldown = o.optJSONObject("model_cooldown") ?: JSONObject(),
+            lastKnownPageUrl = o.optString("last_known_page_url"),
             extra = o.optJSONObject("extra") ?: JSONObject(),
         )
     }

@@ -57,7 +57,7 @@ class GatewayServer(
          * 不是单次请求的超时。
          */
         val maxAttempts: Int
-            get() = com.ribbon.gateway.data.StrategyPrefs.breakerFailureThreshold
+            get() = com.ribbon.gateway.data.StrategyPrefs.maxAttempts
 
         /**
          * 请求超时（毫秒）。
@@ -66,17 +66,18 @@ class GatewayServer(
          * （已在 OkHttp 的 readTimeout 里单独设了 60s）。
          */
         val requestTimeoutMs: Long
-            get() = com.ribbon.gateway.data.StrategyPrefs.queueTimeoutMs
+            get() = com.ribbon.gateway.data.StrategyPrefs.requestTimeoutMs
 
         /** 保存最大重试次数。 */
         fun saveMaxAttempts(ctx: android.content.Context, v: Int) {
-            // 写进 StrategyPrefs 的 breaker 阈值
-            com.ribbon.gateway.data.StrategyPrefs.setBreakerThreshold(ctx, v.coerceIn(1, MAX_ATTEMPTS_LIMIT))
+            com.ribbon.gateway.data.StrategyPrefs.setMaxAttempts(
+                ctx, v.coerceIn(1, MAX_ATTEMPTS_LIMIT))
         }
 
         /** 保存请求超时。 */
         fun saveRequestTimeout(ctx: android.content.Context, ms: Long) {
-            com.ribbon.gateway.data.StrategyPrefs.setQueueTimeoutSec(ctx, (ms / 1000).coerceAtLeast(1))
+            com.ribbon.gateway.data.StrategyPrefs.setRequestTimeoutSec(
+                ctx, (ms / 1000).coerceAtLeast(1))
         }
 
         /**
