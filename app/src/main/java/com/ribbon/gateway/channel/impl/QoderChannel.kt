@@ -106,6 +106,157 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 额度查询。
+     *
+     * 端点：GET https://gateway.qoder.com.cn/sash/api/v2/me/usage
+     *
+     * 响应结构：
+     * - `displayMode == "enterprise"` → 企业号不提供额度，返回 null
+     * - `qoderUsage.userQuota` → 套餐额度
+     * - `qoderUsage.addOnQuota` → 资源包
+     * - `qoderUsage.dedicatedResourcePackages[]` → 专属资源包
+     *
+     * 每个 quota 字段含 total / used / remaining / unit。
+     */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val url = "$BASE/sash/api/v2/me/usage"
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .headers(creditsHeaders(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val code = resp.code
+            resp.close()
+            if (code !in 200..299) return@withContext null
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            if (o.optString("displayMode") == "enterprise") return@withContext null
+            val usage = o.optJSONObject("qoderUsage") ?: return@withContext null
+
+            val packages = mutableListOf<CreditPackage>()
+            toPackage("套餐额度", usage.optJSONObject("userQuota"))?.let { packages.add(it) }
+            toPackage("资源包", usage.optJSONObject("addOnQuota"))?.let { packages.add(it) }
+            usage.optJSONArray("dedicatedResourcePackages")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val name = item.optString("name").ifEmpty { "专属资源包" }
+                    toPackage(name, item)?.let { packages.add(it) }
+                }
+            }
+            if (packages.isEmpty()) return@withContext null
+            Credits(
+                total = packages.sumOf { it.remaining },
+                unit = packages.first().unit,
+                packages = packages,
+            )
+        } catch (e: Exception) {
+            RLog.e("Qoder", "查询额度失败", e)
+            null
+        }
+    }
+
+    /** 把上游的 quota 对象转成 [CreditPackage]。缺字段时返回 null。 */
+    private fun toPackage(name: String, quota: JSONObject?): CreditPackage? {
+        if (quota == null) return null
+        val total = quota.optDouble("total", -1.0)
+        val used = quota.optDouble("used", -1.0)
+        val remainingRaw = quota.optDouble("remaining", -1.0)
+        if (total < 0 && used < 0 && remainingRaw < 0) return null
+        val totalValue = total.coerceAtLeast(0.0)
+        val usedValue = used.coerceAtLeast(0.0)
+        val remaining = if (remainingRaw >= 0) remainingRaw else (totalValue - usedValue).coerceAtLeast(0.0)
+        return CreditPackage(
+            name = name,
+            remaining = remaining,
+            total = totalValue,
+            used = usedValue,
+            unit = quota.optString("unit").ifEmpty { "credits" },
+        )
+    }
+
+    /**
+     * 每日签到。
+     *
+     * 端点：GET https://gateway.qoder.com.cn/sash/api/v1/me/campaigns
+     * 流程：查活动列表 → 找 actionType=="CLAIM_BENEFIT" 且 claimStatus=="CLAIMABLE" 的 → 领取
+     *
+     * ✅ 这是每日 100 Credits 的来源（roster 里 credits.claim=true）。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        try {
+            val listUrl = "$BASE/sash/api/v1/me/campaigns"
+            val listReq = Request.Builder()
+                .url(listUrl)
+                .headers(creditsHeaders(account).toHeaders())
+                .get()
+                .build()
+            val listResp = Http.client.newCall(listReq).execute()
+            val listText = listResp.body?.string().orEmpty()
+            val listCode = listResp.code
+            listResp.close()
+            if (listCode !in 200..299) {
+                return@withContext CheckinResult.Failed("活动列表查询失败 HTTP $listCode")
+            }
+            val o = runCatching { JSONObject(listText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            val campaigns = o.optJSONArray("campaigns") ?: o.optJSONArray("data")
+                ?: return@withContext CheckinResult.NotEligible("无活动列表")
+
+            var claimable: JSONObject? = null
+            var alreadyClaimed = false
+            for (i in 0 until campaigns.length()) {
+                val c = campaigns.optJSONObject(i) ?: continue
+                if (c.optString("actionType") != "CLAIM_BENEFIT") continue
+                when (c.optString("claimStatus")) {
+                    "CLAIMABLE" -> if (claimable == null) claimable = c
+                    "CLAIMED" -> alreadyClaimed = true
+                }
+            }
+            if (claimable == null) {
+                return@withContext if (alreadyClaimed) CheckinResult.AlreadyClaimed
+                else CheckinResult.NotEligible("当前无可领取活动")
+            }
+
+            // 领取
+            val campaignId = claimable.optString("id").ifEmpty { claimable.optString("campaignId") }
+            if (campaignId.isEmpty()) return@withContext CheckinResult.Failed("活动缺少 id")
+            val claimUrl = "$BASE/sash/api/v1/me/campaigns/$campaignId/claim"
+            val claimReq = Request.Builder()
+                .url(claimUrl)
+                .headers(creditsHeaders(account).toHeaders())
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+            val claimResp = Http.client.newCall(claimReq).execute()
+            val claimText = claimResp.body?.string().orEmpty()
+            val claimCode = claimResp.code
+            claimResp.close()
+            if (claimCode !in 200..299) {
+                return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
+            }
+            val gained = runCatching {
+                JSONObject(claimText).optJSONObject("data")?.optDouble("amount", 0.0) ?: 0.0
+            }.getOrDefault(0.0)
+            CheckinResult.Claimed(credit = gained, unit = "credits")
+        } catch (e: Exception) {
+            RLog.e("Qoder", "签到失败", e)
+            CheckinResult.Failed(e.message ?: "未知错误")
+        }
+    }
+
+    /**
+     * 额度/签到请求头。
+     *
+     * 对照 pack.js creditsHeaders：比对话多两个头 ——
+     * `Cosy-ClientType: 10`（桌面 app 身份，服务端据此进入活动下发分支）
+     * 和 `User-Agent: Qoder`。
+     */
+    private fun creditsHeaders(account: Account): Map<String, String> = mapOf(
+        "Accept" to "application/json",
+        "Authorization" to "Bearer ${account.accessToken}",
+        "Cosy-ClientType" to "10",
+        "User-Agent" to "Qoder",
+    )
 }
