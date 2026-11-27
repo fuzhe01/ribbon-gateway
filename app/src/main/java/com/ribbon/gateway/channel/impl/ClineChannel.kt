@@ -169,7 +169,7 @@ object ClineChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
      */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
-    private companion object {
+    companion object {
         /**
          * 上游余额的缩放因子。对照 pack.js 的 `CLINE_BALANCE_SCALE = 1e5`
          * （cline-credits.ts：`rawBalance / CLINE_BALANCE_SCALE`）。

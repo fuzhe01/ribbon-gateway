@@ -209,7 +209,7 @@ object GeminiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
      */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
-    private companion object {
+    companion object {
         const val BUCKET_FIVE_HOUR = "gemini-5h"
         const val BUCKET_WEEKLY = "gemini-weekly"
     }
