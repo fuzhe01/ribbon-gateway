@@ -184,8 +184,10 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 RLog.w("Accio", "登录回调 state 校验失败")
                 ""
             } else {
+                val v = pendingVerifier
                 pendingState = ""
-                pendingVerifier.also { pendingVerifier = "" }
+                pendingVerifier = ""
+                v
             }
         }
         if (verifier.isEmpty()) return@withContext null
