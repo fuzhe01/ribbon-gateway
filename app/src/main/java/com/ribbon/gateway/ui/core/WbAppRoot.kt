@@ -54,11 +54,26 @@ class WbTabItem(
 )
 
 fun wbDefaultTabs(): List<WbTabItem> = listOf(
-    WbTabItem(Icons.Filled.Home, "控制台", WbPlaceholderPage("控制台")),
-    WbTabItem(Icons.Filled.Person, "渠道", WbPlaceholderPage("渠道")),
-    WbTabItem(Icons.Filled.List, "模型", WbPlaceholderPage("模型")),
-    WbTabItem(Icons.Filled.Info, "日志", WbPlaceholderPage("日志")),
-    WbTabItem(Icons.Filled.Settings, "设置", WbPlaceholderPage("设置")),
+    WbTabItem(
+        Icons.Filled.Home, "控制台",
+        com.ribbon.gateway.ui.screen.console.ConsolePage(),
+    ),
+    WbTabItem(
+        Icons.Filled.Person, "渠道",
+        com.ribbon.gateway.ui.screen.channels.ChannelsPage(),
+    ),
+    WbTabItem(
+        Icons.Filled.List, "模型",
+        com.ribbon.gateway.ui.screen.console.ModelsPage(),
+    ),
+    WbTabItem(
+        Icons.Filled.Info, "日志",
+        com.ribbon.gateway.ui.screen.logs.LogsPage(),
+    ),
+    WbTabItem(
+        Icons.Filled.Settings, "设置",
+        com.ribbon.gateway.ui.screen.settings.MorePage(),
+    ),
 )
 
 @OptIn(ExperimentalFoundationApi::class)

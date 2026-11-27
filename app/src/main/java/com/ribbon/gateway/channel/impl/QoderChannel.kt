@@ -110,7 +110,15 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val displayName = "Qoder"
     override val vendor = "Qoder"
     override val brandColor = 0xFF3B82F6
-    override val loginKind = Channel.LoginKind.DEVICE_CODE
+    /**
+     * 登录方式是**浏览器 SSO**，不是设备码。
+     *
+     * 流程：init 拿 state → 打开阿里云 SSO 页 → 回调带 code → 换 token。
+     * [StLoginDialog] 里 qoder 走的就是 BROWSER 分支并且单独处理了
+     * startLogin/exchangeLoginCode。原来标 DEVICE_CODE 但没实现
+     * DeviceCodeProtocol，会走到设备码面板然后报错。
+     */
+    override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "qoder-default"
 
     /** 对话网关。可调参：上游换域名时改 `host` 即可。 */

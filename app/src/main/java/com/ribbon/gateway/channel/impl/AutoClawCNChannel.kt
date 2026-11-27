@@ -54,7 +54,9 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val displayName = "AutoClaw 国内"
     override val vendor = "智谱 AutoGLM"
     override val brandColor = 0xFF60A5FA
-    override val loginKind = Channel.LoginKind.SMS
+    // 实际是网页登录（roster 标 paste，粘贴被禁用）。
+    // 标 SMS 但无实现会让点登录直接报错。
+    override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "zai_auto"
 
     /** 主域名。可调参。 */

@@ -14,19 +14,7 @@ import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.store.Account
 
 /**
- * 渠道登录弹窗。
- *
- * 根据 [Channel.loginKind] 选择对应面板，登录成功后把凭据写入账号池。
- *
- * ## 三种登录方式
- * - **BROWSER**：调 [WebLoginActivity] 打开内置浏览器，用户扫码或点授权，
- *   回调 URL 里带凭据
- * - **SMS**：用户输手机号 → 收验证码 → 提交。发送和验证由渠道实现
- * - **DEVICE_CODE**：显示设备码，用户在别处输入，App 轮询拿凭据
- *
- * ## 与旧项目的区别
- * 旧项目 LoginDialog 直接调 upstream.XxxClient 的方法，UI 耦合实现。
- * 这里只调 [Channel] 的通用能力，渠道实现细节藏在各渠道里。
+ * 渠道登录弹窗。按 [Channel.loginKind] 选面板，成功后写入账号池。
  */
 @Composable
 fun StLoginDialog(
@@ -37,8 +25,6 @@ fun StLoginDialog(
     when (channel.loginKind) {
         Channel.LoginKind.BROWSER -> {
             val context = LocalContext.current
-            // Qoder 系需要先调 init 拿 state，再拼 SSO URL ——
-            // 直接打开官网拿不到能换 token 的 code。
             val qoderLogin = if (channel.id == "qoder" || channel.id == "qodercn") {
                 remember(channel.id) { com.ribbon.gateway.channel.impl.QoderChannel.startLogin() }
             } else {
@@ -47,6 +33,7 @@ fun StLoginDialog(
             // init 失败时不渲染登录面板，直接提示后关闭。
             // 不用 early return —— 那会让 Composable 提前退出，
             // 以后这里加别的 UI 就会踩坑。
+            val browserUrl = qoderLogin?.second ?: loginUrlOf(channel)
             if (qoderLogin == null && (channel.id == "qoder" || channel.id == "qodercn")) {
                 LaunchedEffect(Unit) {
                     android.widget.Toast.makeText(
@@ -56,9 +43,19 @@ fun StLoginDialog(
                     ).show()
                     onDismiss()
                 }
+            } else if (browserUrl.isEmpty()) {
+                LaunchedEffect(Unit) {
+                    android.widget.Toast.makeText(
+                        context,
+                        channel.displayName + " 还没有配置网页登录地址",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    onDismiss()
+                }
             } else BrowserLoginPanel(
                 channel = channel,
-                url = qoderLogin?.second ?: loginUrlOf(channel),
+                url = browserUrl,
+                useOAuthCallback = qoderLogin != null,
                 onResult = { result ->
                     if (result != null) {
                         val account = if (qoderLogin != null) {
@@ -150,9 +147,15 @@ private fun loginUrlOf(channel: Channel): String {
         "cline" -> "https://api.cline.bot"
         "minimax" -> "https://www.minimaxi.com"
         "zcode" -> "https://zcode.ai"
+        "dumate" -> "https://dumate.baidu.com"
+        "xfyun" -> "https://www.xfyun.cn"
+        "meoo" -> "https://meoo.com"
+        "qwen_office" -> "https://qwenwork.cn"
+        "lobsterai" -> "https://lobsterai.com"
         else -> ""
     }
-    return domain.ifEmpty { "https://${channel.vendor}.com" }
+    // vendor 是中文，不能拼域名
+    return domain
 }
 
 /**

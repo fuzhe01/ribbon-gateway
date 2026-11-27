@@ -53,7 +53,10 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val displayName = "Accio"
     override val vendor = "阿里"
     override val brandColor = 0xFFFF6A00
-    override val loginKind = Channel.LoginKind.SMS
+    // 实际是网页登录（参考项目 roster 标 login:'paste'，但粘贴被禁用）。
+    // 标成 SMS 但没有 SmsProtocol 实现 → 点登录直接抛
+    // 「暂不支持短信登录」，用户看到的是一句错误提示，不是登录页。
+    override val loginKind = Channel.LoginKind.BROWSER
 
     /** 主域名。可调参。 */
     private val BASE: String

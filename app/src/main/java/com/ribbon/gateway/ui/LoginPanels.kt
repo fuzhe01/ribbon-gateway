@@ -15,6 +15,13 @@ import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.core.RLog
 
 /**
+ * 从 URL 取 host。
+ */
+private fun hostOf(url: String): String = runCatching {
+    java.net.URI(url).host.orEmpty()
+}.getOrDefault("")
+
+/**
  * 三种登录面板。
  *
  * 对照用户要求：
@@ -37,6 +44,8 @@ fun BrowserLoginPanel(
     url: String,
     onResult: (String?) -> Unit,
     onDismiss: () -> Unit,
+    /** true 从回调 URL 取 code，false 从 WebView 取 cookie。 */
+    useOAuthCallback: Boolean = false,
 ) {
     var status by remember { mutableStateOf("正在打开内置浏览器…") }
     val context = LocalContext.current
@@ -55,20 +64,37 @@ fun BrowserLoginPanel(
                             return@Button
                         }
                         status = "正在跳转…"
-                        WebLoginActivity.start(
-                            host = activity,
-                            url = url,
-                            title = channel.displayName,
-                            callbackPrefix = "ribbon://login",
-                            onResult = { result ->
-                                if (result != null) {
-                                    status = "登录成功"
-                                    onResult(result)
-                                } else {
-                                    status = "未拿到凭据，请重试"
-                                }
-                            },
-                        )
+                        if (useOAuthCallback) {
+                            WebLoginActivity.start(
+                                host = activity,
+                                url = url,
+                                title = channel.displayName,
+                                callbackPrefix = "ribbon://login",
+                                onResult = { result ->
+                                    if (result != null) {
+                                        status = "登录成功"
+                                        onResult(result)
+                                    } else {
+                                        status = "未拿到凭据，请重试"
+                                    }
+                                },
+                            )
+                        } else {
+                            WebLoginActivity.startCookieLogin(
+                                host = activity,
+                                url = url,
+                                title = channel.displayName,
+                                cookieDomain = hostOf(url),
+                                onCaptured = { result ->
+                                    if (result != null && result.isNotEmpty()) {
+                                        status = "已获取登录凭据"
+                                        onResult(result)
+                                    } else {
+                                        status = "未拿到凭据，请确认已登录后重试"
+                                    }
+                                },
+                            )
+                        }
                     },
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text("打开浏览器") }

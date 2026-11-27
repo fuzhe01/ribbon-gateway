@@ -53,7 +53,9 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val displayName = "AStudio"
     override val vendor = "科大讯飞"
     override val brandColor = 0xFF1E6FFF
-    override val loginKind = Channel.LoginKind.SMS
+    // 实际是网页登录（roster 标 paste，粘贴被禁用）。
+    // 标 SMS 但无实现会让点登录直接报错。
+    override val loginKind = Channel.LoginKind.BROWSER
 
     /** 主域名。可调参。 */
     private val BASE: String

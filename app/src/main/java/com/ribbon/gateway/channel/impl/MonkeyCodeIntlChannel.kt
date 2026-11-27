@@ -52,7 +52,9 @@ object MonkeyCodeIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     override val displayName = "MonkeyCode 国际"
     override val vendor = "MonkeyCode"
     override val brandColor = 0xFF9B7CFF
-    override val loginKind = Channel.LoginKind.SMS
+    // 实际是网页登录（roster 标 paste，粘贴被禁用）。
+    // 标 SMS 但无实现会让点登录直接报错。
+    override val loginKind = Channel.LoginKind.BROWSER
 
     /** 主域名。可调参。 */
     private val BASE: String

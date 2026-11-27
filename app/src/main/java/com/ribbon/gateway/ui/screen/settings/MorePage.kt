@@ -54,12 +54,14 @@ class MorePage : WbPage {
                 SettingsSub.Access -> AccessPage(onBack = back)
                 SettingsSub.KeepAlive -> KeepAliveScreen(onBack = back)
                 SettingsSub.DailyLog -> DailyLogPage(onBack = back)
+                SettingsSub.ChannelTuning ->
+                    com.ribbon.gateway.ui.screen.channels.ChannelTuningPage().Content()
             }
         }
     }
 }
 
-internal enum class SettingsSub { Strategy, Resilience, Access, KeepAlive, DailyLog }
+internal enum class SettingsSub { Strategy, Resilience, Access, KeepAlive, DailyLog, ChannelTuning }
 
 @Composable
 internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
@@ -163,6 +165,13 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
                 hint = "并发闸门、熔断器、冷却时长",
                 value = "",
                 onClick = { onOpen(SettingsSub.Resilience) },
+            )
+            StRowGap()
+            StRow(
+                title = "渠道调参",
+                hint = "覆盖上游端点、版本号、UA",
+                value = "",
+                onClick = { onOpen(SettingsSub.ChannelTuning) },
             )
 
         }
