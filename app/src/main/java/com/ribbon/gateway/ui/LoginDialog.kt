@@ -250,6 +250,10 @@ private fun saveAccount(context: android.content.Context, account: Account) {
         return
     }
     app.pool.put(account)
+    // 新登录的号也要进自动续期队列，否则它永远不会被自动续期。
+    runCatching {
+        com.ribbon.gateway.store.AccountStore.get(context).armAutoRenew(account)
+    }.onFailure { RLog.w("Login", "挂载自动续期失败：" + (it.message ?: "")) }
     RLog.i("Login", "${account.provider} 账号已保存：${account.uid}")
 }
 

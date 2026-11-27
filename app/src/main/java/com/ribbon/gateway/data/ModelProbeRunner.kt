@@ -72,6 +72,37 @@ object ModelProbeRunner {
     }
 
     /**
+     * 界面入口：校验指定渠道的一批模型。
+     *
+     * 与 [probe] 的分工：[probe] 是「该渠道有哪些模型」自动取，
+     * 这个接受调用方给定的模型清单（界面勾选后只校验选中的）。
+     *
+     * @param ctx Android Context，用来取账号池。
+     * @param provider 渠道 id。
+     * @param models 要校验的模型 id 列表。
+     * @param onProgress 每完成一个模型回调一次（用于界面进度条）。
+     */
+    suspend fun run(
+        ctx: android.content.Context,
+        provider: String,
+        models: List<String>,
+        onProgress: () -> Unit = {},
+    ): Outcome {
+        if (models.isEmpty()) return Outcome.Stop(Blocked.EmptyList)
+        val channel = ChannelRegistry.byId(provider) as? ChatChannel
+            ?: return Outcome.Stop(Blocked.NoChannel)
+        val store = com.ribbon.gateway.store.AccountStore.get(ctx)
+        val account = store.byProvider(provider).firstOrNull { it.isUsable() }
+            ?: return Outcome.Stop(Blocked.NoAccount)
+        val results = mutableListOf<ModelProbe.Result>()
+        for (m in models) {
+            results += probeOne(channel, account, m)
+            onProgress()
+        }
+        return Outcome.Done(results)
+    }
+
+    /**
      * 对某渠道的所有模型做一次探测。
      *
      * @param pool 账号池。

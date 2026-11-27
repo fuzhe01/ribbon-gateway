@@ -344,6 +344,98 @@ class AccountStore(
         return ok
     }
 
+    // ── 自动续期 ──────────────────────────────────────────────────────
+
+    /**
+     * 续期调度器。懒加载 —— 没调用过 [startAutoRenew] 时为 null。
+     *
+     * 生命周期跟 AccountStore 走（进程级），不跟 Activity 走：
+     * 用户切到别的页面、甚至退到后台，续期也要继续跑。
+     */
+    @Volatile
+    private var scheduler: com.ribbon.gateway.core.RefreshScheduler? = null
+
+    /**
+     * 启动自动续期。
+     *
+     * 把所有**支持续期且凭据可用**的账号挂到调度器上：
+     * 每个账号按自己的 `expiresAtMs` 算出首次触发时刻，
+     * 到期前 [com.ribbon.gateway.core.RefreshScheduler.LEAD_MS] 开始续。
+     *
+     * ## 幂等
+     * 重复调用不会重复挂载 —— 已有调度器时直接返回。
+     * 需要在账号变化后重新挂载时先 [stopAutoRenew]。
+     *
+     * ## 为什么不在这里起线程
+     * 调度器内部用协程 `delay`，本身就是非阻塞的。
+     * 再套一层 Thread 只是多一个闲置线程。
+     */
+    fun startAutoRenew(scope: kotlinx.coroutines.CoroutineScope) {
+        if (scheduler != null) return
+        // 先声明再赋值：onRefresh 里要用 s.arm 重新武装，
+        // 而 lambda 捕获的是变量本身，所以不能用 val s = RefreshScheduler(..., onRefresh = { s.arm() })
+        // —— 那样 s 在 lambda 里还没初始化。
+        lateinit var s: com.ribbon.gateway.core.RefreshScheduler
+        s = com.ribbon.gateway.core.RefreshScheduler(
+            scope = scope,
+            onRefresh = { uid ->
+                // 按 uid 找到账号，调渠道的 refresh
+                val acc = pool.all().firstOrNull { it.uid == uid } ?: return@RefreshScheduler
+                val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                    as? com.ribbon.gateway.channel.CredentialChannel ?: return@RefreshScheduler
+                val renewed = ch.refresh(acc)
+                if (renewed != null) {
+                    pool.put(renewed)
+                    // 续期成功后重新武装下一次 —— 新凭据有新到期时间
+                    s.arm(uid, renewed.expiresAtMs)
+                }
+            },
+            onError = { uid, err ->
+                RLog.w("AutoRenew", "账号 " + uid + " 续期失败：" + (err.message ?: ""))
+            },
+        )
+        scheduler = s
+        // 挂载所有可续期账号
+        var armed = 0
+        for (acc in pool.all()) {
+            if (!acc.enabled || acc.authInvalid) continue
+            if (acc.refreshToken.isEmpty() && !supportsRefresh(acc)) continue
+            val exp = acc.expiresAtMs
+            if (exp <= 0) continue
+            s.arm(acc.uid, exp)
+            armed++
+        }
+        RLog.i("AutoRenew", "自动续期已启动，挂载 " + armed + " 个账号")
+    }
+
+    /** 停掉自动续期。 */
+    fun stopAutoRenew() {
+        scheduler?.stopAll()
+        scheduler = null
+        RLog.i("AutoRenew", "自动续期已停止")
+    }
+
+    /** 自动续期是否在跑。 */
+    val autoRenewRunning: Boolean get() = scheduler != null
+
+    /**
+     * 账号新增/凭据变化后，把它挂到调度器上。
+     *
+     * 登录成功、手动导入、续期成功都要调 —— 否则新账号不会被自动续期。
+     */
+    fun armAutoRenew(acc: Account) {
+        val s = scheduler ?: return
+        if (!acc.enabled || acc.authInvalid) return
+        if (acc.expiresAtMs <= 0) return
+        s.arm(acc.uid, acc.expiresAtMs)
+    }
+
+    /** 渠道是否支持续期。 */
+    private fun supportsRefresh(acc: Account): Boolean {
+        val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) ?: return false
+        return com.ribbon.gateway.channel.capabilitiesOf(ch).supportsRefresh
+    }
+
     /** 上次签到各账号的结果说明。provider → (uid → 说明)。 */
     val lastCheckinReasons: Map<String, Map<String, String>> = emptyMap()
 

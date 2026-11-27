@@ -231,7 +231,7 @@ class ModelsPage : WbPage {
                     ) {
                         items(current, key = { it.id }) { item ->
                             val probe = remember(selectedId, item.id, probeTick) {
-                                ModelProbe.get(appContext, selectedId, item.id)
+                                ModelProbe.get(selectedId, item.id)
                             }
                             ModelCard(
                                 tokens = tokens,
