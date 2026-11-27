@@ -46,6 +46,8 @@ fun BrowserLoginPanel(
     onDismiss: () -> Unit,
     /** true 从回调 URL 取 code，false 从 WebView 取 cookie。 */
     useOAuthCallback: Boolean = false,
+    /** 回调前缀。OAuth loopback 用渠道自己的地址，其余用 ribbon://login。 */
+    callbackPrefix: String = "ribbon://login",
 ) {
     var status by remember { mutableStateOf("正在打开内置浏览器…") }
     val context = LocalContext.current
@@ -69,7 +71,7 @@ fun BrowserLoginPanel(
                                 host = activity,
                                 url = url,
                                 title = channel.displayName,
-                                callbackPrefix = "ribbon://login",
+                                callbackPrefix = callbackPrefix,
                                 onResult = { result ->
                                     if (result != null) {
                                         status = "登录成功"

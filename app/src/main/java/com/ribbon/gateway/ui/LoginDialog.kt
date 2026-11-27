@@ -123,7 +123,85 @@ fun StLoginDialog(
         Channel.LoginKind.NONE -> {
             onDismiss()
         }
+
+        Channel.LoginKind.COOKIE -> {
+            val context = LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val url = loginUrlOf(channel)
+            if (url.isEmpty()) {
+                LaunchedEffect(Unit) {
+                    android.widget.Toast.makeText(
+                        context,
+                        channel.displayName + " 还没有配置网页登录地址",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    onDismiss()
+                }
+            } else BrowserLoginPanel(
+                channel = channel,
+                url = url,
+                useOAuthCallback = false,
+                onResult = { result ->
+                    if (result != null) {
+                        scope.launch {
+                            val account = resolveBrowserLogin(channel, result, channel.displayName)
+                            if (account != null) {
+                                saveAccount(context, account)
+                                onDone()
+                            }
+                        }
+                    }
+                },
+                onDismiss = onDismiss,
+            )
+        }
+
+        Channel.LoginKind.OAUTH -> {
+            val context = LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            val spec = oauthSpecOf(channel)
+            if (spec == null) {
+                LaunchedEffect(Unit) {
+                    android.widget.Toast.makeText(
+                        context,
+                        channel.displayName + " 的授权流程还没接上",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                    onDismiss()
+                }
+            } else BrowserLoginPanel(
+                channel = channel,
+                url = spec.first,
+                useOAuthCallback = true,
+                callbackPrefix = spec.second,
+                onResult = { result ->
+                    if (result != null) {
+                        scope.launch {
+                            val account = resolveBrowserLogin(channel, result, channel.displayName)
+                            if (account != null) {
+                                saveAccount(context, account)
+                                onDone()
+                            }
+                        }
+                    }
+                },
+                onDismiss = onDismiss,
+            )
+        }
     }
+}
+
+/**
+ * OAuth 渠道的授权地址与回调前缀。
+ *
+ * 返回 null 表示该渠道还没接上 OAuth 流程。
+ */
+private fun oauthSpecOf(channel: Channel): Pair<String, String>? = when (channel.id) {
+    "trae" -> runCatching {
+        val t = com.ribbon.gateway.channel.auth.TraeLogin.buildAuthUrl()
+        t.first to com.ribbon.gateway.channel.auth.TraeLogin.sessionCallbackPrefix()
+    }.getOrNull()
+    else -> null
 }
 
 /** 渠道登录入口 URL。默认用渠道的官网域名。 */

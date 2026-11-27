@@ -141,6 +141,12 @@ interface Channel {
 
         /** 设备码登录：显示一个码，用户在别处输入，轮询拿凭据。 */
         DEVICE_CODE,
+
+        /** OAuth loopback：浏览器授权后回调到本机端口，取 code 换票。 */
+        OAUTH,
+
+        /** Cookie 登录：浏览器登录后从 WebView 取 cookie 换票。 */
+        COOKIE,
     }
 
     /**
