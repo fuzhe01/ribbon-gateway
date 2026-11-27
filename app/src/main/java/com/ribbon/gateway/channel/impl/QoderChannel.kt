@@ -85,7 +85,9 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     /** 登录用的 client_id。 */
     private val LOGIN_CLIENT_ID: String
-        get() = ChannelTuning.str(id, "loginClientId", "c23680aa-aa43-4e55-9a1e-146c6d752cdd")
+        get() = ChannelTuning.str(
+            id, "loginClientId", "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
+        )
 
     /** 登录页面域名。 */
     private val WEB: String

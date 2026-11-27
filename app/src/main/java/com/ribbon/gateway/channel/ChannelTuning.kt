@@ -54,6 +54,15 @@ object ChannelTuning {
     const val K_CLIENT_ID = "clientId"
     const val K_ANTHROPIC_VERSION = "anthropicVersion"
 
+    // ── OAuth 登录会话 ──────────────────────────────────────────────
+    const val K_WEB_HOST = "webHost"
+    const val K_REDIRECT_URI = "redirectUri"
+    const val K_LOGIN_CLIENT_ID = "loginClientId"
+    const val K_SSO_LOGIN_PAGE = "ssoLoginPage"
+    const val K_EP_LOGIN_INIT = "epLoginInit"
+    const val K_EP_LOGIN_CALLBACK = "epLoginCallback"
+    const val K_EP_USERINFO = "epUserinfo"
+
     // ── 行为开关 ────────────────────────────────────────────────────
     const val K_READ_TIMEOUT = "readTimeout"
     const val K_SIGN_URI_TRAILING_SLASH = "signUriTrailingSlash"
@@ -75,6 +84,8 @@ object ChannelTuning {
         K_EP_CHECKIN_INFO, K_EP_TASKS, K_EP_TASK_COMPLETE, K_EP_DRAW_STATUS, K_EP_DRAW,
         K_EP_ACTIVITY_STATUS,
         K_EP_API_KEYS, K_EP_STATUS, K_EP_WALLET, K_EP_TOKEN, K_ANTHROPIC_VERSION,
+        K_WEB_HOST, K_REDIRECT_URI, K_LOGIN_CLIENT_ID, K_SSO_LOGIN_PAGE,
+        K_EP_LOGIN_INIT, K_EP_LOGIN_CALLBACK, K_EP_USERINFO,
         K_READ_TIMEOUT,
     )
 
@@ -109,6 +120,13 @@ object ChannelTuning {
         K_GATEWAY_HOST -> "推理网关域名"
         K_CLIENT_ID -> "OAuth 客户端 ID"
         K_ANTHROPIC_VERSION -> "Anthropic 版本"
+        K_WEB_HOST -> "登录页域名"
+        K_REDIRECT_URI -> "OAuth 回调地址"
+        K_LOGIN_CLIENT_ID -> "登录客户端 ID"
+        K_SSO_LOGIN_PAGE -> "SSO 登录页"
+        K_EP_LOGIN_INIT -> "登录初始化路径"
+        K_EP_LOGIN_CALLBACK -> "登录回调路径"
+        K_EP_USERINFO -> "用户信息路径"
         K_READ_TIMEOUT -> "读取超时 秒"
         K_SIGN_URI_TRAILING_SLASH -> "签名路径补尾斜杠"
         else -> key  // 动态键直接回显原始 key

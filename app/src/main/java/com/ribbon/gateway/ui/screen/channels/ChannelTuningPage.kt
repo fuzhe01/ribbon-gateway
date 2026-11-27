@@ -504,6 +504,26 @@ private fun defaultOf(provider: String, key: String): String? = when (provider) 
         // %s 是 campaignId 占位符（QoderClient:42-44 用 String.format 填入）。
         // 改动时不要删掉或改写成别的占位符，否则 claim URL 拼不出来。
         ChannelTuning.K_EP_CHECKIN_CLAIM -> "/sash/api/v1/me/campaigns/%s/claim"
+        ChannelTuning.K_WEB_HOST -> "https://qoder.com.cn"
+        ChannelTuning.K_REDIRECT_URI -> "qoder-mobile://sso/callback"
+        ChannelTuning.K_LOGIN_CLIENT_ID -> "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
+        ChannelTuning.K_SSO_LOGIN_PAGE -> "https://account.aliyun.com/login/login_aliyun.htm"
+        ChannelTuning.K_EP_LOGIN_INIT -> "/app/auth/aliyun/init"
+        ChannelTuning.K_EP_LOGIN_CALLBACK -> "/app/auth/aliyun/callback"
+        ChannelTuning.K_EP_USERINFO -> "/api/v1/userinfo"
+        else -> null
+    }
+    "qodercn" -> when (key) {
+        ChannelTuning.K_HOST -> "https://gateway.qoder.com.cn"
+        ChannelTuning.K_AUTH_HOST -> "https://openapi.qoder.com.cn"
+        ChannelTuning.K_EP_CHAT -> "/v1/chat/completions"
+        ChannelTuning.K_WEB_HOST -> "https://qoder.com.cn"
+        ChannelTuning.K_REDIRECT_URI -> "qoder-mobile://sso/callback"
+        ChannelTuning.K_LOGIN_CLIENT_ID -> "732aef47-9cf2-46a2-95fe-4cebb5d0d1fa"
+        ChannelTuning.K_SSO_LOGIN_PAGE -> "https://account.aliyun.com/login/login_aliyun.htm"
+        ChannelTuning.K_EP_LOGIN_INIT -> "/app/auth/aliyun/init"
+        ChannelTuning.K_EP_LOGIN_CALLBACK -> "/app/auth/aliyun/callback"
+        ChannelTuning.K_EP_USERINFO -> "/api/v1/userinfo"
         else -> null
     }
     "dumate" -> when (key) {
