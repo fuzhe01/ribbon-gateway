@@ -515,7 +515,7 @@ private fun LevelChips(tokens: LogTokens, selected: LogLevel, onSelect: (LogLeve
             ),
         horizontalArrangement = Arrangement.spacedBy(tokens.gapSm),
     ) {
-        LogLevel.entries.forEach { lv ->
+        for (lv in LogLevel.entries) {
             val on = lv == selected
             Box(
                 Modifier
@@ -742,7 +742,7 @@ private fun ExpandedRaw(tokens: LogTokens, rec: RequestRecord) {
             if (rec.responseBody.isNotEmpty()) add("返回原文" to rec.responseBody)
             if (isEmpty()) add("原文" to "这条请求没有留存原文")
         }
-        blocks.forEach { (title, body) ->
+        for ((title, body) in blocks) {
             Text(
                 text = title,
                 style = TextStyle(
@@ -991,7 +991,7 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                             if (rec.attempts > 1) " · 共试 " + rec.attempts + " 个账号" else "",
                     )
                 }
-                usageLines(rec).forEach { (k, v) ->
+                for ((k, v) in usageLines(rec)) {
                     item { DetailLine(tokens, k, v) }
                 }
                 if (!rec.ok) {

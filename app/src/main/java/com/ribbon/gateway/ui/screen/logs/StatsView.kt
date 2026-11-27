@@ -158,7 +158,7 @@ private fun RangeBar(tokens: LogTokens, range: Int, onRange: (Int) -> Unit) {
             .padding(horizontal = tokens.pageMargin, vertical = tokens.gapSm),
         horizontalArrangement = Arrangement.spacedBy(tokens.gapXs),
     ) {
-        choices.forEach { (v, label) ->
+        for ((v, label) in choices) {
             val on = v == range
             Box(
                 Modifier
@@ -332,7 +332,7 @@ private fun FailReasons(
     ) {
         SectionLabel(tokens = tokens, text = "失败原因")
         Spacer(Modifier.height(tokens.gapSm))
-        entries.forEach { (reason, count) ->
+        for ((reason, count) in entries) {
             Row(
                 Modifier
                     .fillMaxWidth()

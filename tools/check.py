@@ -327,7 +327,8 @@ def check_composable_in_lambda(path, src):
                         'CreditSummary', 'RoutingGroup', 'GroupMember', 'Snapshot',
                         'ChannelCapabilities', 'RefreshCapability', 'CheckinCapability',
                         'Account', 'Request', 'Response', 'Headers', 'MediaType',
-                        'RequestRecord', 'StrategyPrefs', 'KeepAlivePrefs'):
+                        'RequestRecord', 'StrategyPrefs', 'KeepAlivePrefs', 'ParamRow',
+                        'ParamEdit', 'DayKey', 'RoutingGroups', 'AccountStore'):
                 continue
             hits.append((line, m.group(1), name))
             break
