@@ -57,8 +57,8 @@ object LobsteraiChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     )
 
     override val id = "lobsterai"
-    override val displayName = "Lobsterai"
-    override val vendor = "龙虾 AI"
+    override val displayName = "LobsterAI"
+    override val vendor = "有道"
     override val brandColor = 0xFFFF5722
     override val loginKind = Channel.LoginKind.BROWSER
 

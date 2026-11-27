@@ -53,7 +53,7 @@ object ZCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     )
 
     override val id = "zcode"
-    override val displayName = "ZCode (智谱)"
+    override val displayName = "ZCode"
     override val vendor = "智谱"
     override val brandColor = 0xFF0EA5E9
     override val loginKind = Channel.LoginKind.NONE

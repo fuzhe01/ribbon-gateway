@@ -133,12 +133,7 @@ internal fun StatsView(
         Spacer(Modifier.height(tokens.gapLg))
         ChannelBreakdown(
             tokens = tokens,
-            // DayStats.channels 只有调用次数（Map<String,Int>），
-            // ChannelBreakdown 要完整的 ChannelDay（含成败/耗时/token）。
-            // 这里按次数构造最小 ChannelDay，其余字段留 0 —— 不伪造数据。
-            channels = stats.channels.mapValues { (_, calls) ->
-                com.ribbon.gateway.data.ChannelDay(calls = calls)
-            },
+            channels = stats.channels,
             rangeLabel = rangeLabel(range),
         )
 

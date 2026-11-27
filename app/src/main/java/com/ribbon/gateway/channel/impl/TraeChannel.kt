@@ -63,7 +63,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     override val id = "trae"
     override val displayName = "TRAE"
-    override val vendor = "字节跳动"
+    override val vendor = "字节 · trae.cn"
     override val brandColor = 0xFF00BFA6
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "DeepSeek-V4-Flash-Official"

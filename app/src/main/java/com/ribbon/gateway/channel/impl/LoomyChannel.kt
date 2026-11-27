@@ -54,7 +54,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     override val id = "loomy"
     override val displayName = "Loomy"
-    override val vendor = "科大讯飞"
+    override val vendor = "讯飞 · 免费积分"
     override val brandColor = 0xFF2F6BFF
     override val loginKind = Channel.LoginKind.BROWSER
 

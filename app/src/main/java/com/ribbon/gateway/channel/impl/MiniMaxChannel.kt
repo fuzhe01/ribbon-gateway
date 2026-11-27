@@ -53,7 +53,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     )
 
     override val id = "minimax"
-    override val displayName = "MiniMax"
+    override val displayName = "MiniMax Code"
     override val vendor = "MiniMax"
     override val brandColor = 0xFFFF6B00
     override val loginKind = Channel.LoginKind.BROWSER

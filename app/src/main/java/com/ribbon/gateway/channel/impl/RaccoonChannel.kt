@@ -55,7 +55,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     override val id = "raccoon"
     override val displayName = "Raccoon"
-    override val vendor = "小浣熊"
+    override val vendor = "商汤 · 小浣熊"
     override val brandColor = 0xFF8B5CF6
     override val loginKind = Channel.LoginKind.BROWSER
 

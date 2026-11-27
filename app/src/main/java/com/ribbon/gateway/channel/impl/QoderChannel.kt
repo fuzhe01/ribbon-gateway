@@ -107,8 +107,8 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     )
 
     override val id = "qoder"
-    override val displayName = "Qoder"
-    override val vendor = "Qoder"
+    override val displayName = "Qoder 国际版"
+    override val vendor = "阿里云"
     override val brandColor = 0xFF3B82F6
     /**
      * 登录方式是**浏览器 SSO**，不是设备码。

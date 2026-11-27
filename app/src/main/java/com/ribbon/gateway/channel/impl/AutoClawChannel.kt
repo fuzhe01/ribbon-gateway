@@ -58,8 +58,8 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     )
 
     override val id = "autoclaw"
-    override val displayName = "AutoClaw 国内版"
-    override val vendor = "智谱 AutoGLM"
+    override val displayName = "AutoClaw 国际"
+    override val vendor = "智谱 · OpenClaw"
     override val brandColor = 0xFFFC5D1E
     // 实际是网页登录（roster 标 paste，粘贴被禁用）。
     // 标 SMS 但无实现会让点登录直接报错。
