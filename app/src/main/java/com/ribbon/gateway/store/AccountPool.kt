@@ -95,6 +95,19 @@ class AccountPool(private val file: File) {
     fun usable(nowMs: Long = TimeSource.millis()): List<Account> =
         all().filter { it.isUsable(nowMs) }
 
+    /**
+     * 凭据是否可用于发请求（只判凭据，不判 enabled/风控/限流）。
+     *
+     * 与 [Account.isUsable] 的分工：那个还看 enabled 和风控，
+     * 这个只回答「凭据本身还能不能用」——UI 用它区分「号被停用」和「凭据过期」。
+     *
+     * 旧项目（ap-aggregator-open AccountStore:1243）额外处理了
+     * `credentialInRefreshToken`（cookie 型渠道凭据在 refreshToken、accessToken 有意留空）。
+     * 新架构把这条并进 [Account.isUsable] 的统一判据，这里直接委托。
+     */
+    fun isCredentialUsable(a: Account, nowMs: Long = TimeSource.millis()): Boolean =
+        a.accessToken.isNotEmpty() && (a.expiresAtMs == 0L || a.expiresAtMs > nowMs)
+
     /** 账号总数。 */
     fun size(): Int = accounts.size
 

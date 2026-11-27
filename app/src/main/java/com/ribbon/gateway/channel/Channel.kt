@@ -44,6 +44,27 @@ interface Channel {
      */
     val creditUnit: String get() = capabilitiesOf(this).creditUnit
 
+    /**
+     * 是否支持积分查询（界面用）。转发到 capabilities。
+     *
+     * 旧项目（ap-aggregator-open）在 Channel 上直接放 `val supportsCredits = true`，
+     * 每个渠道散落一行 override。这里统一由 [ChannelCapabilities.supportsCredits] 决定，
+     * 渠道只覆盖 capabilities 一处。
+     */
+    val supportsCredits: Boolean get() = capabilitiesOf(this).supportsCredits
+
+    /**
+     * 拉取该渠道的模型列表（模型 id 列表）。
+     *
+     * 默认返回空 —— 上游没有模型列表接口、或渠道用本地硬编码表的，不必覆盖。
+     * 有接口的渠道（如 QwenOffice）覆盖它。
+     *
+     * 与旧项目的差异：旧项目是 `fun fetchModels(acc): List<JSONObject>`（同步、返回原始 JSON），
+     * 这里改成 suspend + 返回 id 列表 —— 网络调用本来就不该阻塞线程，
+     * 而模型元数据（名字/上下文长度等）由 [com.ribbon.gateway.data.ModelCatalog] 从响应里解析。
+     */
+    suspend fun fetchModels(account: com.ribbon.gateway.store.Account): List<String> = emptyList()
+
     /** 是否支持续期（界面用）。转发到 capabilities。 */
     val supportsRefresh: Boolean get() = capabilitiesOf(this).supportsRefresh
 
