@@ -608,15 +608,6 @@ private fun defaultOf(provider: String, key: String): String? = when (provider) 
         ChannelTuning.K_SIGN_URI_TRAILING_SLASH -> "1"
         else -> null
     }
-    "officeace" -> when (key) {
-        ChannelTuning.K_HOST -> "https://agentarts.cn-southwest-2.myhuaweicloud.com" // :35 CONTROL
-        ChannelTuning.K_AUTH_HOST -> "https://auth.huaweicloud.com" // :36
-        ChannelTuning.K_STS -> "https://sts.cn-north-4.myhuaweicloud.com" // :37
-        ChannelTuning.K_EP_MODELS -> "/v2/models" // :50
-        ChannelTuning.K_EP_CHAT -> "/v2/chat/completions" // :52
-        ChannelTuning.K_UA -> "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)" // :56-57
-        else -> null
-    }
     "meoo" -> when (key) {
         ChannelTuning.K_HOST -> "https://meoo.com" // :49 BASE_DEFAULT
         ChannelTuning.K_EP_MODELS -> "/api/v1/agent/models" // :51
@@ -635,6 +626,156 @@ private fun defaultOf(provider: String, key: String): String? = when (provider) 
         ChannelTuning.K_EP_MODELS -> "/algo/api/v2/model/list?Encode=1"
         ChannelTuning.K_EP_CHAT -> "/algo/api/v2/service/pro/sse/agent_chat_generation" +
             "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
+        else -> null
+    }
+    "accio" -> when (key) {
+        ChannelTuning.K_HOST -> "https://phoenix-gw.alibaba.com"
+        "webHost" -> "https://www.accio-ai.com"
+        "epTokenExchange" -> "/api/oauth/token"
+        ChannelTuning.K_EP_REFRESH -> "/api/auth/refresh_token"
+        ChannelTuning.K_EP_CHAT -> "/api/adk/llm/generateContent"
+        ChannelTuning.K_EP_MODELS -> "/api/llm/config/v2"
+        ChannelTuning.K_EP_CREDITS -> "/api/entitlement/currentSubscription"
+        "epUserinfo" -> "/api/auth/userinfo"
+        "callbackPath" -> "/auth/callback"
+        "clientId" -> "accio-work"
+        "appKey" -> "OneChat"
+        ChannelTuning.K_APP_VERSION -> "0.34.4"
+        else -> null
+    }
+    "astudio" -> when (key) {
+        ChannelTuning.K_HOST -> "https://agent.xfyun.cn/xingchen-studio"
+        ChannelTuning.K_AUTH_HOST -> "https://maas-api.cn-huabei-1.xf-yun.com"
+        ChannelTuning.K_EP_CREDITS -> "/points/balance"
+        "epMembership" -> "/membership/me"
+        ChannelTuning.K_EP_CHAT -> "/v1/chat/completions"
+        ChannelTuning.K_EP_MODELS -> "/bot/models/configs"
+        "epUserInfo" -> "/userInfo"
+        "epPopups" -> "/client-popups/pending"
+        "epPopupComplete" -> "/client-popups/complete"
+        ChannelTuning.K_IDE_VERSION -> "3.4.4"
+        ChannelTuning.K_CLIENT_PLATFORM -> "21"
+        ChannelTuning.K_UA -> "AStudio/3.4.4"
+        else -> null
+    }
+    "cline" -> when (key) {
+        ChannelTuning.K_HOST -> "https://api.cline.bot"
+        ChannelTuning.K_AUTH_HOST -> "https://api.workos.com"
+        ChannelTuning.K_EP_CHAT -> "/api/v1/chat/completions"
+        ChannelTuning.K_EP_CREDITS -> "/api/v1/users/{accountId}/balance"
+        ChannelTuning.K_EP_MODELS -> "/api/v1/models"
+        "epRecommendedModels" -> "/api/v1/ai/cline/recommended-models"
+        ChannelTuning.K_EP_REFRESH -> "/api/v1/auth/refresh"
+        "epRegister" -> "/api/v1/auth/register"
+        "epDeviceAuth" -> "/user_management/authorize/device"
+        "epDeviceToken" -> "/user_management/authenticate"
+        "workosClientId" -> "client_01K3A541FN8TA3EPPHTD2325AR"
+        "tokenPrefix" -> "workos:"
+        "referer" -> "https://cline.bot"
+        "clientTitle" -> "Cline"
+        "clientType" -> "cline-sdk"
+        else -> null
+    }
+    "doubao" -> when (key) {
+        ChannelTuning.K_HOST -> "https://www.doubao.com"
+        ChannelTuning.K_EP_CHAT -> "/v1/chat/completions"
+        ChannelTuning.K_EP_CREDITS -> ""
+        ChannelTuning.K_APP_VERSION -> "2.31.4"
+        ChannelTuning.K_UA ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/2.31.4"
+        else -> null
+    }
+    "gemini" -> when (key) {
+        ChannelTuning.K_HOST -> "https://daily-cloudcode-pa.googleapis.com"
+        ChannelTuning.K_AUTH_HOST -> "https://daily-cloudcode-pa.sandbox.googleapis.com"
+        ChannelTuning.K_EP_CHAT -> "/v1internal:streamGenerateContent?alt=sse"
+        "epQuota" -> "/v1internal:retrieveUserQuotaSummary"
+        "epLoadCodeAssist" -> "/v1internal:loadCodeAssist"
+        "googleAuthEndpoint" -> "https://accounts.google.com/o/oauth2/v2/auth"
+        "googleTokenEndpoint" -> "https://oauth2.googleapis.com/token"
+        "googleUserinfoEndpoint" -> "https://www.googleapis.com/oauth2/v2/userinfo"
+        "googleClientId" -> "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com"
+        "googleClientSecret" -> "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"
+        ChannelTuning.K_UA -> "antigravity/4.3.0 (cmdc-pak)"
+        "clientName" -> "antigravity"
+        ChannelTuning.K_APP_VERSION -> "4.3.0"
+        "machineId" -> "cmdc-pak"
+        "vscodeSessionId" -> "proxy"
+        else -> null
+    }
+    "lobsterai" -> when (key) {
+        ChannelTuning.K_HOST -> "https://lobsterai-server.youdao.com"
+        ChannelTuning.K_AUTH_HOST -> "https://lobsterai.youdao.com"
+        ChannelTuning.K_UA -> "LobsterAI/0.1.0"
+        "clientCapabilities" -> "kimi-k3-agentic-v1,thinking-level-control-v1"
+        ChannelTuning.K_APP_VERSION -> "2026.9.4"
+        "clientVersionApi" -> "https://api-overmind.youdao.com/openapi/get/luna/hardware/lobsterai/prod/update"
+        ChannelTuning.K_EP_CHAT -> "/api/proxy/v1/chat/completions"
+        ChannelTuning.K_EP_MODELS -> "/api/models/available"
+        ChannelTuning.K_EP_REFRESH -> "/api/auth/refresh"
+        "epAuthExchange" -> "/api/auth/exchange"
+        ChannelTuning.K_EP_CREDITS -> "/api/user/profile-summary"
+        ChannelTuning.K_EP_CHECKIN_INFO -> "/api/client-activities/slot"
+        ChannelTuning.K_EP_TASKS -> "/api/client-activities"
+        ChannelTuning.K_EP_CHECKIN_CLAIM -> "/actions/check_in"
+        "callbackPath" -> "/auth/callback"
+        else -> null
+    }
+    "marvis" -> when (key) {
+        ChannelTuning.K_HOST -> "https://yybadaccess.3g.qq.com"
+        ChannelTuning.K_AUTH_HOST -> "https://yybadaccess.3g.qq.com"
+        ChannelTuning.K_EP_CHAT -> "/v1/chat/completions"
+        ChannelTuning.K_EP_CREDITS -> "/v3/marvis_get_wallet"
+        ChannelTuning.K_EP_REFRESH -> "/marvis_client_login/marvis_refresh_token"
+        "oauthRedirectPath" -> "/marvis_client_login/marvis_oauth"
+        ChannelTuning.K_UA -> "AsyncOpenAI/Python 2.32.0"
+        "browserUa" ->
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+                "Marvis/1.60.3300.408 Chrome/152.0.7977.130 Electron/44.7.0 Safari/537.36"
+        ChannelTuning.K_IDE_VERSION -> "1.60.3300.765"
+        "osVersion" -> "Windows-10-10.0.26200"
+        "loginType" -> "QC"
+        "qqAppId" -> "1903794758"
+        "wxAppId" -> "wxb650708317d56f88"
+        "accessKey" -> "fpzkeTlcGLVP37qiOWd29MyaOqaJYxMi"
+        "businessId" -> "marvis_client"
+        else -> null
+    }
+    "zcode" -> when (key) {
+        ChannelTuning.K_HOST -> "https://zcode.z.ai"
+        ChannelTuning.K_EP_CHAT -> "/api/v1/zcode-plan/anthropic/v1/messages"
+        "hostCodingPlan" -> "https://api.z.ai"
+        "epChatCodingPlan" -> "/api/anthropic/v1/messages"
+        ChannelTuning.K_EP_CREDITS -> "/api/v1/zcode-plan/billing/balance"
+        ChannelTuning.K_EP_MODELS -> "/api/v1/client/configs"
+        "epLoginInit" -> "/api/v1/oauth/cli/init"
+        "epLoginPoll" -> "/api/v1/oauth/cli/poll"
+        ChannelTuning.K_APP_VERSION -> "3.14.3"
+        ChannelTuning.K_UA -> "ZCode/3.14.3"
+        ChannelTuning.K_CLIENT_PLATFORM -> "win32"
+        "osCategory" -> "windows"
+        "clientLanguage" -> "zh-CN"
+        "clientTimezone" -> "Asia/Shanghai"
+        "loginProvider" -> "bigmodel"
+        "reasoningLevels" -> "low,high,max"
+        else -> null
+    }
+    "autoclaw-cn" -> when (key) {
+        ChannelTuning.K_HOST -> "https://autoglm-acceleration-api.zhipuai.cn"
+        ChannelTuning.K_EP_CHAT -> "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions"
+        ChannelTuning.K_EP_REFRESH -> "/userapi/v1/refresh"
+        ChannelTuning.K_EP_TASKS -> "/autoclaw-proxy/proxy/autoclaw-task-list"
+        ChannelTuning.K_EP_TASK_COMPLETE -> "/autoclaw-proxy/proxy/autoclaw-task-complete"
+        ChannelTuning.K_EP_CREDITS -> "/agent-assetmgr/api/v2/wallets"
+        "epSmsSend" -> "/userapi/v1/agent-send-code"
+        "epSmsLogin" -> "/userapi/v1/agent-login"
+        ChannelTuning.K_UA -> "autoglm_app/1.0"
+        "sourceId" -> "autoclaw"
+        "clientVersion" -> "1.18.5"
+        "appId" -> "100001"
+        "dailySigninId" -> "daily_signin"
+        "signSecret" -> "f327a8dd69decacbd47a7e388731f788"
         else -> null
     }
     // 外层 when 的 else 不能省：defaultOf 对「未列出的 provider + 未列出的 key」返回 null（取代码内 fallback）。
