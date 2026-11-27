@@ -105,6 +105,26 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null  // TODO
-    override suspend fun checkin(account: Account): CheckinResult? = null  // TODO
+    /**
+     * 额度查询。
+     *
+     * ⚠️ **pack.js 里没有 Loomy 的积分实现** —— loomy.ts 只有对话/模型/登录，
+     * 没有 points/balance/credit 相关函数（已全模块检索确认：points 4 次命中全是
+     * 路径前缀常量，balance/credit 0 次）。
+     *
+     * roster 标了 `credits: {'claim': true}`，说明**业务上存在**每日领取，
+     * 但参考实现没给出端点。这里返回 null 而不是编一个端点：
+     * 编造的端点会发出真实请求、拿到 404，比「不显示额度」更糟。
+     *
+     * 需要实测抓包补端点后再实现。
+     */
+    override suspend fun credits(account: Account): Credits? = null
+
+    /**
+     * 每日签到。
+     *
+     * 同上：roster 有 `claim: true` 但 pack.js 无实现，端点待实测。
+     * 返回 null 表示「当前不知道怎么做」，不是「该渠道无签到」。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = null
 }

@@ -99,6 +99,10 @@ object MonkeyCodeIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    /** 国际版与国内版同为 Anthropic 协议，复用 [MonkeyCodeChannel] 的实现。 */
+    override suspend fun credits(account: Account): Credits? =
+        MonkeyCodeChannel.credits(account)
+
+    override suspend fun checkin(account: Account): CheckinResult? =
+        MonkeyCodeChannel.checkin(account)
 }

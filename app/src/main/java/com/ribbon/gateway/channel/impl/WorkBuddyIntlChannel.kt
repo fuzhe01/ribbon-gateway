@@ -99,6 +99,19 @@ object WorkBuddyIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelWi
         }
     }
 
-    override suspend fun credits(account: Account): Credits? = null
+    /**
+     * 积分余额。
+     *
+     * 国际版与国内版端点路径相同（/v2/billing/meter/get-user-resource），
+     * 只是 host 不同。复用 [WorkBuddyChannel] 的解析逻辑。
+     */
+    override suspend fun credits(account: Account): Credits? =
+        WorkBuddyChannel.credits(account)
+
+    /**
+     * 国际版**没有**每日签到接口（roster: credits={'status':true}，无 claim）。
+     *
+     * 返回 null 表示「该渠道无签到」，不是未实现。
+     */
     override suspend fun checkin(account: Account): CheckinResult? = null
 }

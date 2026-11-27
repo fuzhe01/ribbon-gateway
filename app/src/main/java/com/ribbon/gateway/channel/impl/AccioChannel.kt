@@ -102,6 +102,17 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
+    /**
+     * 额度查询。
+     *
+     * ⚠️ **参考实现缺失**：pack.js 里没有本渠道的模块（已全文件检索确认）。
+     * roster 标注 credits: {"unit":"tokens"}，说明业务上存在，但端点未知。
+     *
+     * 返回 null 而不是编造端点 —— 编造的端点会发出真实请求、拿到 404，
+     * 比「不显示额度」更难排查。需要实测抓包后补实现。
+     */
     override suspend fun credits(account: Account): Credits? = null
+
+    /** 每日签到。同上，参考实现缺失，端点待实测。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
 }
