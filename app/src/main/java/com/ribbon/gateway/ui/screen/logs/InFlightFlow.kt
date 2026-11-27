@@ -711,7 +711,7 @@ fun buildInFlightRows(store: AccountStore): Pair<List<FlowRow>, Int> {
 }
 
 fun currentPortLabel(context: android.content.Context): String {
-    val port = if (GatewayService.isRunning() && GatewayService.port > 0) {
+    val port = if (GatewayService.isRunning && GatewayService.port > 0) {
         GatewayService.port
     } else {
         NetworkPrefs.port(context)

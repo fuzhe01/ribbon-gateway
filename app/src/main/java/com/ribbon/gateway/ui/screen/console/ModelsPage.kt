@@ -371,7 +371,7 @@ private sealed class LoadResult {
     class Failed(val detail: String) : LoadResult()
 }
 
-private fun fetchModels(ctx: android.content.Context, store: AccountStore, pid: String): LoadResult {
+private suspend fun fetchModels(ctx: android.content.Context, store: AccountStore, pid: String): LoadResult {
     val snap = store.snapshot()
     val candidates = snap.filter { it.provider == pid && it.enabled }
         .ifEmpty { snap.filter { it.provider == pid } }
@@ -386,7 +386,7 @@ private fun fetchModels(ctx: android.content.Context, store: AccountStore, pid: 
         try {
             val got = ChannelRegistry.of(acc)?.fetchModels(acc)
             if (got != null && got.isNotEmpty()) {
-                ModelCatalog.put(catalogTicket, got)
+                ModelCatalog.putIds(catalogTicket, got)
                 return LoadResult.Ok(buildItems(ctx, pid, got))
             }
         } catch (e: Throwable) {
@@ -406,31 +406,28 @@ private fun fetchModels(ctx: android.content.Context, store: AccountStore, pid: 
 private fun buildItems(
     ctx: android.content.Context,
     pid: String,
-    models: List<JSONObject>,
+    models: List<String>,
 ): List<ModelItem> {
-    val alive = models.filter { m ->
-        val id = m.optString("id")
+    // 新接口 fetchModels 只给模型 id（元数据由 ModelCatalog 维护）。
+    // 名字与费率此时未知：名字先用 id，费率交给 ModelPrefs 的本地标记。
+    val alive = models.filter { id ->
         id.isNotEmpty() && !ModelPrefs.isModelGone(ctx, pid + "/" + id)
     }
-    val hasOrder = models.any { it.has("modelOrder") || it.has("model_order") }
-    val orderOf = HashMap<String, Int>()
-    if (hasOrder) {
-        alive.forEach { m ->
-            val id = m.optString("id")
-            orderOf[id] = when {
-                m.has("modelOrder") -> m.optInt("modelOrder", Int.MAX_VALUE)
-                else -> m.optInt("model_order", Int.MAX_VALUE)
-            }
-        }
-    }
-    return alive.map { m ->
-        val id = m.optString("id")
-        val name = m.optString("displayName").ifEmpty { m.optString("name") }.ifEmpty { id }
+    return alive.map { id ->
         val quotaFree = ModelPrefs.isFreeQuota(ctx, "$pid/$id")
-        val rate = parseRate(m, quotaFree)
-        if (!rate.free && rate.text.startsWith("x")) ModelPrefs.unmarkFreeQuota(ctx, "$pid/$id")
-        ModelItem(id = id, name = name, rateText = rate.text, free = rate.free)
-    }.sortedWith(modelComparator(hasOrder, orderOf))
+        val entry = ModelCatalog.entryOf(pid, id)
+        val name = entry?.name?.ifEmpty { id } ?: id
+        // 元数据可能缺失（渠道列表接口只给 id）：此时额度提示退化为
+        // 「本地标记为免费 / 空」，不要凭空编一个费率。
+        val creditsText = entry?.credits.orEmpty()
+        val free = quotaFree || entry?.isFree == true || creditsText.isBlank()
+        ModelItem(
+            id = id,
+            name = name,
+            rateText = if (creditsText.isNotBlank()) creditsText else if (free) "免费" else "",
+            free = free,
+        )
+    }
 }
 
 private fun parseRate(m: JSONObject, quotaFree: Boolean = false): ModelRate {

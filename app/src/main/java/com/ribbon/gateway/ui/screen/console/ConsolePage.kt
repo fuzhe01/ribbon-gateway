@@ -280,7 +280,7 @@ class ConsolePage(
                     )
                 }
 
-                if (GatewayService.tokenSamples > 0 && GatewayService.totalTokens > 0) {
+                if (GatewayService.tokenSamples.isNotEmpty() && GatewayService.totalTokens > 0) {
                     Spacer(Modifier.height(tokens.cardGap))
                     TokenCard(
                         tokens = tokens,
@@ -1112,7 +1112,7 @@ private fun RecentCard(
  */
 private fun recentMeta(r: RequestRecord): String =
     recentMetaLine(
-        r.totalTokens,
+        r.totalTokens.toInt(),
         r.durationMs,
         // 文案与颜色同源：非故障的两类不说「失败」，否则红色降成黄色但字还说失败，自相矛盾。
         status = when {

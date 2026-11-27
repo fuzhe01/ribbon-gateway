@@ -224,7 +224,14 @@ class GatewayServer(
                     }
                     return
                 }
-                val account = router.pick(resolution.candidates, sessionKey) ?: run {
+                // 策略和计数器 key 都来自路由组：组内共用一个轮询计数器，
+                // 不同组互不干扰。没有组时传 null，pick 内按 FAILOVER 处理。
+                val account = router.pick(
+                    candidates = resolution.candidates,
+                    sessionKey = sessionKey,
+                    strategy = resolution.group?.strategy,
+                    groupKey = resolution.group?.id.orEmpty(),
+                ) ?: run {
                     writeJson(out, 503, errorJson("no_available_account", "所有账号均不可用"))
                     return
                 }

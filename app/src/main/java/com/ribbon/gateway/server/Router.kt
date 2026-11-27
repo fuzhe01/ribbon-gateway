@@ -21,7 +21,20 @@ import com.ribbon.gateway.store.AccountPool
 class Router(
     private val pool: AccountPool,
     private val breakers: com.ribbon.gateway.data.Breakers = com.ribbon.gateway.data.Breakers(),
+    /**
+     * 会话粘性存储。
+     *
+     * 上游缓存按账号隔离，中途换号等于作废整段对话的缓存，
+     * 下一次请求要重算全部上下文 —— 延迟和费用都翻倍。
+     * 所以同一个 sessionKey 必须尽量留在同一个账号上。
+     *
+     * null = 不启用粘性（测试或不需要的场景）。
+     */
+    private val sticky: com.ribbon.gateway.store.StickySessionStore? = null,
 ) {
+    /** 轮询计数器：groupKey → 已发次数。ROUND_ROBIN 用它取模。 */
+    private val roundRobinCounters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
 
     /**
      * 解析结果。
@@ -34,6 +47,13 @@ class Router(
         val provider: String?,
         val model: String,
         val candidates: List<Account>,
+        /**
+         * 命中的路由组。null = 没走路由组，按客户端 provider 选。
+         *
+         * 带上它是为了让 [pick] 知道用哪个策略排序、轮询计数器用哪个 key ——
+         * 同一个组内的号共用一个计数器，不同组互不干扰。
+         */
+        val group: com.ribbon.gateway.store.RoutingGroup? = null,
     )
 
     /**
@@ -45,7 +65,34 @@ class Router(
     fun resolve(raw: String, sessionKey: String = ""): Resolution {
         if (raw.isEmpty()) return Resolution(null, "", emptyList())
 
-        // ① 显式 provider/model
+        // ① 路由组优先
+        // 用户给组起个名当模型名用（如 "写代码"），命中就按组成员选号。
+        // 这是「按路由组传」的实现点：组内的号用组的策略，
+        // 组外的号才走客户端 provider。
+        val group = com.ribbon.gateway.data.RoutingGroups.findAny(raw)
+        if (group != null && group.enabled && group.members.isNotEmpty()) {
+            // 组成员是 provider/model 对，逐个找对应账号
+            val memberKeys = group.members.map { it.key }.toSet()
+            val accounts = pool.usable().filter { acc ->
+                memberKeys.any { k ->
+                    val slash = k.indexOf('/')
+                    if (slash <= 0) return@any false
+                    k.substring(0, slash) == acc.provider &&
+                        acc.knownModels.any { m -> m.equals(k.substring(slash + 1), ignoreCase = true) }
+                }
+            }
+            // 组内一个号都没有时**不要**退回 provider 解析 ——
+            // 那会绕开用户设定的组，静默用别的号。宁可报「组内无可用号」。
+            val fallbackModel = group.members.firstOrNull()?.model.orEmpty()
+            return Resolution(
+                provider = group.members.firstOrNull()?.provider,
+                model = fallbackModel,
+                candidates = accounts,
+                group = group,
+            )
+        }
+
+        // ② 显式 provider/model
         val idx = raw.indexOf('/')
         if (idx > 0) {
             val provider = raw.substring(0, idx)
@@ -76,13 +123,99 @@ class Router(
     /**
      * 从候选列表里选一个账号。
      *
-     * 策略：优先选「上次用过且还可用」的（会话粘性），否则选第一个可用的。
+     * ## 顺序
+     * 1. **过滤**：`isUsable()` 且熔断器允许
+     * 2. **粘性**：sessionKey 之前用过的号还在候选里就用它
+     * 3. **策略**：按 [strategy] 排序后取第一个
+     *
+     * ## 为什么粘性优先于策略
+     * 粘性是「不要打断已有对话」的硬约束，策略是「怎么分摊负载」的软偏好。
+     * 为了负载均衡而打断用户的对话，代价是整段上下文重算 —— 不划算。
+     * 但粘性只在「那个号还可用」时生效，它挂了照样按策略换。
+     *
+     * @param strategy 排序策略。null = FAILOVER（按优先级）
+     * @param groupKey 轮询计数器的 key。同一路由组共用一个计数器。
+     *        空串时用 candidates 的 provider 集合拼一个。
      */
-    fun pick(candidates: List<Account>, sessionKey: String = ""): Account? {
+    fun pick(
+        candidates: List<Account>,
+        sessionKey: String = "",
+        strategy: com.ribbon.gateway.store.RoutingGroup.Strategy? = null,
+        groupKey: String = "",
+    ): Account? {
         if (candidates.isEmpty()) return null
-        // 熔断：跳过 OPEN 状态的账号
-        return candidates.firstOrNull { acc ->
+
+        // ① 过滤：可用 + 熔断放行
+        val alive = candidates.filter { acc ->
             acc.isUsable() && breakers.breakerFor(acc.provider, acc.uid).allowRequest()
+        }
+        if (alive.isEmpty()) return null
+
+        // ② 粘性：之前那个号还在就用它
+        if (sessionKey.isNotEmpty() && sticky != null) {
+            val prev = sticky.get(sessionKey)
+            if (prev != null) {
+                val hit = alive.firstOrNull { keyOf(it) == prev }
+                if (hit != null) {
+                    // 不写日志：粘性命中是每个请求的正常路径，
+                    // 写进去会把真正需要排查的续期/熔断日志淹没。
+                    return hit
+                }
+                // 原号不可用了：清掉映射，下面按策略重选
+                sticky.remove(sessionKey)
+            }
+        }
+
+        // ③ 按策略排序
+        val ordered = orderBy(alive, strategy, groupKey)
+        val picked = ordered.firstOrNull()
+
+        // ④ 记住这次选择，供下次粘性使用
+        if (picked != null && sessionKey.isNotEmpty() && sticky != null) {
+            sticky.put(sessionKey, keyOf(picked))
+        }
+        return picked
+    }
+
+    /** 账号的唯一键。与 [com.ribbon.gateway.store.StickySessionStore] 的存储格式一致。 */
+    private fun keyOf(acc: Account): String = acc.provider + "/" + acc.uid
+
+    /**
+     * 按策略给候选排序。
+     *
+     * 四种策略的语义：
+     * - **FAILOVER**：按剩余额度降序。额度多的先试，失败再换下一个。
+     *   用额度而不是固定优先级，是因为固定顺序会让第一个号被持续打爆。
+     * - **ROUND_ROBIN**：按计数器轮转。真正的「每次换一个」。
+     * - **BALANCED**：随机打乱。让长期分布均匀，且不会所有客户端同时打同一个。
+     * - **COST_FIRST**：免费额度多的优先。先用完免费的再花真钱。
+     */
+    private fun orderBy(
+        list: List<Account>,
+        strategy: com.ribbon.gateway.store.RoutingGroup.Strategy?,
+        groupKey: String,
+    ): List<Account> {
+        if (list.size <= 1) return list
+        return when (strategy) {
+            com.ribbon.gateway.store.RoutingGroup.Strategy.ROUND_ROBIN -> {
+                val key = groupKey.ifEmpty { list.joinToString(",") { it.provider } }
+                val n = roundRobinCounters
+                    .getOrPut(key) { java.util.concurrent.atomic.AtomicLong(0) }
+                    .getAndIncrement()
+                // 从第 n 个开始，环形遍历
+                val start = ((n % list.size).toInt() + list.size) % list.size
+                list.drop(start) + list.take(start)
+            }
+
+            com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED ->
+                list.shuffled()
+
+            com.ribbon.gateway.store.RoutingGroup.Strategy.COST_FIRST ->
+                // 额度高的优先（免费额度通常也高），同额度保持原顺序
+                list.sortedByDescending { it.credits }
+
+            // FAILOVER 与 null 同义：额度降序
+            else -> list.sortedByDescending { it.credits }
         }
     }
 

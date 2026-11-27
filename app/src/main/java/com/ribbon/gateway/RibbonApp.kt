@@ -47,7 +47,8 @@ class RibbonApp : Application() {
         com.ribbon.gateway.data.DailyLogPrefs.attach(this)
         com.ribbon.gateway.data.ChannelTuningStore.attach(this)
         com.ribbon.gateway.channel.ProtocolRules.attach(this)
-        val router = com.ribbon.gateway.server.Router(pool)
+        // sticky 传进去：Router.pick 靠它做会话粘性（同对话留同号，避免上游缓存作废）
+        val router = com.ribbon.gateway.server.Router(pool, sticky = sticky)
         val forwarder = com.ribbon.gateway.server.Forwarder()
         val runtime = com.ribbon.gateway.server.GatewayRuntime()
         gateway = com.ribbon.gateway.server.GatewayServer(pool, router, forwarder, runtime)
