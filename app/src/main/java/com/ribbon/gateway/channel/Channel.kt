@@ -100,6 +100,9 @@ sealed interface ChatResult {
      * 上游开始返回数据。调用方负责读完并关闭 [stream]。
      *
      * 只交出流，不解析 —— 解析逻辑全渠道共用一份。
+     *
+     * **例外**：上游返回的不是 OpenAI 形状时（如 TRAE 的私有 SOLO SSE），
+     * 渠道必须在内部转成 OpenAI chunk 再交出。Forwarder 只做透传，不做协议转换。
      */
     data class Streaming(
         val stream: java.io.InputStream,
