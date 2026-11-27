@@ -309,9 +309,16 @@ internal fun failureReason(acc: Account, now: Long): String {
     val fromAccount = (acc.riskActive(now) || isCredentialDead(acc, now)) && acc.lastErrorMsg.isNotEmpty()
     val raw = when {
         fromAccount -> acc.lastErrorMsg
-        else -> com.ribbon.gateway.channel.ChannelErrors
-            .lastFor(acc.provider, acc.uid, com.ribbon.gateway.channel.ChannelErrors.CREDITS)
-            ?: return ""
+        else -> {
+            // 用 snapshotFor 而非 lastFor：额度错误可能是几小时前的，
+            // 标上「3 分钟前」比只说「查询失败」有用得多 ——
+            // 用户能判断「是刚试的」还是「早就不对了」。
+            val snap = com.ribbon.gateway.channel.ChannelErrors
+                .snapshotFor(acc.provider, acc.uid, com.ribbon.gateway.channel.ChannelErrors.CREDITS)
+                ?: return ""
+            val age = now - snap.atMs
+            if (age in 0..86_400_000L) "${snap.message}（${chAgo(age)}）" else snap.message
+        }
     }
     val dead = isCredentialDead(acc, now)
     // 渠道能力读能力标记，不写死 id（AGENTS.md 第十一节规则 3）。

@@ -134,7 +134,7 @@ internal fun KeepAliveScreen(onBack: () -> Unit) {
         if (snap.floatingRunning && !snap.overlayAttached) {
             StNote("悬浮窗未能挂上：系统已授权但被拦截。请到系统设置的" +
                 "「后台弹出界面」或「应用启动管理」里允许本应用 —— " +
-                "各厂商名称不同。当前已降级为纯前台服务，网关照常运行。")
+                "各厂商名称不同。当前只有服务在保活、没有悬浮窗，网关照常运行。")
         }
         StNote("「当前保活状态」只算上面这 5 项基础检查；CPU 唤醒锁、熄屏 WiFi、" +
             "定时唤醒、自启动管理属于增强项，不影响那个分数。")
@@ -303,7 +303,7 @@ private fun KaPermissionGroup(
     StSection(title = "系统权限") {
         KaPermRow(
             title = "悬浮窗权限",
-            hint = "隐形悬浮窗保活的前提；未授予时降级为纯前台服务（网关照常跑，抗清理弱一档）",
+            hint = "隐形悬浮窗保活的前提；未授予时只有前台服务保活（网关照常跑，抗清理弱一档）",
             badge = if (snap.overlay) "已授权" else "未授权",
             tone = if (snap.overlay) WbBadgeTone.Ok else WbBadgeTone.Warn,
             onClick = {
@@ -440,7 +440,9 @@ private fun KaStatusCard(snap: KaSnapshot) {
             label = "隐形保活",
             state = when {
                 snap.floatingRunning && snap.overlayAttached -> "已开"
-                snap.floatingRunning -> "降级"
+                // 不说「降级」——那是技术词，用户看不出降级成了什么。
+                // 直接说事实：窗没挂上，只有服务在保活。
+                snap.floatingRunning -> "窗未挂上"
                 snap.floatingIntent -> "启动中"
                 else -> "未开"
             },

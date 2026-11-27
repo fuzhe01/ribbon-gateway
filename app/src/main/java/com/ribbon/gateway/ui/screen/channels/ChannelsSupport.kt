@@ -648,6 +648,27 @@ internal fun chRemain(ms: Long): String {
     }
 }
 
+/**
+ * 「多久以前」。
+ *
+ * 与 [chRemain] 的区别：那个答「还有多久」，这个答「已经过去多久」。
+ * 文案也要区分（"3m 前" vs "3m"），否则用户看反了。
+ */
+internal fun chAgo(ms: Long): String {
+    if (ms <= 0) return "刚刚"
+    val s = ms / 1000
+    return when {
+        s < 60 -> "${s}s 前"
+        s < 3600 -> "${s / 60}m 前"
+        s < 86400 -> {
+            val h = s / 3600
+            val m = s % 3600 / 60
+            if (m == 0L) "${h}h 前" else "${h}h${m}m 前"
+        }
+        else -> "${s / 86400}d 前"
+    }
+}
+
 internal fun chClock(atMs: Long): String = runCatching {
     java.text.SimpleDateFormat("HH:mm", Locale.US).format(java.util.Date(atMs))
 }.getOrDefault("")

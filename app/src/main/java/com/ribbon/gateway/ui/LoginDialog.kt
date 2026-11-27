@@ -1,5 +1,6 @@
 package com.ribbon.gateway.ui
 
+import com.ribbon.gateway.core.isNotWhitespace
 import org.json.JSONObject
 import kotlinx.coroutines.launch
 import android.app.Activity

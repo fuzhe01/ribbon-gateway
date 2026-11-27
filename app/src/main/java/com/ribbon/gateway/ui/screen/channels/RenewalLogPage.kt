@@ -124,7 +124,7 @@ private fun refreshTicketSummary(
 private fun nextRenewSummary(
     list: List<com.ribbon.gateway.data.Account>,
     now: Long,
-    policy: com.ribbon.gateway.channel.Channel.RefreshPolicy,
+    policy: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability,
     lastBatch: com.ribbon.gateway.data.RenewBatch,
     wakeOn: Boolean,
 ): String {
@@ -149,7 +149,7 @@ private fun nextRenewSummary(
                 " 个未成功，到点会再试"
         }
     }
-    if (policy.mode == com.ribbon.gateway.channel.Channel.RefreshMode.FIXED) {
+    if (policy.mode == com.ribbon.gateway.channel.ChannelCapabilities.RefreshMode.FIXED) {
         // FIXED 有两条路径，时机不同，摘要必须按 wake 开关的真实状态给时刻：
         // - wake 开（channelWakeRenewOn+isChannelReviveOn）：refreshWakeRenewChannels
         //   判据 exp-now <= fixedGraceMs(life)，即「到期前按寿命一成提前续」。
@@ -232,10 +232,10 @@ private fun lastRenewBatch(lines: List<String>): com.ribbon.gateway.data.RenewBa
     com.ribbon.gateway.data.renewBatchOf(lines)
 
 private fun renewStrategyText(
-    policy: com.ribbon.gateway.channel.Channel.RefreshPolicy,
+    policy: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability,
 ): String {
     if (!policy.supported) return "上游不支持续期，到期只能重新登录"
-    if (policy.mode == com.ribbon.gateway.channel.Channel.RefreshMode.FIXED) {
+    if (policy.mode == com.ribbon.gateway.channel.ChannelCapabilities.RefreshMode.FIXED) {
         // 提前量按寿命一成自适应（fixedGraceMs，下限30min/上限6h）。本函数只有 policy
         // 没有账号，无法给具体分钟数，只能描述规则。两条入口时点不同都要说到。
         // 模式类型必须点明：固定到期点 = 续期只换票不续命（实测百度搭子续期前后 expires 差 0 秒），
@@ -254,9 +254,8 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
     val appContext = remember(context) { context.applicationContext }
     val channel = remember(channelId) { ChannelRegistry.byId(channelId) }
     val policy = remember(channelId) {
-        channel?.refreshPolicy() ?: com.ribbon.gateway.channel.Channel.RefreshPolicy(
-            supported = false, oneShot = false,
-        )
+        channel?.refreshPolicy()
+            ?: com.ribbon.gateway.channel.ChannelCapabilities.RefreshCapability(supported = false)
     }
     val supportsRefresh = policy.supported
     val store = remember(appContext) { AccountStore.get(appContext) }

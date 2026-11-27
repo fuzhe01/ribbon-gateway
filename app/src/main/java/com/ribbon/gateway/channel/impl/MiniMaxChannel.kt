@@ -1,5 +1,6 @@
 package com.ribbon.gateway.channel.impl
 
+import com.ribbon.gateway.core.ifZero
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult

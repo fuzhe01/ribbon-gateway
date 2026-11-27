@@ -51,21 +51,31 @@ interface Channel {
     val supportsCheckin: Boolean get() = capabilitiesOf(this).supportsCheckin
 
     /**
-     * 续期策略描述（界面显示）。
+     * 续期能力。
      *
-     * 如「提前 1 小时 / 寿命 2 小时」「不续期」。
+     * 转发到 [ChannelCapabilities.refresh]，让 UI 不必先取 capabilities。
+     * 没有续期能力时返回一个 `supported = false` 的实例（不是 null）——
+     * UI 可以无条件读 `.supported`，不用先判空。
      */
-    val refreshPolicy: String
+    fun refreshPolicy(): ChannelCapabilities.RefreshCapability =
+        capabilitiesOf(this).refresh
+            ?: ChannelCapabilities.RefreshCapability(supported = false)
+
+    /**
+     * 续期策略的一句话描述（界面显示）。
+     *
+     * 与 [refreshPolicy] 的分工：那个给结构化数据，这个给文案。
+     */
+    val refreshPolicyText: String
         get() {
-            val cap = capabilitiesOf(this).refresh
-                ?: return "不续期"
+            val cap = refreshPolicy()
             if (!cap.supported) return "不续期"
             val lifeMin = cap.lifespanMs / 60_000
             val renewAt = cap.renewAtPercent
-            return if (cap.oneShot) {
-                "一次性 · 寿命 ${lifeMin}min"
-            } else {
-                "寿命 ${lifeMin}min · ${renewAt}% 时续期"
+            return when {
+                cap.isFixedExpiry -> "固定到期点 · 寿命 ${lifeMin}min · 续期不续命"
+                cap.oneShot -> "一次性 · 寿命 ${lifeMin}min"
+                else -> "寿命 ${lifeMin}min · ${renewAt}% 时续期"
             }
         }
 
