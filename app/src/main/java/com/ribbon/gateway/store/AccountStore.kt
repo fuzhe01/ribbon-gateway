@@ -136,6 +136,18 @@ class AccountStore(
                 kotlinx.coroutines.runBlocking { ch.credits(acc) }
             }.getOrNull()
             val now = TimeSource.millis()
+            if (info == null) {
+                com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                    acc.provider, acc.uid,
+                    com.ribbon.gateway.channel.ChannelErrors.CREDITS,
+                    "额度查询未返回数据",
+                )
+            } else {
+                com.ribbon.gateway.channel.ChannelErrors.clearFor(
+                    acc.provider, acc.uid,
+                    com.ribbon.gateway.channel.ChannelErrors.CREDITS,
+                )
+            }
             if (info != null) {
                 pool.put(
                     acc.copy(
@@ -393,6 +405,22 @@ class AccountStore(
         val renewed = ch.refresh(acc) ?: return null
         pool.put(renewed)
         return renewed
+    }
+
+    /**
+     * 拉取账号可用模型并写回。
+     *
+     * Router 解析裸模型名时读 account.knownModels，
+     * 这个字段只有写回后才有值。
+     */
+    suspend fun fetchAndCacheModels(acc: Account): List<String> {
+        val ch = com.ribbon.gateway.channel.ChannelRegistry.of(acc) ?: return emptyList()
+        val models = runCatching { ch.fetchModels(acc) }.getOrDefault(emptyList())
+        if (models.isEmpty()) return emptyList()
+        val latest = pool.get(acc.provider, acc.uid) ?: acc
+        if (latest.knownModels == models) return models
+        pool.put(latest.copy(knownModels = models))
+        return models
     }
 
     /**

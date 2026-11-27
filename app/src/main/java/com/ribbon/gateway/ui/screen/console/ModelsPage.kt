@@ -384,8 +384,9 @@ private suspend fun fetchModels(ctx: android.content.Context, store: AccountStor
     var accountError: String? = null
     for (acc in candidates) {
         try {
-            val got = ChannelRegistry.of(acc)?.fetchModels(acc)
-            if (got != null && got.isNotEmpty()) {
+            val got = com.ribbon.gateway.store.AccountStore.get(ctx)
+                .fetchAndCacheModels(acc)
+            if (got.isNotEmpty()) {
                 ModelCatalog.putIds(catalogTicket, got)
                 return LoadResult.Ok(buildItems(ctx, pid, got))
             }

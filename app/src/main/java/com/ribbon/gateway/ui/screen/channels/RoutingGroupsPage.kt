@@ -1184,7 +1184,7 @@ private suspend fun loadOneChannel(
                         // 而且会污染 lastErr（真正的原因被无关失败盖掉）。
                         if (!store.isCredentialUsable(a)) continue
                         val r = runCatching {
-                            ch.fetchModels(a)
+                            store.fetchAndCacheModels(a)
                         }
                         if (r.isSuccess) {
                             anySucceeded = true

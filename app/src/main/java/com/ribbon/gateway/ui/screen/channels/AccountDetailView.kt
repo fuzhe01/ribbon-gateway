@@ -57,11 +57,10 @@ internal fun AccountDetailScreen(
 
     LaunchedEffect(uid) {
         val target = store.snapshot().firstOrNull { it.uid == uid } ?: return@LaunchedEffect
-        val ch = ChannelRegistry.of(target) ?: return@LaunchedEffect
         val result = withContext(Dispatchers.IO) {
-            runCatching { ch.fetchModels(target) }.getOrNull()
+            store.fetchAndCacheModels(target)
         }
-        if (result != null && store.snapshot().any { it.uid == uid }) {
+        if (result.isNotEmpty() && store.snapshot().any { it.uid == uid }) {
             modelCount = result.size
         }
     }
