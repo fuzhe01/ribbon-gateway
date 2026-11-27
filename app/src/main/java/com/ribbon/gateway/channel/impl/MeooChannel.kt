@@ -6,6 +6,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
@@ -71,12 +72,21 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val loginKind = Channel.LoginKind.BROWSER
     override val defaultModel = "claude-sonnet-4"
 
-    private const val BASE = "https://meoo.com"
+    /** 主域名。可调参。 */
+    private val BASE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://meoo.com")
 
-    private const val EP_USER = "/api/v1/user/me"
-    private const val EP_ENTITLEMENT = "/api/mc/entitlement/get"
-    private const val EP_MODELS = "/api/v1/agent/models"
-    private const val EP_CHAT = "/api/assistant/start"
+    private val EP_USER: String
+        get() = ChannelTuning.str(id, "epUser", "/api/v1/user/me")
+
+    private val EP_ENTITLEMENT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/api/mc/entitlement/get")
+
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/api/v1/agent/models")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/api/assistant/start")
 
     /** 需要登录时上游返回的标记。 */
     private const val CODE_NEED_LOGIN = "NEED_LOGIN"

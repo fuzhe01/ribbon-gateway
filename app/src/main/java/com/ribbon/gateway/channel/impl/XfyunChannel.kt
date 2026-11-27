@@ -6,6 +6,7 @@ import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
@@ -68,13 +69,27 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "generalv3.5"
 
-    private const val WORKSPACE = "https://agent.xfyun.cn/xingchen-studio"
-    private const val MAAS = "https://maas-api.cn-huabei-1.xf-yun.com"
+    /** 星辰工作台：额度 / 会员信息。可调参。 */
+    private val WORKSPACE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
+            "https://agent.xfyun.cn/xingchen-studio")
 
-    private const val EP_CREDITS = "/points/balance"
-    private const val EP_MEMBERSHIP = "/membership/me"
-    private const val EP_CHAT = "/v1/chat/completions"
-    private const val EP_CONFIGS = "/bot/models/configs"
+    /** MAAS 网关：对话 / 模型配置。与 WORKSPACE 不同。 */
+    private val MAAS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST,
+            "https://maas-api.cn-huabei-1.xf-yun.com")
+
+    private val EP_CREDITS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/points/balance")
+
+    private val EP_MEMBERSHIP: String
+        get() = ChannelTuning.str(id, "epMembership", "/membership/me")
+
+    private val EP_CHAT: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+
+    private val EP_CONFIGS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/bot/models/configs")
 
     /** 成功码是数字 0，配合 flag=true。 */
     private const val OK_CODE = 0
