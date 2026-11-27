@@ -48,16 +48,13 @@ interface Channel {
         /** 不需要登录（本地模型、免鉴权端点）。 */
         NONE,
 
-        /** 网页扫码 / 手机号。走 WebView 或外部浏览器。 */
+        /** 内置浏览器登录：弹 WebView，用户扫码或点授权。 */
         BROWSER,
 
-        /** 粘贴凭据（Cookie / 一段 JSON / API Key）。 */
-        PASTE,
+        /** 手机号短信登录：用户输入手机号，收验证码，自动提交。 */
+        SMS,
 
-        /** 标准 OAuth 回调。 */
-        OAUTH,
-
-        /** 设备码 + PKCE。 */
+        /** 设备码登录：显示一个码，用户在别处输入，轮询拿凭据。 */
         DEVICE_CODE,
     }
 

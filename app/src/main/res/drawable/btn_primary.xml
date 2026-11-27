@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 主按钮：强调色底 + 圆角，对齐 WbTheme.accent。 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="#FF1E6FD9" />
+    <corners android:radius="12dp" />
+</shape>

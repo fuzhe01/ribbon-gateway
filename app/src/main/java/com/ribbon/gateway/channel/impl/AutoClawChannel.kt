@@ -59,7 +59,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val displayName = "AutoClaw 国内版"
     override val vendor = "智谱 AutoGLM"
     override val brandColor = 0xFFFC5D1E
-    override val loginKind = Channel.LoginKind.PASTE
+    override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
     private const val BASE = "https://autoglm-acceleration-api.zhipuai.cn"

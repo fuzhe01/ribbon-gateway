@@ -51,7 +51,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val displayName = "腾讯 Marvis"
     override val vendor = "腾讯"
     override val brandColor = 0xFF0052D9
-    override val loginKind = Channel.LoginKind.OAUTH
+    override val loginKind = Channel.LoginKind.BROWSER
 
     private const val BASE = "https://yybadaccess.3g.qq.com"
     private const val EP_CHAT = "/v1/chat/completions"

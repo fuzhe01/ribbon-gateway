@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Ribbon 网关</string>
+
+    <!-- WebLoginActivity 状态文案 -->
+    <string name="weblogin_no_cookie">未检测到登录 Cookie</string>
+    <string name="weblogin_state_unchanged">登录状态未变化</string>
+    <string name="weblogin_cookie_read">已读取登录 Cookie</string>
+    <string name="weblogin_evidence_pending">正在验证登录证据…</string>
+    <string name="weblogin_auth_done_not_finished">授权已完成，页面未跳转</string>
+    <string name="weblogin_blank_page">页面为空白</string>
+    <string name="weblogin_load_failed">页面加载失败</string>
 </resources>

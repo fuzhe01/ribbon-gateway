@@ -53,7 +53,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val displayName = "MonkeyCode"
     override val vendor = "MonkeyCode"
     override val brandColor = 0xFF7B5CFF
-    override val loginKind = Channel.LoginKind.PASTE
+    override val loginKind = Channel.LoginKind.SMS
 
     private const val BASE = "https://monkeycode-ai.com"
     private const val EP_CHAT = "/v1/messages"

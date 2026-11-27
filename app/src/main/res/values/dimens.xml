@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- WebLoginActivity 使用的尺寸，数值对齐 WbDimens（WbTheme.kt 为唯一令牌来源）。 -->
+<resources>
+    <dimen name="page_margin">16dp</dimen>
+    <dimen name="gap_sm">8dp</dimen>
+    <dimen name="gap_md">12dp</dimen>
+    <dimen name="gap_lg">16dp</dimen>
+    <dimen name="touch_min">44dp</dimen>
+    <dimen name="text_heading">20sp</dimen>
+    <dimen name="text_body">15sp</dimen>
+    <dimen name="text_caption">11sp</dimen>
+    <dimen name="line_spacing">4sp</dimen>
+</resources>

@@ -51,7 +51,7 @@ object AccioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val displayName = "Accio"
     override val vendor = "阿里"
     override val brandColor = 0xFFFF6A00
-    override val loginKind = Channel.LoginKind.PASTE
+    override val loginKind = Channel.LoginKind.SMS
 
     private const val BASE = "https://www.accio-ai.com"
     private const val EP_CHAT = "/v1/chat/completions"

@@ -51,7 +51,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val displayName = "AStudio"
     override val vendor = "科大讯飞"
     override val brandColor = 0xFF1E6FFF
-    override val loginKind = Channel.LoginKind.PASTE
+    override val loginKind = Channel.LoginKind.SMS
 
     private const val BASE = "https://agent.xfyun.cn"
     private const val EP_CHAT = "/v1/chat/completions"
