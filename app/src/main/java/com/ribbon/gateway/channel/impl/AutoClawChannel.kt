@@ -72,6 +72,14 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     private const val CLIENT_VERSION = "1.0.0"
 
     private const val APP_ID = "100001"
+
+    /**
+     * 每日签到任务的固定 task_id。
+     *
+     * 上游任务列表里还有 daily_inspiration_center 等其他 daily 任务，
+     * 不能「遍历取第一个 daily」，必须认准这个 id。
+     */
+    private const val DAILY_SIGNIN_ID = "daily_signin"
     private const val SIGN_SECRET = "f327a8dd69decacbd47a7e388731f788"
     private const val UA = "autoglm_app/1.0"
 

@@ -47,6 +47,9 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     )
 
     override val id = "autoclaw-cn"
+
+    /** 复用 ic_ch_autoclaw：本渠道与共用图标的那个是同一产品的不同区服。 */
+    override val iconName = "ic_ch_autoclaw"
     override val displayName = "AutoClaw 国内"
     override val vendor = "智谱 AutoGLM"
     override val brandColor = 0xFF60A5FA
@@ -61,6 +64,14 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private const val CLIENT_VERSION = "1.0.0"
 
     private const val APP_ID = "100001"
+
+    /**
+     * 每日签到任务的固定 task_id。
+     *
+     * 上游任务列表里还有 daily_inspiration_center 等其他 daily 任务，
+     * 不能「遍历取第一个 daily」，必须认准这个 id。
+     */
+    private const val DAILY_SIGNIN_ID = "daily_signin"
     private const val SIGN_SECRET = "f327a8dd69decacbd47a7e388731f788"
     private const val IDENTITY_PREFIX =
         "You are a personal assistant running inside OpenClaw.\n\n" +
