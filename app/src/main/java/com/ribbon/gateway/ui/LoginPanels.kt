@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.channel.Channel
@@ -37,6 +38,7 @@ fun BrowserLoginPanel(
     onDismiss: () -> Unit,
 ) {
     var status by remember { mutableStateOf("正在打开内置浏览器…") }
+    val context = LocalContext.current
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -46,9 +48,14 @@ fun BrowserLoginPanel(
                 Text(status, style = MaterialTheme.typography.bodyMedium)
                 Button(
                     onClick = {
+                        val activity = context as? Activity
+                        if (activity == null) {
+                            status = "无法获取 Activity 上下文"
+                            return@Button
+                        }
                         status = "正在跳转…"
                         WebLoginActivity.start(
-                            host = androidx.activity.ComponentActivity::class.java,
+                            host = activity,
                             url = url,
                             title = channel.displayName,
                             callbackPrefix = "ribbon://login",
@@ -161,12 +168,24 @@ fun SmsLoginPanel(
 fun DeviceCodeLoginPanel(
     channel: Channel,
     onStart: () -> Result<Pair<String, () -> Result<String?>>>,
+    onResult: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("正在生成设备码…") }
     var statusBad by remember { mutableStateOf(false) }
     var poll: (() -> Result<String?>)? by remember { mutableStateOf(null) }
+
+    // 轮询必须在 @Composable 上下文里启动，不能塞进按钮回调
+    // （onStart 的 onSuccess 闭包不是 Composable 作用域）。
+    LaunchedEffect(poll) {
+        val pollFn = poll ?: return@LaunchedEffect
+        pollFn()
+            .onSuccess { result ->
+                if (result != null) onResult(result)
+            }
+            .onFailure { status = it.message ?: "轮询失败"; statusBad = true }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -208,14 +227,6 @@ fun DeviceCodeLoginPanel(
                                 poll = pollFn
                                 status = "等待用户输入…"
                                 statusBad = false
-                                // 轮询拿结果
-                                LaunchedEffect(poll) {
-                                    poll?.invoke()
-                                        .onSuccess { result ->
-                                            if (result != null) onResult(result)
-                                        }
-                                        .onFailure { status = it.message ?: "轮询失败"; statusBad = true }
-                                }
                             }
                             .onFailure { status = it.message ?: "启动失败"; statusBad = true }
                     },
