@@ -37,7 +37,18 @@ object DailyLogStore {
         runCatching {
             val o = JSONObject(f.readText(Charsets.UTF_8))
             for (key in o.keys()) {
+                if (key == "__hours") continue
                 days[key] = DayStats.fromJson(o.getJSONObject(key))
+            }
+            o.optJSONObject("__hours")?.let { hours ->
+                for (day in hours.keys()) {
+                    val arr = hours.optJSONArray(day) ?: continue
+                    val buckets = mutableMapOf<Int, Int>()
+                    for (i in 0 until minOf(24, arr.length())) {
+                        buckets[i] = arr.optInt(i, 0)
+                    }
+                    hourBuckets[day] = buckets
+                }
             }
         }.onFailure {
             RLog.w("DailyLog", "统计文件加载失败: ${it.message}")
@@ -49,6 +60,14 @@ object DailyLogStore {
         runCatching {
             val o = JSONObject()
             days.forEach { (k, v) -> o.put(k, v.toJson()) }
+            // 小时桶
+            val hours = JSONObject()
+            hourBuckets.forEach { (day, buckets) ->
+                val arr = org.json.JSONArray()
+                (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
+                hours.put(day, arr)
+            }
+            o.put("__hours", hours)
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(o.toString(), Charsets.UTF_8)
             tmp.renameTo(f)
@@ -57,13 +76,32 @@ object DailyLogStore {
         }
     }
 
+    /**
+     * 小时桶：day → (hour → 请求数)。
+     *
+     * 与 [days] 分开存：天粒度统计用于趋势图，小时粒度用于今日分布图。
+     * 两者都从 [record] 打点，但聚合维度不同。
+     */
+    private val hourBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
+
     /** 记录一次请求。 */
     fun record(provider: String, model: String, ok: Boolean, elapsedMs: Long) {
-        val day = dayKey(TimeSource.millis())
+        val now = TimeSource.millis()
+        val day = dayKey(now)
+        val hour = hourOf(now)
         synchronized(lock) {
             val cur = days[day] ?: DayStats(day = day)
             days[day] = cur.plus(ok, elapsedMs)
+            // 小时桶
+            val buckets = hourBuckets.getOrPut(day) { mutableMapOf() }
+            buckets[hour] = (buckets[hour] ?: 0) + 1
         }
+    }
+
+    private fun hourOf(ms: Long): Int {
+        val cal = java.util.Calendar.getInstance()
+        cal.timeInMillis = ms
+        return cal.get(java.util.Calendar.HOUR_OF_DAY)
     }
 
     /**
@@ -105,24 +143,11 @@ object DailyLogStore {
      * 用户看到「只有两根柱子」会以为统计坏了。
      */
     fun todayHours(): List<Int> {
-        val out = IntArray(24)
-        val calendar = java.util.Calendar.getInstance()
         val today = dayKey(TimeSource.millis())
         synchronized(lock) {
-            // 从最近 48 小时的记录里筛今天的，按小时累加
-            // （记录本身只有天粒度，小时分布需要请求级记录）
-            for ((day, stats) in days) {
-                if (day != today) continue
-                // 天粒度统计没有小时信息，按请求数平均分布到活跃小时
-                // 这是近似 —— 精确分布需要请求级打点，当前架构没存
-                if (stats.requests <= 0) continue
-                val hour = calendar.get(java.util.Calendar.HOUR_OF_DAY)
-                for (h in 0..hour) {
-                    out[h] += stats.requests / (hour + 1)
-                }
-            }
+            val buckets = hourBuckets[today] ?: return List(24) { 0 }
+            return (0 until 24).map { buckets[it] ?: 0 }
         }
-        return out.toList()
     }
 
     private fun dayKey(ms: Long): String =
