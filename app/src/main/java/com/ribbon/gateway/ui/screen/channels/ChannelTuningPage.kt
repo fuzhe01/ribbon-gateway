@@ -432,6 +432,26 @@ private fun defaultOf(provider: String, key: String): String? = when (provider) 
         ChannelTuning.K_ANTHROPIC_VERSION -> "2023-06-01"
         else -> null
     }
+    "magicrew" -> when (key) {
+        // 业务 host 用 openapi：i-magic-service 曾被火山 WAF 整域名拉黑，
+        // 两者是同一个 Go 服务，接口逐字符同构。
+        ChannelTuning.K_HOST -> "https://openapi.letsmagic.cn"
+        ChannelTuning.K_EP_CHAT -> "/v1/chat/completions"
+        ChannelTuning.K_EP_MODELS -> "/api/v1/flows/models"
+        ChannelTuning.K_EP_CREDITS -> "/api/v1/quota/points/total"
+        ChannelTuning.K_EP_CHECKIN -> "/api/v1/login-gift"
+        else -> null
+    }
+    "magicrew-intl" -> when (key) {
+        // 国际站业务 host 是 magic-service.magicrew.ai；
+        // api.magicrew.ai 是 teamshare 网关，对这套接口回 "not match rule path"。
+        ChannelTuning.K_HOST -> "https://magic-service.magicrew.ai"
+        ChannelTuning.K_EP_CHAT -> "/v1/chat/completions"
+        ChannelTuning.K_EP_MODELS -> "/api/v1/flows/models"
+        ChannelTuning.K_EP_CREDITS -> "/api/v1/quota/points/total"
+        ChannelTuning.K_EP_CHECKIN -> "/api/v1/login-gift"
+        else -> null
+    }
     "trae" -> when (key) {
         ChannelTuning.K_HOST -> "https://trae-api-cn.mchost.guru"
         ChannelTuning.K_AUTH_HOST -> "https://api.trae.com.cn"
