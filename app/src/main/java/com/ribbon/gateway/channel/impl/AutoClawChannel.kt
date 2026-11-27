@@ -123,9 +123,15 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             msgs.optJSONObject(it)?.optString("role") == "system"
         }
         if (!hasSystem) {
-            msgs.put(0, JSONObject().put("role", "system").put("content", IDENTITY_PREFIX))
+            // 注意：org.json 的 JSONArray.put(0, x) 是【覆盖第 0 条】不是插入！
+            // 必须重建数组把 system 放最前，否则首条 user 消息会被吞掉。
+            val withSystem = org.json.JSONArray()
+            withSystem.put(JSONObject().put("role", "system").put("content", IDENTITY_PREFIX))
+            for (i in 0 until msgs.length()) withSystem.put(msgs.get(i))
+            payload.put("messages", withSystem)
+        } else {
+            payload.put("messages", msgs)
         }
-        payload.put("messages", msgs)
 
         // max_tokens 下限兜底：< 10000 上游回 406。
         // 归一化：Number / 字符串数字都处理；0 和负数也抬（上游同样拒）。
