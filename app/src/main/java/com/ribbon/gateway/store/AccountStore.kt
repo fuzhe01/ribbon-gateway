@@ -64,9 +64,9 @@ class AccountStore(private val pool: AccountPool) {
         val fresh = a.creditsCheckedAtMs > 0 &&
             TimeSource.millis() - a.creditsCheckedAtMs < 6 * 3600_000L
         if (!fresh) return -0.5
-        return when (a.credits) {
+        return when {
             a.credits > 0 -> a.credits
-            0.0 -> -1.0
+            a.credits == 0.0 -> -1.0
             else -> -0.5
         }
     }
