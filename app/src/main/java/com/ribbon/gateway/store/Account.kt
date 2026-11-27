@@ -118,8 +118,13 @@ data class Account(
     /** 签到状态快照。null 表示从未查询过。 */
     val checkinInfo: CheckinStatus? = null,
 
-    /** 模型冷却表：model → 冷却解除时间(ms)。 */
-    val modelCooldown: JSONObject = JSONObject(),
+    /**
+     * 模型冷却表：model → 冷却解除时间 ms。
+     *
+     * 上游对单个模型限流时记在这里，只冷却那个模型，
+     * 不影响同账号的其他模型。
+     */
+    val modelCooldown: Map<String, Long> = emptyMap(),
 
     /** 上次登录所在的页面 URL（浏览器登录时记录，用于续期）。 */
     val lastKnownPageUrl: String = "",
@@ -219,7 +224,11 @@ data class Account(
         put("enterprise_id", enterpriseId)
         creditDetail?.let { put("credit_detail", it.toJson()) }
         checkinInfo?.let { put("checkin_info", it.toJson()) }
-        if (modelCooldown.length() > 0) put("model_cooldown", modelCooldown)
+        if (modelCooldown.isNotEmpty()) {
+            put("model_cooldown", JSONObject().apply {
+                modelCooldown.forEach { (k, v) -> put(k, v) }
+            })
+        }
         if (knownModels.isNotEmpty()) put("known_models", org.json.JSONArray(knownModels))
         if (extra.length() > 0) put("extra", extra)
     }
@@ -251,7 +260,9 @@ data class Account(
             riskClearAt = o.optLong("risk_clear_at", 0L),
             rateLimitedUntilMs = o.optLong("rate_limited_until", 0L),
             checkinInfo = o.optJSONObject("checkin_info")?.let { CheckinStatus.fromJson(it) },
-            modelCooldown = o.optJSONObject("model_cooldown") ?: JSONObject(),
+            modelCooldown = o.optJSONObject("model_cooldown")?.let { obj ->
+                obj.keys().asSequence().associateWith { obj.optLong(it, 0L) }
+            } ?: emptyMap(),
             lastKnownPageUrl = o.optString("last_known_page_url"),
             enterpriseId = o.optString("enterprise_id"),
             extra = o.optJSONObject("extra") ?: JSONObject(),
