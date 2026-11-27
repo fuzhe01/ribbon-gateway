@@ -126,7 +126,7 @@ object RLog {
     fun clearMemory() = memory.clear()
 
     private fun write(level: Level, tag: String, msg: String) {
-        val now = System.currentTimeMillis()
+        val now = TimeSource.millis()
         // 三个出口都从这一个点产生，不会出现「内存有、文件没有」。
         val entry = Entry(now, level, tag, msg)
         memory.addFirst(entry)

@@ -1,5 +1,6 @@
 package com.ribbon.gateway.store
 
+import com.ribbon.gateway.core.TimeSource
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import org.json.JSONArray
@@ -91,14 +92,11 @@ class AccountPool(private val file: File) {
         accounts.values.sortedWith(compareBy({ it.provider }, { it.uid }))
 
     /** 列出可用账号（凭据有效 + 启用）。 */
-    fun usable(nowMs: Long = System.currentTimeMillis()): List<Account> =
+    fun usable(nowMs: Long = TimeSource.millis()): List<Account> =
         all().filter { it.isUsable(nowMs) }
 
     /** 账号总数。 */
     fun size(): Int = accounts.size
-
-    /** 渠道数（去重）。 */
-    fun providerCount(): Int = accounts.values.map { it.provider }.distinct().size
 
     private fun keyOf(provider: String, uid: String): String = "$provider/$uid"
 

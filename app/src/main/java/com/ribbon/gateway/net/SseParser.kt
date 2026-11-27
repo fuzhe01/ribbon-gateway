@@ -108,12 +108,7 @@ class SseParser {
         }
     }
 
-    /**
-     * 把一次请求的非流式响应也喂进来（只有一条事件）。
-     *
-     * 用于上游可能返回普通 JSON 而不是 SSE 的情况。
-     */
-    fun parseSingle(text: String): Event = Event(data = text)
+
 }
 
 /**

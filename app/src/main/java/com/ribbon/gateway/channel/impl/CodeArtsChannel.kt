@@ -72,6 +72,14 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         stickySession = true,       // 会话按账号隔离
     )
 
+    /** 从 Account.extra 读出华为云三元组。所有请求共用这一个入口。 */
+    private fun credentialOf(account: Account): HuaweiSigner.Credential =
+        HuaweiSigner.Credential(
+            accessKey = account.extra.optString("ak"),
+            secretKey = account.extra.optString("sk"),
+            securityToken = account.extra.optString("st"),
+        )
+
     override val id = "codearts"
     override val displayName = "CodeArts"
     override val vendor = "华为云"
@@ -93,11 +101,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val raw = body.toString().toByteArray(Charsets.UTF_8)
 
         // 签名
-        val cred = HuaweiSigner.Credential(
-            accessKey = account.extra.optString("ak"),
-            secretKey = account.extra.optString("sk"),
-            securityToken = account.extra.optString("st"),
-        )
+        val cred = credentialOf(account)
         val headers = HuaweiSigner.sign(
             cred = cred,
             method = "POST",
@@ -158,11 +162,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
 
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val url = "$SNAP$EP_ACCOUNT"
-        val cred = HuaweiSigner.Credential(
-            accessKey = account.extra.optString("ak"),
-            secretKey = account.extra.optString("sk"),
-            securityToken = account.extra.optString("st"),
-        )
+        val cred = credentialOf(account)
         val headers = HuaweiSigner.sign(cred, "GET", url, ByteArray(0))
 
         try {

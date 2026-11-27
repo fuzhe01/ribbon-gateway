@@ -1,5 +1,6 @@
 package com.ribbon.gateway.core
 
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.channel.RefreshFailure
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -47,6 +48,9 @@ class RefreshScheduler(
 
         /** 其他失败的慢速重试间隔。 */
         const val RETRY_OTHER_MS = 600_000L
+
+        /** 抖动上限：0–59 秒随机，错开多账号同时续期。 */
+        const val JITTER_MAX_MS = 60_000L
     }
 
     /** 每个账号一个调度状态。 */
@@ -68,7 +72,7 @@ class RefreshScheduler(
      * @param expiresAtMs 凭据到期时间。0 表示永久或未知 —— 不安排。
      * @param nowMs 当前时间，供测试注入。
      */
-    fun arm(accountUid: String, expiresAtMs: Long, nowMs: Long = System.currentTimeMillis()) {
+    fun arm(accountUid: String, expiresAtMs: Long, nowMs: Long = TimeSource.millis()) {
         val slot = slots.getOrPut(accountUid) { Slot() }
         slot.generation++
         slot.job?.cancel()
@@ -128,7 +132,7 @@ class RefreshScheduler(
         val triggerAt = expiresAtMs - LEAD_MS
         if (triggerAt <= nowMs) return 0L
         // 抖动只影响秒级：把触发时刻的秒数随机化，不动分钟以上
-        val jitterMs = Random.nextLong(0L, 60_000L)
+        val jitterMs = Random.nextLong(0L, JITTER_MAX_MS)
         return (triggerAt - nowMs + jitterMs).coerceAtLeast(0L)
     }
 
@@ -165,5 +169,5 @@ class RefreshScheduler(
  * 与 [RefreshScheduler.arm] 分开的理由：启动时批量扫描用的是这个（同步、不排期），
  * 排期用的是 `arm`。两者判据必须一致，所以共用 [RefreshScheduler.LEAD_MS]。
  */
-fun shouldRefreshNow(expiresAtMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean =
+fun shouldRefreshNow(expiresAtMs: Long, nowMs: Long = TimeSource.millis()): Boolean =
     expiresAtMs > 0L && expiresAtMs - nowMs <= RefreshScheduler.LEAD_MS

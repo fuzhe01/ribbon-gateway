@@ -36,6 +36,4 @@ object ChannelRegistry {
     /** 列出所有已注册渠道。 */
     fun all(): List<Channel> = byId.values.sortedBy { it.id }
 
-    /** 是否已注册。 */
-    fun has(id: String): Boolean = byId.containsKey(id)
 }

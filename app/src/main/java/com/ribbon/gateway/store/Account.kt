@@ -1,5 +1,6 @@
 package com.ribbon.gateway.store
 
+import com.ribbon.gateway.core.TimeSource
 import org.json.JSONObject
 
 /**
@@ -64,7 +65,7 @@ data class Account(
 ) {
 
     /** 凭据是否可用于发起请求。 */
-    fun isUsable(nowMs: Long = System.currentTimeMillis()): Boolean =
+    fun isUsable(nowMs: Long = TimeSource.millis()): Boolean =
         enabled && !authInvalid && accessToken.isNotEmpty() &&
             (expiresAtMs == 0L || expiresAtMs > nowMs)
 
@@ -75,7 +76,7 @@ data class Account(
      * 两端都缺时返回 1 而不是 0 —— 0 会让界面显示「已过期」，
      * 而事实是「不知道」，这两个不能混。
      */
-    fun lifeFraction(nowMs: Long = System.currentTimeMillis()): Double {
+    fun lifeFraction(nowMs: Long = TimeSource.millis()): Double {
         if (expiresAtMs <= 0L || issuedAtMs <= 0L || expiresAtMs <= issuedAtMs) return 1.0
         val lifespan = (expiresAtMs - issuedAtMs).toDouble()
         val left = (expiresAtMs - nowMs).toDouble()
