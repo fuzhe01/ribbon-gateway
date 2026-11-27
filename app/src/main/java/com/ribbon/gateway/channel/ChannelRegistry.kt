@@ -24,6 +24,7 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.AutoClawChannel)
         register(com.ribbon.gateway.channel.impl.CodeArtsChannel)
         register(com.ribbon.gateway.channel.impl.LoomyChannel)
+        register(com.ribbon.gateway.channel.impl.RaccoonChannel)
         register(com.ribbon.gateway.channel.impl.TraeChannel)
         register(com.ribbon.gateway.channel.impl.WorkBuddyChannel)
         // 其余渠道待移植：WorkBuddy、TRAE、Loomy、Raccoon、MiniMax、Qoder、LobsterAI、豆包等
