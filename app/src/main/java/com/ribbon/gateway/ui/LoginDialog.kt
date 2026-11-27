@@ -1,0 +1,199 @@
+package com.ribbon.gateway.ui
+
+import android.app.Activity
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import com.ribbon.gateway.channel.Channel
+import com.ribbon.gateway.channel.ChannelRegistry
+import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.store.Account
+
+/**
+ * 渠道登录弹窗。
+ *
+ * 根据 [Channel.loginKind] 选择对应面板，登录成功后把凭据写入账号池。
+ *
+ * ## 三种登录方式
+ * - **BROWSER**：调 [WebLoginActivity] 打开内置浏览器，用户扫码或点授权，
+ *   回调 URL 里带凭据
+ * - **SMS**：用户输手机号 → 收验证码 → 提交。发送和验证由渠道实现
+ * - **DEVICE_CODE**：显示设备码，用户在别处输入，App 轮询拿凭据
+ *
+ * ## 与旧项目的区别
+ * 旧项目 LoginDialog 直接调 upstream.XxxClient 的方法，UI 耦合实现。
+ * 这里只调 [Channel] 的通用能力，渠道实现细节藏在各渠道里。
+ */
+@Composable
+fun StLoginDialog(
+    channel: Channel,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+) {
+    when (channel.loginKind) {
+        Channel.LoginKind.BROWSER -> {
+            val context = LocalContext.current
+            BrowserLoginPanel(
+                channel = channel,
+                url = loginUrlOf(channel),
+                onResult = { result ->
+                    if (result != null) {
+                        val account = parseBrowserLogin(channel, result)
+                        if (account != null) {
+                            saveAccount(context, account)
+                            onDone()
+                        }
+                    }
+                },
+                onDismiss = onDismiss,
+            )
+        }
+
+        Channel.LoginKind.SMS -> {
+            SmsLoginPanel(
+                channel = channel,
+                onSendCode = { phone ->
+                    runCatching {
+                        sendSmsCode(channel, phone)
+                        Unit
+                    }
+                },
+                onSubmit = { phone, code ->
+                    runCatching { submitSmsLogin(channel, phone, code) }
+                },
+                onResult = { token ->
+                    val context = LocalContext.current
+                    val account = saveToken(context, channel, token)
+                    onDone()
+                },
+                onDismiss = onDismiss,
+            )
+        }
+
+        Channel.LoginKind.DEVICE_CODE -> {
+            DeviceCodeLoginPanel(
+                channel = channel,
+                onStart = {
+                    runCatching { startDeviceCode(channel) }
+                },
+                onResult = { token ->
+                    val context = LocalContext.current
+                    val account = saveToken(context, channel, token)
+                    onDone()
+                },
+                onDismiss = onDismiss,
+            )
+        }
+
+        Channel.LoginKind.NONE -> {
+            onDismiss()
+        }
+    }
+}
+
+/** 渠道登录入口 URL。默认用渠道的官网域名。 */
+private fun loginUrlOf(channel: Channel): String {
+    val domain = when (channel.id) {
+        "trae" -> "https://www.trae.cn"
+        "doubao" -> "https://www.doubao.com"
+        "gemini" -> "https://antigravity.dev"
+        "workbuddy" -> "https://www.workbuddy.ai"
+        "buddy" -> "https://copilot.tencent.com"
+        "loomy" -> "https://loomyad.xunfei.cn"
+        "raccoon" -> "https://xiaohuanxiong.com"
+        "qoder" -> "https://qoder.com"
+        "qodercn" -> "https://qoder.com.cn"
+        "magicrew" -> "https://letsmagic.cn"
+        "magicrew-intl" -> "https://magicrew.ai"
+        "monkeycode" -> "https://monkeycode-ai.com"
+        "monkeycode-intl" -> "https://monkeycode-ai.net"
+        "accio" -> "https://www.accio-ai.com"
+        "astudio" -> "https://agent.xfyun.cn"
+        "marvis" -> "https://yybadaccess.3g.qq.com"
+        "codearts" -> "https://www.huaweicloud.com/codearts"
+        "autoclaw" -> "https://autoglm.ai"
+        "autoclaw-cn" -> "https://autoglm.cn"
+        "cline" -> "https://api.cline.bot"
+        "minimax" -> "https://www.minimaxi.com"
+        "zcode" -> "https://zcode.ai"
+        else -> ""
+    }
+    return domain.ifEmpty { "https://${channel.vendor}.com" }
+}
+
+/**
+ * 解析浏览器登录回调。
+ *
+ * 回调 URL 里带凭据（token / cookie / code），各渠道格式不同。
+ * 这里做通用解析：提取 URL 里的 token / access_token / code 字段。
+ * 渠道有特殊格式的，在渠道实现里覆盖。
+ */
+private fun parseBrowserLogin(channel: Channel, callbackUrl: String): Account? {
+    val token = extractToken(callbackUrl)
+    if (token.isEmpty()) {
+        RLog.w("Login", "${channel.id} 登录回调里没拿到凭据")
+        return null
+    }
+    return Account(
+        uid = "login-${System.currentTimeMillis()}",
+        provider = channel.id,
+        nickname = channel.displayName,
+        accessToken = token,
+    )
+}
+
+/** 从 URL 里提取凭据字段。 */
+private fun extractToken(url: String): String {
+    for (key in listOf("token", "access_token", "accessToken", "code", "credential")) {
+        val idx = url.indexOf("$key=")
+        if (idx >= 0) {
+            val start = idx + key.length + 1
+            val end = url.indexOf("&", start).let { if (it < 0) url.length else it }
+            return url.substring(start, end).trim()
+        }
+    }
+    // 也支持 URL 末尾直接是凭据的情况
+    return url.takeLast(64).takeWhile { it.isNotWhitespace() }
+}
+
+/** 把登录拿到的 token 存进账号池。 */
+private fun saveToken(context: android.content.Context, channel: Channel, token: String): Account {
+    val uid = "login-${System.currentTimeMillis()}"
+    val account = Account(
+        uid = uid,
+        provider = channel.id,
+        nickname = channel.displayName,
+        accessToken = token,
+    )
+    saveAccount(context, account)
+    return account
+}
+
+/** 写入账号池。 */
+private fun saveAccount(context: android.content.Context, account: Account) {
+    val app = context.applicationContext as? com.ribbon.gateway.RibbonApp
+    if (app == null) {
+        RLog.e("Login", "无法获取 RibbonApp，账号未保存")
+        return
+    }
+    app.pool.put(account)
+    RLog.i("Login", "${account.provider} 账号已保存：${account.uid}")
+}
+
+/** 发送短信验证码。渠道没实现时返回失败。 */
+private fun sendSmsCode(channel: Channel, phone: String) {
+    // TODO: 渠道实现 sendSmsCode
+    RLog.w("Login", "${channel.id} 短信登录未实现")
+}
+
+/** 提交短信验证码登录。渠道没实现时返回失败。 */
+private fun submitSmsLogin(channel: Channel, phone: String, code: String): String {
+    // TODO: 渠道实现 submitSmsLogin
+    error("${channel.id} 短信登录未实现")
+}
+
+/** 启动设备码登录。渠道没实现时返回失败。 */
+private fun startDeviceCode(channel: Channel): Pair<String, () -> Result<String?>> {
+    // TODO: 渠道实现 startDeviceCode
+    error("${channel.id} 设备码登录未实现")
+}
