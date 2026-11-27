@@ -1,5 +1,6 @@
 package com.ribbon.gateway.ui
 
+import kotlinx.coroutines.launch
 import android.app.Activity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -52,16 +53,25 @@ fun StLoginDialog(
         Channel.LoginKind.SMS -> {
             // LocalContext 必须在 Composable 作用域取，闭包里取会编译失败
             val context = LocalContext.current
+            // 网络请求在协程里跑，不阻塞 UI 线程
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
             SmsLoginPanel(
                 channel = channel,
                 onSendCode = { phone ->
-                    runCatching {
-                        sendSmsCode(channel, phone)
-                        Unit
+                    // SmsLoginPanel 的签名是同步返回 Result，
+                    // 这里用 scope.launch 起协程后立即返回「已提交」
+                    scope.launch {
+                        runCatching { sendSmsCode(channel, phone) }
                     }
+                    Result.success(Unit)
                 },
                 onSubmit = { phone, code ->
-                    runCatching { submitSmsLogin(channel, phone, code) }
+                    // 提交也是异步的，先返回占位，真实结果通过 onResult 回调
+                    scope.launch {
+                        runCatching { submitSmsLogin(channel, phone, code) }
+                            .onSuccess { token -> onResult(token) }
+                    }
+                    Result.success("")
                 },
                 onResult = { token ->
                     val account = saveToken(context, channel, token)
@@ -73,10 +83,15 @@ fun StLoginDialog(
 
         Channel.LoginKind.DEVICE_CODE -> {
             val context = LocalContext.current
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
             DeviceCodeLoginPanel(
                 channel = channel,
                 onStart = {
-                    runCatching { startDeviceCode(channel) }
+                    // 设备码启动是异步的
+                    scope.launch {
+                        runCatching { startDeviceCode(channel) }
+                    }
+                    Result.success("" to { Result.success<String?>(null) })
                 },
                 onResult = { token ->
                     val account = saveToken(context, channel, token)
@@ -194,20 +209,23 @@ private fun saveAccount(context: android.content.Context, account: Account) {
 private fun smsProtocolOf(channel: Channel): com.ribbon.gateway.channel.auth.SmsProtocol? =
     channel as? com.ribbon.gateway.channel.auth.SmsProtocol
 
-/** 发送短信验证码。 */
-private fun sendSmsCode(channel: Channel, phone: String) {
+/**
+ * 发送短信验证码。
+ *
+ * suspend 而非 runBlocking —— 网络请求必须在协程里跑，
+ * 否则会阻塞 UI 线程导致界面卡死。
+ */
+private suspend fun sendSmsCode(channel: Channel, phone: String) {
     val proto = smsProtocolOf(channel)
-    if (proto == null) {
-        error("${channel.displayName} 暂不支持短信登录，请改用浏览器登录")
-    }
-    kotlinx.coroutines.runBlocking { proto.sendCode(phone) }
+        ?: error("${channel.displayName} 暂不支持短信登录，请改用浏览器登录")
+    proto.sendCode(phone)
 }
 
 /** 提交短信验证码登录，返回凭据。 */
-private fun submitSmsLogin(channel: Channel, phone: String, code: String): String {
+private suspend fun submitSmsLogin(channel: Channel, phone: String, code: String): String {
     val proto = smsProtocolOf(channel)
         ?: error("${channel.displayName} 暂不支持短信登录，请改用浏览器登录")
-    return kotlinx.coroutines.runBlocking { proto.submit(phone, code) }
+    return proto.submit(phone, code)
 }
 
 /**
@@ -217,8 +235,8 @@ private fun submitSmsLogin(channel: Channel, phone: String, code: String): Strin
  *
  * 渠道需要实现 [com.ribbon.gateway.channel.auth.DeviceCodeProtocol]。
  */
-private fun startDeviceCode(channel: Channel): Pair<String, () -> Result<String?>> {
+private suspend fun startDeviceCode(channel: Channel): Pair<String, () -> Result<String?>> {
     val proto = channel as? com.ribbon.gateway.channel.auth.DeviceCodeProtocol
         ?: error("${channel.displayName} 暂不支持设备码登录，请改用浏览器登录")
-    return kotlinx.coroutines.runBlocking { proto.start() }
+    return proto.start()
 }
