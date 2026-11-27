@@ -377,7 +377,7 @@ private fun GroupDetailScreen(
                         color = WbTheme.colors.textTertiary,
                         maxLines = 1,
                     )
-                    RoutingGroups.STRATEGIES.forEach { item ->
+                    for (item in RoutingGroups.STRATEGIES) {
                         val id = item.first
                         val name = item.second
                         val hint = item.third
@@ -517,7 +517,7 @@ private fun GroupDetailScreen(
             discardText = "取消",
             onDismiss = { capPicker = null },
         ) {
-            options.forEach { opt ->
+            for (opt in options) {
                 val value = opt.first
                 val text = opt.second
                 val selected = value == current
@@ -968,7 +968,7 @@ private fun AddMembersDialog(
             return@ChDialog
         }
 
-        channels.forEach { entryOfChannel ->
+        for (entryOfChannel in channels) {
             val chName = entryOfChannel.first
             val models = entryOfChannel.second
             val provider = providerOf(chName)
@@ -995,7 +995,7 @@ private fun AddMembersDialog(
                 )
             }
             if (isOpen) {
-                models.forEach { (model, entry) ->
+                for ((model, entry) in models) {
                     val already = group.members.any {
                         it.provider == provider && it.model == model
                     }
