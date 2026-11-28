@@ -176,18 +176,19 @@ private fun KaSwitchGroup(
             checked = snap.wakelock,
             onCheckedChange = { on ->
                 KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_WAKELOCK, on)
+                GatewayService.applyWakeLockSetting(context, on)
                 onVersionBump()
                 val running = GatewayService.isRunning
                 if (on) {
                     stToast(
                         context,
-                        if (running) "已开启；重启网关后生效 · 更耗电"
-                        else "已开启，锁屏后保持 CPU 运行 · 更耗电",
+                        if (running) "已开启，锁屏后保持 CPU 运行 · 更耗电"
+                        else "已开启；启动网关后生效 · 更耗电",
                     )
                 } else {
                     stToast(
                         context,
-                        if (running) "已关闭；重启网关后释放唤醒锁" else "已关闭",
+                        if (running) "已关闭，唤醒锁已释放" else "已关闭",
                     )
                 }
             },
@@ -220,12 +221,15 @@ private fun KaSwitchGroup(
             onCheckedChange = { on ->
                 val prev = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_ALARM_TASK, false)
                 KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_ALARM_TASK, on)
+                // 活动执行总开关与本开关同开同关：签到等写操作只随用户显式开启
+                com.ribbon.gateway.data.AutoTaskPrefs.setAutoActivity(context, on)
                 val applied = runCatching { ReviveAlarm.applySetting(context, on) }
                     .onFailure {
                         android.util.Log.e("WBGATEWAY", "定时唤醒：应用开关失败", it)
                     }.getOrDefault(false)
                 if (!applied) {
                     KeepAlivePrefs.setBool(context, KeepAlivePrefs.KEY_ALARM_TASK, prev)
+                    com.ribbon.gateway.data.AutoTaskPrefs.setAutoActivity(context, prev)
                 }
                 onVersionBump()
                 stToast(
@@ -241,8 +245,7 @@ private fun KaSwitchGroup(
             },
         )
         StRowGap()
-        // 2026-11-26 用户报「修开机自启，卡片重叠」：原来是独立 WbCard 紧贴上一张卡（无间距→视觉重叠），
-        // 且只有说明没有开关。改成组内 StSwitchRow，BootReceiver 读同一个键。
+        // 开机自启开关：BootReceiver 读同一个键
         StSwitchRow(
             title = "开机自启",
             hint = "重启手机后自动恢复网关",

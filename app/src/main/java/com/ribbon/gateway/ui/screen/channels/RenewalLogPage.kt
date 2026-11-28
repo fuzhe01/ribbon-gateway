@@ -498,13 +498,12 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                         onCheckedChange = { on ->
                             wakeRenewOn = on
                             KeepAlivePrefs.setChannelWakeRenew(appContext, channelId, on)
-                            if (on) {
-                                runCatching {
-                                    com.ribbon.gateway.ReviveAlarm.ensureScheduled(appContext)
-                                }.onFailure {
-                                    android.util.Log.e(
-                                        "WBGATEWAY", "续期日志：排唤醒失败", it)
-                                }
+                            // 开：排闹钟；关：重估，全都不需要时闹钟停链
+                            runCatching {
+                                com.ribbon.gateway.ReviveAlarm.ensureScheduled(appContext)
+                            }.onFailure {
+                                android.util.Log.e(
+                                    "WBGATEWAY", "续期日志：排唤醒失败", it)
                             }
                             chToast(
                                 appContext,

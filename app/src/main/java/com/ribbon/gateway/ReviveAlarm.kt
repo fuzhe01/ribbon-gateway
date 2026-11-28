@@ -5,14 +5,18 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.data.AutoTaskPrefs
+import com.ribbon.gateway.data.KeepAlivePrefs
+import com.ribbon.gateway.store.AccountStore
 
 /**
- * 保活闹钟。
+ * 保活闹钟 + 后台任务执行器。
  *
  * ## 用途
- * 网关跑在手机上，系统会为了省电杀掉后台进程。
- * 用 [AlarmManager] 定时唤醒，把进程拉回来。
+ * 定时唤醒进程，按开关执行：①开了「后台唤醒续期」的渠道补续期；
+ * ②「定时唤醒活动任务」开着时跑自动签到。顺带把网关拉起来。
  *
  * ## 为什么用 setExactAndAllowWhileIdle
  * - `setExact` 在 Doze 模式下会被推迟到维护窗口，可能几小时才响
@@ -25,28 +29,48 @@ import com.ribbon.gateway.core.RLog
 object ReviveAlarm {
 
     private const val REQUEST_CODE = 0x52495645  // "RIVE"
-    private const val INTERVAL_MS = 15 * 60 * 1000L  // 15 分钟
-
     private const val ACTION_REVIVE = "com.ribbon.gateway.action.REVIVE"
 
+    /** 单轮任务最长运行时间；到点中断工作线程。 */
+    private const val MAX_RUN_MS = 10 * 60 * 1000L
+
+    /** 上一轮是否仍在执行。 */
+    private val running = java.util.concurrent.atomic.AtomicBoolean(false)
+
     /**
-     * 开启/关闭保活。
+     * 开启/关闭「定时唤醒活动任务」。
+     * 关时若还有渠道需要唤醒续期，闹钟保留（只跑续期不跑活动）。
      *
      * @return 是否真的生效（权限不足时返回 false）
      */
     fun applySetting(ctx: Context, enabled: Boolean): Boolean {
-        return if (enabled) ensureScheduled(ctx) else cancel(ctx)
+        if (enabled) return ensureScheduled(ctx)
+        val needWakeRenew = runCatching {
+            KeepAlivePrefs.anyChannelWakeRenewOn(ctx)
+        }.getOrDefault(false)
+        if (needWakeRenew) return ensureScheduled(ctx)
+        return cancel(ctx)
     }
 
-    /** 确保闹钟已排上。已排过会重排（覆盖旧闹钟，不会叠加）。 */
+    /**
+     * 按需排闹钟：活动任务或任一渠道唤醒续期需要时才排，都不需要则取消。
+     * 间隔读 AutoTaskPrefs.intervalMinutes。已排过会重排（覆盖旧闹钟）。
+     */
     fun ensureScheduled(ctx: Context): Boolean {
+        if (!needAnything(ctx)) {
+            cancel(ctx)
+            RLog.i("ReviveAlarm", "活动任务与唤醒续期都不需要，闹钟已取消")
+            return true
+        }
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
         if (am == null) {
             RLog.w("ReviveAlarm", "取不到 AlarmManager")
             return false
         }
         val pi = pendingIntent(ctx)
-        val triggerAt = System.currentTimeMillis() + INTERVAL_MS
+        val intervalMs = runCatching { AutoTaskPrefs.intervalMinutes(ctx) }
+            .getOrDefault(AutoTaskPrefs.INTERVAL_DEFAULT_MIN) * 60_000L
+        val triggerAt = System.currentTimeMillis() + intervalMs
 
         return runCatching {
             if (canScheduleExact(am)) {
@@ -55,12 +79,20 @@ object ReviveAlarm {
                 // 没精确闹钟权限：降级。不精确但至少能穿透 Doze
                 am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
             }
-            RLog.i("ReviveAlarm", "保活闹钟已排：${INTERVAL_MS / 60000} 分钟后")
+            AutoTaskPrefs.setNextWakeAt(ctx, triggerAt)
+            RLog.i("ReviveAlarm", "保活闹钟已排：${intervalMs / 60000} 分钟后")
             true
         }.getOrElse { e ->
             RLog.e("ReviveAlarm", "排闹钟失败", e)
             false
         }
+    }
+
+    /** 启动/开机恢复：闹钟开关或任一渠道唤醒续期开着就重排。 */
+    fun restoreIfEnabled(ctx: Context) {
+        val alarmOn = KeepAlivePrefs.getBool(ctx, KeepAlivePrefs.KEY_ALARM_TASK, false)
+        val wakeRenewOn = runCatching { KeepAlivePrefs.anyChannelWakeRenewOn(ctx) }.getOrDefault(false)
+        if (alarmOn || wakeRenewOn) ensureScheduled(ctx)
     }
 
     /** 取消保活闹钟。 */
@@ -69,6 +101,7 @@ object ReviveAlarm {
             ?: return false
         return runCatching {
             am.cancel(pendingIntent(ctx))
+            AutoTaskPrefs.clearNextWakeAt(ctx)
             RLog.i("ReviveAlarm", "保活闹钟已取消")
             true
         }.getOrElse { false }
@@ -76,8 +109,13 @@ object ReviveAlarm {
 
     /** 是否已排上（无法直接查，只能靠 SharedPreferences 记录）。 */
     fun isScheduled(ctx: Context): Boolean =
-        ctx.getSharedPreferences("revive_alarm", Context.MODE_PRIVATE)
-            .getBoolean("scheduled", false)
+        AutoTaskPrefs.nextWakeAt(ctx) > System.currentTimeMillis()
+
+    private fun needAnything(ctx: Context): Boolean = runCatching {
+        (AutoTaskPrefs.isAutoActivityOn(ctx) &&
+            KeepAlivePrefs.getBool(ctx, KeepAlivePrefs.KEY_ALARM_TASK, false)) ||
+            KeepAlivePrefs.anyChannelWakeRenewOn(ctx)
+    }.getOrDefault(false)
 
     private fun pendingIntent(ctx: Context): PendingIntent {
         val intent = Intent(ctx, ReviveReceiver::class.java).apply {
@@ -103,21 +141,111 @@ object ReviveAlarm {
             true
         }
 
-    /** 闹钟触发时的动作：把网关拉起来。 */
-    fun onAlarmFired(ctx: Context) {
-        RLog.i("ReviveAlarm", "闹钟触发，检查网关状态")
-        // lateinit 未注入时直接读会抛 UninitializedPropertyAccessException，
-        // 而闹钟可能在 App.onCreate 之前就响（进程被杀了重建）
-        val running = runCatching {
+    /**
+     * 闹钟触发：拉起网关，然后在工作线程里按开关跑续期与自动活动。
+     * [pending] 是 goAsync 的凭据，任务收口时 finish。
+     */
+    fun onAlarmFired(ctx: Context, pending: android.content.BroadcastReceiver.PendingResult? = null) {
+        val app = ctx.applicationContext
+        runCatching { AutoTaskPrefs.markTick(app) }
+        RLog.i("ReviveAlarm", "闹钟触发")
+
+        val needActivity = runCatching {
+            AutoTaskPrefs.isAutoActivityOn(app) &&
+                KeepAlivePrefs.getBool(app, KeepAlivePrefs.KEY_ALARM_TASK, false)
+        }.getOrDefault(false)
+        val needWakeRenew = runCatching {
+            KeepAlivePrefs.anyChannelWakeRenewOn(app)
+        }.getOrDefault(false)
+        if (!needActivity && !needWakeRenew) {
+            // 开关全关：停链，不再重排
+            cancel(app)
+            runCatching { pending?.finish() }
+            return
+        }
+
+        // 拉起网关。lateinit 未注入时直接读会抛，闹钟可能在 App.onCreate 之前就响
+        val gatewayRunning = runCatching {
             GatewayService.runtime.isRunning || GatewayService.runtime.isStarting
         }.getOrDefault(false)
-
-        if (!running) {
-            runCatching { GatewayService.start(ctx) }
+        if (!gatewayRunning) {
+            runCatching { GatewayService.start(app) }
                 .onFailure { RLog.e("ReviveAlarm", "拉活失败", it) }
         }
-        // 重排下一次
-        ensureScheduled(ctx)
+
+        if (!running.compareAndSet(false, true)) {
+            RLog.w("ReviveAlarm", "上一轮仍在执行，本轮跳过")
+            ensureScheduled(app)
+            runCatching { pending?.finish() }
+            return
+        }
+
+        val finished = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun finishOnce() {
+            if (finished.compareAndSet(false, true)) {
+                runCatching { pending?.finish() }
+            }
+        }
+
+        // goAsync 的广播窗口约 10 秒：到点先 finish，工作线程继续跑
+        val watchdog = android.os.Handler(android.os.Looper.getMainLooper())
+        watchdog.postDelayed({ finishOnce() }, 9_000L)
+
+        val cpuLock = runCatching {
+            (app.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ribbon:revive")
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire(MAX_RUN_MS + 60_000L)
+                }
+        }.onFailure {
+            RLog.w("ReviveAlarm", "获取唤醒锁失败: ${it.message}")
+        }.getOrNull()
+
+        val worker = Thread {
+            try {
+                if (needWakeRenew) {
+                    runCatching { AccountStore.get(app).renewWakeDueBlocking() }
+                        .onFailure { RLog.e("ReviveAlarm", "后台续期失败", it) }
+                }
+                if (needActivity) {
+                    runCatching {
+                        val s = AccountStore.get(app).checkinAllBlocking(skipCheckedInToday = true)
+                        if (s.total > 0) {
+                            val line = "定时唤醒：签到 " + s.total + " 个号，新领 " + s.claimed +
+                                "，已签 " + s.already + "，失败 " + s.failed
+                            AutoTaskPrefs.recordRuns(app, listOf(line))
+                        }
+                    }.onFailure { RLog.e("ReviveAlarm", "自动活动执行失败", it) }
+                }
+            } finally {
+                watchdog.removeCallbacksAndMessages(null)
+                runCatching { cpuLock?.takeIf { it.isHeld }?.release() }
+                finishOnce()
+                running.set(false)
+                // 重排下一次；开关全关时 ensureScheduled 内部会停链
+                ensureScheduled(app)
+            }
+        }.apply { isDaemon = true; name = "ribbon-revive" }
+
+        // 超长兜底：到点中断工作线程并释放运行标记
+        watchdog.postDelayed({
+            if (running.get()) {
+                worker.interrupt()
+                running.set(false)
+            }
+        }, MAX_RUN_MS)
+
+        try {
+            worker.start()
+        } catch (t: Throwable) {
+            watchdog.removeCallbacksAndMessages(null)
+            runCatching { cpuLock?.takeIf { it.isHeld }?.release() }
+            finishOnce()
+            running.set(false)
+            ensureScheduled(app)
+            RLog.e("ReviveAlarm", "工作线程启动失败", t)
+        }
     }
 }
 
@@ -130,6 +258,7 @@ object ReviveAlarm {
 class ReviveReceiver : android.content.BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != "com.ribbon.gateway.action.REVIVE") return
-        ReviveAlarm.onAlarmFired(context.applicationContext)
+        val pending = runCatching { goAsync() }.getOrNull()
+        ReviveAlarm.onAlarmFired(context.applicationContext, pending)
     }
 }
