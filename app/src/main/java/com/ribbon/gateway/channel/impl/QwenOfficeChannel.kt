@@ -65,7 +65,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     /** 复用 ic_ch_qwen：本渠道与共用图标的那个是同一产品的不同区服。 */
     override val iconName = "ic_ch_qwen"
     override val displayName = "千问办公"
-    override val vendor = "阿里 · 千问办公"
+    override val vendor = "阿里"
     override val brandColor = 0xFF008F3A
 
     /** 登录方式：网页授权捕获 JWT（旧项目 QianwenOfficeClient:28 声明 OAUTH）。 */

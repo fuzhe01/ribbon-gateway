@@ -59,8 +59,8 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     /** 复用 ic_ch_qoder：本渠道与共用图标的那个是同一产品的不同区服。 */
     override val iconName = "ic_ch_qoder"
-    override val displayName = "Qoder 国内版"
-    override val vendor = "阿里云"
+    override val displayName = "Qoder"
+    override val vendor = "阿里云 · 国内"
     override val brandColor = 0xFF7A6CF0
     /** OAuth 登录：SSO 授权页授权后回调 `qoder-mobile://sso/callback` 换票。 */
     override val loginKind = Channel.LoginKind.OAUTH

@@ -61,8 +61,8 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     )
 
     override val id = "autoclaw"
-    override val displayName = "AutoClaw 国际"
-    override val vendor = "智谱 · OpenClaw"
+    override val displayName = "AutoClaw"
+    override val vendor = "智谱 · 国际"
     override val brandColor = 0xFFFC5D1E
     // 短信登录：旧项目 AutoClawClient.kt:46 声明 SMS，实现在 :713 / :739。
     override val loginKind = Channel.LoginKind.SMS

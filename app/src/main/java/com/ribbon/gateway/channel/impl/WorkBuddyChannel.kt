@@ -60,8 +60,8 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     )
 
     override val id = "buddy"
-    override val displayName = "WorkBuddy 国内版"
-    override val vendor = "腾讯"
+    override val displayName = "WorkBuddy"
+    override val vendor = "腾讯 · 国内"
     override val brandColor = 0xFF0A7AFF
 
     /** 登录走 [BuddyLogin] 的授权 state + 轮询换票流程。 */

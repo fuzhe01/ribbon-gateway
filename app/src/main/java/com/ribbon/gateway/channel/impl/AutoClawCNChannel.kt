@@ -53,8 +53,8 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
 
     /** 复用 ic_ch_autoclaw：本渠道与共用图标的那个是同一产品的不同区服。 */
     override val iconName = "ic_ch_autoclaw"
-    override val displayName = "AutoClaw 国内"
-    override val vendor = "智谱 · OpenClaw"
+    override val displayName = "AutoClaw"
+    override val vendor = "智谱 · 国内"
     override val brandColor = 0xFF60A5FA
     // 旧项目 AutoClawClient.kt:46 loginKind = SMS，sendSmsCode/smsLogin 在 :713/:739。
     override val loginKind = Channel.LoginKind.SMS

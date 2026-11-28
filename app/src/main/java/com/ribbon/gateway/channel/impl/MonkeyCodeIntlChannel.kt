@@ -54,9 +54,9 @@ object MonkeyCodeIntlChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     /** 复用 ic_ch_monkeycode：本渠道与共用图标的那个是同一产品的不同区服。 */
     override val iconName = "ic_ch_monkeycode"
-    override val displayName = "MonkeyCode 国际"
+    override val displayName = "MonkeyCode"
     override val region = Channel.Region.INTL
-    override val vendor = "MonkeyCode · 国际"
+    override val vendor = "MonkeyCode 团队 · 国际"
     override val brandColor = 0xFF9B7CFF
 
     /** 网页登录。凭据是国际站自己的会话 cookie，登录后换网关 Key。 */

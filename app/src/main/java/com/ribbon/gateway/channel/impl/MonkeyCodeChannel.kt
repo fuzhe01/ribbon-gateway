@@ -55,7 +55,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
 
     override val id = "monkeycode"
     override val displayName = "MonkeyCode"
-    override val vendor = "MonkeyCode · 国内"
+    override val vendor = "MonkeyCode 团队 · 国内"
     override val brandColor = 0xFF7B5CFF
 
     /** 网页会话 cookie 名，平台只认它，不认网关 API Key。 */

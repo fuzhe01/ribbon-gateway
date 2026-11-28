@@ -88,16 +88,15 @@ internal fun ChannelAvatar(channel: Channel, size: Dp = WbTheme.dimens.iconBox) 
         modifier = Modifier
             .size(size)
             .clip(shape)
-            .background(if (resId != 0) tint.copy(alpha = 0.12f) else tint),
+            .background(if (resId != 0) Color.Transparent else tint),
         contentAlignment = Alignment.Center,
     ) {
         if (resId != 0) {
+            // 原图铺满圆角容器：不加底色、不内缩
             Image(
                 painter = painterResource(id = resId),
                 contentDescription = channel.displayName,
-                modifier = Modifier
-                    .size(size)
-                    .padding(WbTheme.dimens.xs),
+                modifier = Modifier.size(size),
                 contentScale = ContentScale.Fit,
             )
         } else {

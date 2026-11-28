@@ -64,8 +64,8 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     )
 
     override val id = "qoder"
-    override val displayName = "Qoder 国际版"
-    override val vendor = "阿里云"
+    override val displayName = "Qoder"
+    override val vendor = "阿里云 · 国际"
     override val brandColor = 0xFF3B82F6
     /** OAuth 登录：SSO 授权页授权后回调 `qoder-mobile://sso/callback` 换票。 */
     override val loginKind = Channel.LoginKind.OAUTH
