@@ -4,17 +4,8 @@ import java.util.concurrent.ConcurrentHashMap
 import com.ribbon.gateway.core.TimeSource
 
 /**
- * 渠道最近一次错误记录。
- *
- * ## 用途
- * 界面上每个账号/渠道旁边显示「上次额度查询失败：HTTP 403」这类提示。
- * 与 [RLog][com.ribbon.gateway.core.RLog] 的分工：
- * - RLog 是**时间序列**日志，全量、按时间排、会落盘
- * - 这里是**最新快照**，每个 (provider, uid, 分类) 只保留最后一条
- *
- * ## 为什么需要两份
- * 日志页要看「发生过什么」，卡片要看「现在什么状态」。
- * 从日志里现捞最新一条不是不行，但要反向扫描 + 解析，每帧都做太贵。
+ * 渠道错误最新快照：每个 (provider, uid, 分类) 只保留最后一条，供卡片显示当前状态；
+ * 时间序列全量日志在 RLog。
  */
 object ChannelErrors {
 

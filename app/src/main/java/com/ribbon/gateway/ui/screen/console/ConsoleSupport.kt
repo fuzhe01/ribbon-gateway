@@ -465,7 +465,7 @@ internal fun CcMissingAccountsDialog(
                     color = tokens.accent,
                     weight = FontWeight.SemiBold,
                     modifier = Modifier
-                        // 热区≥44dp：heightIn 在 clickable 之前（原 label18+padding16=34dp 不足）。
+                        // 热区≥44dp：heightIn 在 clickable 之前。
                         .heightIn(min = tokens.touchMin)
                         .clip(RoundedCornerShape(tokens.radiusButton))
                         .clickable(

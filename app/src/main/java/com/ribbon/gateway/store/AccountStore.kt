@@ -379,7 +379,12 @@ class AccountStore(
                 val renewed = renewOne(acc)
                 if (renewed != null) {
                     // 用新凭据的到期时间武装下一次
-                    s.arm(key, renewed.expiresAtMs)
+                    s.arm(
+                        key, renewed.expiresAtMs,
+                        issuedAtMs = renewed.issuedAtMs,
+                        refreshExpiresAtMs = renewed.refreshExpiresAtMs,
+                        policy = policyOf(renewed.provider),
+                    )
                 }
             },
             onError = { key, err ->
@@ -398,7 +403,12 @@ class AccountStore(
         for (acc in pool.all()) {
             if (!canRenew(acc)) continue
             if (acc.expiresAtMs <= 0) continue
-            s.arm(acc.provider + "/" + acc.uid, acc.expiresAtMs)
+            s.arm(
+                acc.provider + "/" + acc.uid, acc.expiresAtMs,
+                issuedAtMs = acc.issuedAtMs,
+                refreshExpiresAtMs = acc.refreshExpiresAtMs,
+                policy = policyOf(acc.provider),
+            )
             armed++
         }
         return armed
@@ -425,8 +435,17 @@ class AccountStore(
         val s = scheduler ?: return
         if (!canRenew(acc)) return
         if (acc.expiresAtMs <= 0) return
-        s.arm(acc.provider + "/" + acc.uid, acc.expiresAtMs)
+        s.arm(
+            acc.provider + "/" + acc.uid, acc.expiresAtMs,
+            issuedAtMs = acc.issuedAtMs,
+            refreshExpiresAtMs = acc.refreshExpiresAtMs,
+            policy = policyOf(acc.provider),
+        )
     }
+
+    /** 渠道续期策略；未注册渠道返回 null（调度器退回默认提前量）。 */
+    private fun policyOf(provider: String): com.ribbon.gateway.channel.RefreshCapability? =
+        com.ribbon.gateway.channel.ChannelRegistry.byId(provider)?.refreshPolicy()
 
     /** 闹钟唤醒补续期：开了「后台唤醒续期」的渠道里，进入到期窗口的账号逐个续。返回成功数。 */
     fun renewWakeDueBlocking(): Int {
@@ -436,7 +455,12 @@ class AccountStore(
         for (acc in pool.all()) {
             if (!canRenew(acc)) continue
             if (!com.ribbon.gateway.data.KeepAlivePrefs.channelWakeRenewOn(ctx, acc.provider)) continue
-            if (!com.ribbon.gateway.core.shouldRefreshNow(acc.expiresAtMs, now)) continue
+            if (!com.ribbon.gateway.core.shouldRefreshNow(
+                    acc.expiresAtMs, now,
+                    issuedAtMs = acc.issuedAtMs,
+                    refreshExpiresAtMs = acc.refreshExpiresAtMs,
+                    policy = policyOf(acc.provider),
+                )) continue
             val key = acc.provider + "/" + acc.uid
             val last = wakeRenewAttemptAt[key] ?: 0L
             if (now - last < WAKE_RENEW_COOLDOWN_MS) continue

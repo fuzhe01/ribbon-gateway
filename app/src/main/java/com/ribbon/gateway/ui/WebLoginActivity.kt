@@ -42,19 +42,8 @@ class WebLoginActivity : android.app.Activity() {
         const val EXTRA_SSO_HOP_HOST = "sso_hop_host"
 
         /**
-         * 上游中转 URL 里**代表凭据**的查询键（逗号分隔）；空 = 中转一律放行。
-         *
-         * 为什么需要：上游中转页（TRAE 的 `www.trae.cn/sso-callback`）通常只带一个
-         * 给**服务端**消费的 `code`，拦下会把两段式跳转卡死，所以必须放行。
-         * 但中转也**可能**直接带回 `refreshToken` / `data` / `userJwt`
-         * （`buildCallbackUrl(base,{data:…, refreshToken:…, userJwt:…})`）——
-         * 那种情况如果还放行，票就随中转页一起丢了，页面永远停在「认证中…」。
-         *
-         * 所以判据不是「是不是中转」，而是「中转里有没有票」：
-         *   · 没有这些键 → 放行，让中转自己跳回去（原语义不变）
-         *   · 有这些键   → 拦下交付，由调用方用渠道自己的解析器取票
-         *
-         * 默认空 = 其它渠道完全维持原有行为。
+         * 上游中转 URL 里代表凭据的查询键（逗号分隔）；空 = 中转一律放行。
+         * 判据是「中转里有没有票」：无这些键放行让中转跳回，有则拦下交付调用方解析。
          */
         const val EXTRA_SSO_TICKET_KEYS = "sso_ticket_keys"
 
@@ -2013,6 +2002,11 @@ class WebLoginActivity : android.app.Activity() {
             // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
             "xiaohuanxiong.com" to listOf(
                 "xiaohuanxiong.com", "www.xiaohuanxiong.com", "api.xiaohuanxiong.com",
+            ),
+            // 麦吉：网页在 www.letsmagic.cn，业务在 openapi / i-magic-service
+            "letsmagic.cn" to listOf(
+                "www.letsmagic.cn", "openapi.letsmagic.cn",
+                "i-magic-service.letsmagic.cn", "letsmagic.cn",
             ),
         )
         RELATED_HOSTS[rootDomain]?.forEach { h -> hosts.add("https://$h") }

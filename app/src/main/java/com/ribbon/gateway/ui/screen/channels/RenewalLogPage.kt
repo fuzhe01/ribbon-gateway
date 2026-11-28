@@ -143,12 +143,11 @@ private fun nextRenewSummary(
         }
     }
     if (policy.mode == com.ribbon.gateway.channel.RefreshCapability.RefreshMode.FIXED) {
-        // FIXED 两条路径：wake 开按寿命一成提前续（fixedGraceMs）；wake 关只剩到期时刻续。
-        // life 求法与 ROLLING 分支同源：issuedAtMs → jwtIatMs → policy.lifespanMs。
+        // FIXED：App 内定时器与闹钟都按寿命一成提前续（fixedGraceMs），
+        // wake 开关只决定闹钟这条入口是否存在，不改变定时器的触发时点。
         val at = list.mapNotNull { a ->
             val exp = a.expiresAtMs
             if (exp <= 0) return@mapNotNull null
-            if (!wakeOn) return@mapNotNull exp
             val issued = a.issuedAtMs.takeIf { it > 0 && it < exp }
                 ?: jwtIatMs(a.accessToken).takeIf { it > 0 && it < exp }
             val life = if (issued != null) exp - issued else policy.lifespanMs
@@ -157,8 +156,7 @@ private fun nextRenewSummary(
         if (at.isEmpty()) return "下次续期：全部已到续期点，等下一轮定时续期"
         val inMin = (at.first() - now) / 60_000L
         val rest = at.size - 1
-        // wake 开提示两条路径；wake 关如实说到期才续
-        val tail = if (wakeOn) " · 闹钟提前续，到点定时器还会再试" else " · 到期时定时器续"
+        val tail = if (wakeOn) " · 定时器到点续，闹钟唤醒也会补续" else " · 定时器到点续"
         val head = if (rest <= 0) "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后"
         else "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后，另有 " + rest + " 个随后"
         return head + tail

@@ -11,19 +11,9 @@ import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * 千问办公的 cosy 协议编码器。
- *
- * ## 这套东西做什么
- * 阿里系客户端（Qoder Work / 千问办公）不发普通 JSON，而是：
- * 1. **自定义 base64 变体**编码请求体（倒序字母表 + 每 3 段重排）
- * 2. 把用户身份 AES 加密后 **RSA 包装密钥**
- * 3. 用 MD5 对「载荷 + 密钥 + 时间戳 + body + 路径」签名
- * 4. 塞进 `Authorization: Bearer COSY.<payload>.<sig>`
- *
- * ## 为什么要照抄而不是简化
- * 服务端会逐项校验：字母表不对 → body 解不出来；时间戳偏差过大 → 拒绝；
- * 签名串的字段顺序不对 → 签名不匹配。这不是「可选装饰」，
- * 每一处都参与校验，少一样就是 401 或业务码 101。
+ * 千问办公 cosy 协议编码器：自定义 base64 变体编码请求体（倒序字母表 + 每 3 段重排）、
+ * 用户身份 AES 加密后 RSA 包装密钥、MD5 签「载荷+密钥+时间戳+body+路径」，
+ * 输出 Authorization: Bearer COSY.<payload>.<sig>。服务端逐项校验，字段顺序与字母表固定。
  */
 object QwenworkCosy {
 
@@ -39,12 +29,7 @@ object QwenworkCosy {
     /** Web 端 UA。访问 /user/info 这类网页端点时用。 */
     val WEB_UA: String get() = "qoderwork/" + APP_VERSION
 
-    /**
-     * 自定义 base64 字母表。
-     *
-     * 与标准 base64 的字符集完全不同 —— 顺序也被打乱过。
-     * 用它编码的 body 只有同样用这张表的解码器能读。
-     */
+    /** 自定义 base64 字母表（顺序打乱，编解码双方共用）。 */
     private const val ALPHABET =
         "_doRTgHZBKcGVjlvpC,@aFSx#DPuNJme&i*MzLOEn)sUrthbf%Y^w.(kIQyXqWA!"
 

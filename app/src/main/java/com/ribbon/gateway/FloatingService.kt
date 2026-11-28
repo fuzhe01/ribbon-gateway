@@ -16,41 +16,10 @@ import android.widget.FrameLayout
 import com.ribbon.gateway.core.RLog
 
 /**
- * 隐形悬浮窗保活服务。
- *
- * ## 为什么需要真悬浮窗
- * Android 的进程优先级（oom_adj）由系统按「有没有可见窗口」判定：
- * - 只有前台服务 → `FOREGROUND_APP`，息屏后仍可能被回收
- * - **有可见 Window** → 优先级再提一档，且系统认为「用户正在看」，
- *   内存紧张时最后才杀
- *
- * 所以真悬浮窗比纯前台服务更能抗清理。代价是要 `SYSTEM_ALERT_WINDOW` 权限。
- *
- * ## 「不可见」怎么做到（三重保证）
- * 创建 **1×1 像素、alpha=0、不可触摸** 的 overlay：
- * - **1×1 像素**：`MATCH_PARENT` 会让系统判定为大窗口，可能触发遮挡检测；1×1 不会
- * - **`alpha = 0f`**：WindowManager 层面的不透明度，0 意味着完全不绘制。
- *   比「负坐标移出屏幕」可靠 —— 负坐标在部分 ROM 上会被钳到 0，
- *   1×1 就落在左上角（几乎不可见但不是真不可见）
- * - **`FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE`**：不拦触摸、不抢焦点
- *
- * 系统仍然认为「这个 App 有一个可见窗口」，从而提升进程优先级。
- *
- * ## 隐形的物理极限（重要）
- * 即使做到上面三点，`TYPE_APPLICATION_OVERLAY` 窗口**仍然会被**
- * 无障碍服务和屏幕录制检测到 —— 任何 overlay 都会出现在 `dumpsys window` 里。
- * 这是 Android 的物理边界，不存在「完全感知不到」的 overlay。
- * 能做到的是「肉眼和触摸感知不到」，做不到「系统层面不可见」。
- *
- * ## 权限（两层）
- * 1. **AOSP 层**：`SYSTEM_ALERT_WINDOW`，用 `Settings.canDrawOverlays` 检查
- * 2. **国产 ROM 层**：各厂商额外限制，AOSP API 查不到
- *    - 小米 HyperOS：「显示悬浮窗」+「后台弹出界面」
- *    - 华为 EMUI/HarmonyOS：「悬浮窗」+「应用启动管理」
- *    - OPPO/vivo：ColorOS/OriginOS 的「悬浮窗」+「自启动」
- *
- * 任一层缺失时**降级为纯前台服务** —— 网关能跑，只是抗清理弱一档。
- * 降级语义是有意的：保活失败不该让 App 不可用。
+ * 隐形悬浮窗保活服务：1×1 像素、alpha=0、不可触摸的 overlay，
+ * 让系统按「有可见窗口」提升进程优先级。需 SYSTEM_ALERT_WINDOW 权限
+ * （国产 ROM 另有悬浮窗/自启动限制）；任一层缺失降级为纯前台服务。
+ * overlay 仍可被无障碍与 dumpsys window 检测到，只保证肉眼与触摸不可感知。
  */
 class FloatingService : Service() {
 

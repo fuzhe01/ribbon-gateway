@@ -27,14 +27,8 @@ import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.screen.logs.formatTokens
 
 /**
- * 设置 → 每日日志。
- *
- * 数字全部来自真实文件：今天读内存累加，历史读 daily/<day>.json，占用是目录实测。
- *
- * 布局刻意只用 StSection + StRow：
- * 之前把 StMetricRow（自带卡片）塞进 StSection（本身也是卡片），
- * 屏幕上就是卡套卡的一圈黑框；清空按钮用 Danger 实心红又占满整行，
- * 一个低频操作抢走了整页的视觉重心。现在数字走行内并排，按钮走 Secondary。
+ * 设置 → 每日日志：今天读内存累加，历史读 daily/<day>.json，占用按目录统计。
+ * 布局用 StSection + StRow，数字行内并排，清空按钮 Secondary。
  */
 @Composable
 internal fun DailyLogPage(onBack: () -> Unit) {
@@ -57,8 +51,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
         onBack = onBack,
     ) {
         StSection(title = "今天") {
-            // 2x2 而不是一行四格：253.2M 这种五六个字符的值在一行四格里
-            // 会被挤出屏幕右缘（实测 390dp 屏直接截断）。
+            // 2x2 布局，长数值在一行四格里会溢出窄屏
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -66,7 +59,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(StSpace.lg),
             ) {
                 InlineStat(
-                    // 与成功率分母一致：显示有结果的请求数（ok+failed），中止不计入，同屏算得通。
+                    // 有效请求 = ok+failed，与成功率分母一致
                     label = "有效请求",
                     value = (today.ok + today.failed).toString(),
                     modifier = Modifier.weight(1f),

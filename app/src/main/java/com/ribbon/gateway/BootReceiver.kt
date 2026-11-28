@@ -6,20 +6,9 @@ import android.content.Intent
 import com.ribbon.gateway.core.RLog
 
 /**
- * 开机自启接收器。
- *
- * ## 用途
- * 手机重启后把网关和保活拉起来。没有它的话，用户每次重启都要手动开一次 App。
- *
- * ## 开关判定
- * - `KEY_BOOT_START`：用户是否允许开机自启（总闸）
- * - `KEY_FLOATING`：开着才恢复网关 + 悬浮保活
- * - `KEY_ALARM_TASK` / 任一渠道唤醒续期：开着就恢复闹钟，与悬浮开关无关
- *
- * ## Android 限制
- * `BOOT_COMPLETED` 广播在部分国产 ROM 上默认被拦（需要在
- * 「自启动管理」里手动放行），而且 App 被用户「强行停止」后
- * 在下次手动启动前收不到任何广播。这是系统行为，无法绕过。
+ * 开机自启接收器：重启后按开关恢复网关、悬浮保活与闹钟。
+ * KEY_BOOT_START 总闸；KEY_FLOATING 控网关+悬浮；KEY_ALARM_TASK / 渠道唤醒续期控闹钟。
+ * BOOT_COMPLETED 在部分 ROM 需「自启动管理」放行；强行停止后收不到广播。
  */
 class BootReceiver : BroadcastReceiver() {
 

@@ -16,30 +16,13 @@ import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 /**
- * DPoP（Demonstrating Proof-of-Possession）JWS 签名。
- *
- * ## DPoP 是什么
- * 一种 OAuth 2.0 的持有证明机制：客户端用私钥签一个 JWT，
- * 服务端用 JWT 头里带的公钥验签，证明「这个请求确实来自持有私钥的客户端」。
- * 防止 refresh_token 被窃取后重放。
- *
- * ## JWT 结构
- * - Header：`{"alg":"ES256","typ":"dpop+jwt","jwk":{公钥 JWK}}`
- * - Payload：`{"htm":"POST","htu":"<tokenURL>","iat":<秒>,"jti":"<随机hex>"}`
- * - 签名：ES256（ECDSA P-256 + SHA-256）
- *
- * ## 为什么不用 JWT 库
- * 项目没有 JWT 依赖，且 DPoP 的 payload 只有 4 个字段，
- * 手工拼 base64url 比引一个库更轻。
+ * DPoP（OAuth 2.0 持有证明）JWS 签名，手工拼 base64url。
+ * Header {alg:ES256, typ:dpop+jwt, jwk:公钥}；
+ * Payload {htm, htu, iat, jti}；签名 ES256（ECDSA P-256 + SHA-256）。
  */
 object DPop {
 
-    /**
-     * DPoP 密钥对（P-256）。
-     *
-     * 登录时生成，之后一直用同一对密钥续期 ——
-     * 换密钥会让服务端认不出是同一客户端。
-     */
+    /** DPoP 密钥对（P-256）：登录时生成，续期复用同一对密钥。 */
     data class KeyPairJwk(
         val keyPair: KeyPair,
         /** 私钥 JWK（JSON 字符串），持久化用。 */
@@ -177,17 +160,9 @@ object DPop {
 }
 
 /**
- * 华为云 STS OAuth 2.0 续期。
- *
- * ## 端点
- * `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens`
- *
- * ## 关键约束（实测）
- * 1. **body 是 form-urlencoded**，不是 JSON
- * 2. **必须带 DPoP 头**（JWT 签名）
- * 3. **refresh_token 一次性**：用掉就作废，新值必须立即持久化
- * 4. 特定错误码是终态（`invalid_grant` / `ExpiredRefreshToken` / `STS5.1806`），
- *    重试一万次也没用
+ * 华为云 STS OAuth 2.0 续期：POST /v1/oauth2/tokens，form-urlencoded body + DPoP 头。
+ * refresh_token 一次性，新值须立即持久化；invalid_grant / ExpiredRefreshToken /
+ * STS5.1806 为终态错误，不重试。
  */
 object HuaweiSts {
 
@@ -207,10 +182,7 @@ object HuaweiSts {
     class TokenExpired(message: String) : Exception(message)
 
     /**
-     * 用 refresh_token 换新凭据。
-     *
-     * @param dpop DPoP 密钥对（登录时生成，续期时复用）
-     * @param provider 渠道 id。保留参数以兼容旧调用。
+     * 用 refresh_token 换新凭据。dpop 为登录时生成的密钥对，续期复用。
      * @throws TokenExpired refresh_token 已失效（不重试）
      * @throws java.io.IOException 网络层失败（可重试）
      */

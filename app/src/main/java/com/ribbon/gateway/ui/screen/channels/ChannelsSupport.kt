@@ -681,8 +681,7 @@ internal fun chDate(ms: Long): String = runCatching {
 
 internal fun chExpiry(acc: Account, now: Long): String {
     if (acc.expiresAtMs <= 0) {
-        // 到期时间未知也要给提示，不能什么都不显示：
-        // 两种情况分开说清：token 不是 JWT（拿不到 exp）vs 是 JWT 但没解出来。
+        // 到期时间未知：区分「非 JWT 拿不到 exp」与「JWT 未解出」
         val raw = acc.accessToken.trim().removePrefix("Bearer ").removePrefix("bearer ")
         val looksJwt = raw.startsWith("eyJ") && raw.count { it == '.' } == 2
         return when {
@@ -692,12 +691,7 @@ internal fun chExpiry(acc: Account, now: Long): String {
     }
     val remain = acc.expiresAtMs - now
     val min = remain / 60_000
-    // 自动续期是否会在过期前把凭据换掉。显示成「X 后过期（将自动续期）」
-    // 而不是只报时间：用户看到「5 分钟后过期」会以为要手动处理，
-    // 但这条路径本来就会自动换新，不说明反而造成误判。
-    // 只按「渠道支持续期 + 本机存了续期票」判断，不额外读保活开关：
-    // chExpiry 是纯函数，拿不到 Context 去读偏好设置，硬塞一个隐式依赖会让
-    // 这个函数在测试里无法调用。开关状态由调用方在文案后自己补。
+    // 自动续期判定：渠道支持续期 + 本机存了续期票（纯函数不读偏好，开关由调用方补文案）
     val willAutoRenew = channelSupportsRefresh(acc.provider) && acc.refreshToken.isNotEmpty()
     val tail = if (willAutoRenew) " · 到期前自动续期" else ""
     return when {

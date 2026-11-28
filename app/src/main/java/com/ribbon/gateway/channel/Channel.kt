@@ -99,10 +99,10 @@ interface Channel {
     val defaultModel: String get() = ""
 
     companion object {
-        /** 固定寿命渠道的续期提前量：寿命的一成，下限 60 秒。 */
+        /** 固定寿命渠道的续期提前量：寿命的一成，下限 30 分钟、上限 6 小时。 */
         fun fixedGraceMs(lifespanMs: Long): Long {
-            if (lifespanMs <= 0) return 60_000L
-            return (lifespanMs / 10).coerceAtLeast(60_000L)
+            if (lifespanMs <= 0) return 30 * 60_000L
+            return (lifespanMs / 10).coerceIn(30 * 60_000L, 6 * 3600_000L)
         }
     }
 }

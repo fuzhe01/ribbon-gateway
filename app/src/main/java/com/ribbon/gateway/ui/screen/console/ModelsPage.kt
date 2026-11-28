@@ -269,7 +269,7 @@ class ModelsPage : WbPage {
                         onClick = {
                             showProbeConfirm = false
                             val list = items?.map { it.id } ?: emptyList()
-                            // 每一条提前返回都给出可见结果，不静默退出。
+                            // 提前返回时给出可见提示
                             if (list.isEmpty()) {
                                 probeMsg = "这个渠道当前没有可校验的模型，先点「同步」拉一次清单"
                                 return@TextButton

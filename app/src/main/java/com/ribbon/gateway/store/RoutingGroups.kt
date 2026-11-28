@@ -5,14 +5,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 路由组：把多个渠道的模型串成一条链。
- *
- * ## 用途
- * 用户可以把「CodeArts 的 GLM-5.3-Flash」和「AutoClaw 的 GLM-5.3-Flash」放进同一个组，
- * 对外暴露一个 `group/测试` 的模型名。请求进来时按策略选一个成员发。
- *
- * ## 职责边界
- * 这里只存配置，解析和排序交给 [Router]。
+ * 路由组：多渠道模型串成一条链，对外暴露 group/<名> 模型名，按策略选成员。
+ * 这里只存配置，解析与排序在 Router。
  */
 data class RoutingGroup(
     val id: String,

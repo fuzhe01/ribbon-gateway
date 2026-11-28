@@ -200,11 +200,7 @@ object KeepAlivePrefs {
         sp(ctx).edit().putBoolean(key, value).apply()
     }
 
-    // ── 按渠道的保活开关 ────────────────────────────────────────────
-    //
-    // 为什么按渠道而不是全局：不同渠道的续期成本差很多 ——
-    // 有的要跑 OAuth 全流程，有的只读本地有效期。
-    // 用户可能想保 A 渠道但让 B 渠道自然过期。
+    // ── 按渠道的保活开关（各渠道续期成本不同，独立开关） ──────────────
 
     private fun channelKey(channelId: String, kind: String) = "ch/$channelId/$kind"
 
@@ -216,13 +212,7 @@ object KeepAlivePrefs {
         setBool(ctx, channelKey(channelId, "revive"), on)
     }
 
-    /**
-     * 该渠道是否开启了「唤醒时续期」。
-     *
-     * 与 [isChannelReviveOn] 的区别：
-     * - revive：后台定时续期（闹钟触发）
-     * - wakeRenew：只在用户打开 App / 屏幕亮起时补一次
-     */
+    /** 该渠道是否开启「唤醒时续期」（打开 App / 亮屏时补一次；revive 是闹钟定时续）。 */
     fun channelWakeRenewOn(ctx: Context, channelId: String): Boolean =
         getBool(ctx, channelKey(channelId, "wake_renew"), false)
 
@@ -234,18 +224,12 @@ object KeepAlivePrefs {
     fun anyChannelWakeRenewOn(ctx: Context): Boolean =
         sp(ctx).all.any { (k, v) -> k.startsWith("ch/") && k.endsWith("/wake_renew") && v == true }
 
-    /**
-     * 该渠道是否需要现在续期。
-     *
-     * 判据：开了续期保活 且 账号快过期了。
-     */
+    /** 该渠道是否需要现在续期：开了续期保活且账号快过期。 */
     fun needsWakeRenew(ctx: Context, channelId: String, anyExpiringSoon: Boolean): Boolean =
         isChannelReviveOn(ctx, channelId) && anyExpiringSoon
 }
 
-/**
- * 日期键。用本地时区，跟 UI 上显示的"今天"一致。
- */
+/** 日期键（本地时区，与 UI 的「今天」一致）。 */
 object DayKey {
     private val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
 

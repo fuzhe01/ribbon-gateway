@@ -149,9 +149,7 @@ internal fun ChannelCard(
                         maxLines = 1,
                     )
                     ChText(
-                        // 单位空串 = 未知（ZCode 可能是 MCP 次数包而非 token，。
-                        // 这里是**数值旁的单位标签**，用中性词「额度」；不能空着（用户不知这数是什么），
-                        // 也不能退回「积分」（会把 ZCode 说成积分，比原来谎报 tokens 更错）。
+                        // 单位空串 = 未知，用中性词「额度」兜底
                         text = channel.creditUnit.ifEmpty { "额度" },
                         style = WbTheme.type.micro,
                         color = WbTheme.colors.textTertiary,
@@ -229,7 +227,7 @@ internal fun ChannelCard(
             Spacer(Modifier.weight(1f))
             Row(
                 Modifier
-                    // 热区≥44dp：heightIn 在 clickable 之前（原 label18+padding16=34dp 不足）。
+                    // 热区≥44dp：heightIn 在 clickable 之前。
                     .heightIn(min = WbTheme.dimens.touchMin)
                     .clip(WbShapes.continuous(WbTheme.radius.button))
                     .clickable(
@@ -259,15 +257,8 @@ internal fun ChannelCard(
 internal data class StatusView(val text: String, val tone: ChTone)
 
 /**
- * 凭据是否已死（只能重新登录）。
- *
- * 判定只读结构化结果，不解析上游文案：
- * 1. [Account.authInvalid] 是网关已下的硬判定，权威，短路返回；
- * 2. 否则读 [Account.lastErrorKind]，只认 AuthInvalid；
- * 3. 都没有就是「没判定过」——返回 false，界面显示「正常」是**没判断过**，不是判断为正常。
- *
- * 这之前是用 6 个字符串子串匹配去猜上游文案（401 / invalid_token / token 过期 等），
- * 上游改一个字就恒返回 false，所有失效账号显示为正常。
+ * 凭据是否已死（只能重新登录）：authInvalid 硬判定短路，否则只认
+ * lastErrorKind == AuthInvalid；未判定过返回 false。
  */
 internal fun isCredentialDead(acc: Account, now: Long): Boolean {
     if (acc.authInvalid) return true
@@ -349,16 +340,11 @@ internal data class CreditView(val value: String, val note: String, val tone: Ch
 
 internal fun creditOf(acc: Account, now: Long): CreditView {
     val d = acc.creditDetail
-    // 所有渠道的 credits 都只在上游实测时更新，直接展示 creditDetail，
-    // 不存在本地扣减的「估算值」状态。
-    // total < 0 是「未知」哨兵（CreditSummary 默认 -1.0），不当余额显示。
+    // credits 只在上游查询时更新，直接展示 creditDetail；total < 0 是「未知」哨兵
     if (d != null && d.total >= 0) {
         val usable = d.packages.filter { it.remaining > 0 }
         val poolLeft = d.packages.sumOf { it.remaining }
-        // 分项展示比只给合计信息量大：
-        // Qoder 这类渠道套餐和资源包是两套额度，套餐用完（0/300）但资源包还有
-        // 175 时，只显示「175」用户不知道自己下周套餐会恢复，
-        // 显示「资源包 175/400 · 套餐 0/300」才说得清。
+        // 分项展示：单包或唯一可用包给「名 剩余/总量」，多包给可用数
         val note = when {
             d.packages.size == 1 -> {
                 val p0 = d.packages[0]
@@ -373,8 +359,6 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
             poolLeft > 0 -> "本期额度已用尽"
             else -> "额度已用尽"
         }
-        // 不标「实测于 N 分钟前」：每张卡都挂同一句是噪音。
-        // 套餐数/额度用尽这些状态词保留（那是用户要判断的），时间不标。
         return CreditView(
             value = chNum(d.total),
             note = note,
@@ -400,13 +384,8 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
             kind == com.ribbon.gateway.channel.ErrorKind.RateLimited -> "查询被限流"
             else -> "没查到"
         }
-        // why == null 是真实情况：签到后复查走的是不带 uid 的 report（AccountStore:1868），
-        // 而这里读的是带 uid 的 lastFor，两者 key 不同（ChannelErrors.key 用 '*' 兜空 uid），
-        // 所以「查过且失败、但这个号名下没有条目」会出现。这种状态下
-        // note 不能再编「上游无响应」，tone 也不能当「有明确错误」。
+        // why == null：该账号名下没有错误条目（不带 uid 的 report 键不同），按未判定处理
         val noEntryForThisAccount = why == null
-        // 用 if 链而不是 when + !!：why != null 分支里 Kotlin 能智能转换，
-        // 不需要非空断言，也不必为编译器补一个走不到的分支。
         val note = if (credentialDead) {
             "请回本渠道重新登录这个号"
         } else if (kind == com.ribbon.gateway.channel.ErrorKind.PolicyBlocked) {
@@ -421,13 +400,13 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
             note = note,
             tone = when {
                 credentialDead -> ChTone.BAD
-                // 没取到具体原因 = 尚未判定，用中性色，不冒充「已知的坏」。
+                // 未判定用中性色
                 noEntryForThisAccount -> ChTone.NEUTRAL
                 else -> ChTone.WARN
             },
         )
     }
-    // 查过但没拿到可用数值（失败快照 / total 未知）走上面的分支；这里只剩「从未查过」。
+    // 从未查过额度
     return CreditView(value = "查询中…", note = "", tone = ChTone.NEUTRAL)
 }
 
@@ -439,10 +418,7 @@ internal fun infoLineOf(acc: Account, now: Long): String {
     val ch = ChannelRegistry.of(acc)
     val ci = acc.checkinInfo
     if (ch?.supportsCheckin == true && (ci != null || ch.checkinActivityScoped)) {
-        // 活动制渠道（如 Qoder）活动未下发到该账号时没有可签的东西，
-        // 此时不该在卡片上留任何签到文案，否则会和顶部的签到按钮自相矛盾。
-        // 状态文案统一由 CheckinStatus.displayText() 给，不在这里散着写 ——
-        // 之前 4 个分支里有两处「已签」变体，改一处漏一处的风险太高。
+        // 活动制渠道未下发活动时不显示签到文案；状态文案统一走 CheckinStatus.displayText()
         val streak = when {
             ci == null -> "签到状态获取失败"
             !ci.active && ch.checkinActivityScoped -> ""
@@ -474,10 +450,7 @@ internal fun infoLineOf(acc: Account, now: Long): String {
     return parts.joinToString(" · ")
 }
 
-// internal 而非 private：同包的 ChannelsSupport.kt:681（chExpiry）也要用它判断
-// 「到期前是否会自动续期」。Kotlin 顶层 private 是**文件级**可见，同包也跨不过去，
-// 原样 private 会让 chExpiry 编译失败（Cannot access ... it is private in file）。
-// 放宽到 internal 是本模块内最小可见性，函数体与返回值一字未动。
+/** 渠道是否支持续期；internal 供同包 ChannelsSupport 的 chExpiry 使用。 */
 internal fun channelSupportsRefresh(provider: String): Boolean =
     com.ribbon.gateway.channel.ChannelRegistry.byId(provider)?.refreshPolicy()?.supported ?: false
 

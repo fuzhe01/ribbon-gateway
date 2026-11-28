@@ -12,13 +12,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 上游转发：把请求发给渠道，把响应流回给客户端。
- *
- * ## 职责
- * - 调 [ChatChannel.chat] 发请求
- * - 客户端要流式时把 SSE 流逐帧转发；客户端要非流式时把 SSE 聚合成一个 JSON
- * - 从上游 usage 提取 token 计数随结果回传
- * - 失败时只返回结构化结果，错误响应由调用方统一写（便于故障转移重试）
+ * 上游转发：调渠道 chat 发请求，流式逐帧转发 / 非流式聚合成 JSON，
+ * 提取 usage 计数随结果回传；失败返回结构化结果，错误响应由调用方写。
  */
 class Forwarder {
 

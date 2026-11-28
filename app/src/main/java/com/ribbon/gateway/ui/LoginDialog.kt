@@ -287,7 +287,7 @@ private fun loginUrlOf(channel: Channel): String {
         "loomy" -> "https://loomyad.xunfei.cn"
         "raccoon" -> "https://xiaohuanxiong.com"
         "qodercn" -> "https://qoder.com.cn"
-        "magicrew" -> "https://letsmagic.cn"
+        "magicrew" -> "https://www.letsmagic.cn"
         "monkeycode" -> "https://monkeycode-ai.com/login"
         "astudio" -> "https://agent.xfyun.cn"
         "marvis" -> "https://yybadaccess.3g.qq.com"

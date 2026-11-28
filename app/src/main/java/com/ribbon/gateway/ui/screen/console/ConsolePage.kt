@@ -140,10 +140,7 @@ class ConsolePage(
         val apiKey = remember(context, now) { ApiKeyStore.get(context) }
         val noKey = remember(context, now) { ApiKeyStore.isNoKey(context) }
 
-        // 积分进度条只统计「可用账号」：死账号（authInvalid）与停用账号移出后，
-        // done / unqueried 的分母变小，进度条数字会跟着降 —— 这是口径修正，不是回归。
-        // 与 AccountStore.totalCredits() / fetchAllCredits() 的 `enabled && !authInvalid`
-        // 保持同一口径，三处用同一个过滤条件。
+        // 积分进度条只统计可用账号，与 totalCredits/fetchAllCredits 同一过滤口径
         val pointAccounts = accounts.filter {
             it.enabled && !it.authInvalid &&
                 ChannelRegistry.byId(it.provider)?.creditUnit == "积分"
@@ -151,9 +148,7 @@ class ConsolePage(
         val done = pointAccounts.count { it.credits >= 0.0 }
         val unqueried = pointAccounts.size - done
         val totalCredits = store.totalCredits()
-        // 这个总数的「新鲜度」：totalCredits 只在点刷新时从上游拉，chat 调用不改它
-        // （唯一本地扣减的 marvis 单位是 tokens，被 totalCredits 的 == "积分" 排除）。
-        // 必须把这个时间显示给用户，否则他会拿它当实时余额判断。
+        // totalCredits 只在点刷新时从上游拉；显示查询时间供用户判断新鲜度
         val creditsCheckedAt = remember(now) { store.lastCreditsCheckedAtMs() }
         // 与 GatewayServer /health、/status 及 ChannelCards 同一口径：
         // 可用 = isAvailable && isCredentialUsable && 渠道已注册。
@@ -366,10 +361,7 @@ private fun HeroCard(
     val edge = HeroGlass.edge(tokens.wbColors)
     val blurPx = with(LocalDensity.current) { HeroGlass.BlurRadius.toPx() }
 
-    // 状态文案四态。storageDegraded 与 running **不互斥**：
-    // 网关可以正常在跑，但写盘被跳过 —— 此时若只显示「运行中」，用户看不到存储在降级；
-    // 若只显示「存储降级」，用户会以为网关挂了。所以降级 + 运行必须合并显示，
-    // 这是第十节「同一屏文案不能互相矛盾」的直接应用。
+    // 状态文案四态；存储降级与运行中可并存，合并显示
     val statusText = when {
         storageDegraded && running -> "运行中 · 存储降级"
         storageDegraded -> "存储降级"
@@ -477,7 +469,7 @@ private fun HeroCard(
                             .padding(top = tokens.gapXxs)
                             .then(
                                 if (unqueriedCount > 0) {
-                                    // 热区≥44dp：heightIn 在 clickable 之前（原 padding 在前不计入，实际仅 15dp）。
+                                    // 热区≥44dp：heightIn 在 clickable 之前。
                                     Modifier
                                         .heightIn(min = tokens.touchMin)
                                         .clickable(
@@ -491,8 +483,6 @@ private fun HeroCard(
             }
 
 
-            // 不放 tokens 余量行：与「累计 token」卡片重复，
-            // 一个数字配四行说明是文档不是界面。
             if (!running && startError.isNotEmpty()) {
                 CcText(
                     text = gatewayErrorText(startError),
@@ -502,25 +492,7 @@ private fun HeroCard(
                 )
             }
 
-            // 存储降级的独立提示行。
-            //
-            // 为什么单独一行、不复用上面那条：那一条的条件是「未启动 + 有启动错误」，
-            // 文案格式是启动失败专用（gatewayErrorText 把 startError 翻译成启动诊断）。
-            // 存储降级可以在网关**正常运行**时发生，两者原因和处置都不同，混用会让用户看错方向。
-            // 所以这里只新增，不动上面那条启动失败提示的条件。
-            //
-            // 文案必须同时给「后果」和「恢复出口」：只说后果，用户知道要坏事却不知道怎么办。
-            //
-            // 用户能主动触发的恢复点只有两个：
-            //   · 重启 App —— 走 load 成功路径（storageDegraded 置 false）
-            //   · 登录/导入账号 —— 走 addAllResult 成功路径（另一处置 false）
-            // 续期成功触发的内部 force 恢复路径用户无法主动触发，不写进文案。
-            //
-            // 两个动作都要给：只说重启，用户可能不想重启；只说导入，用户可能没新账号。
-            //
-            // 不加「强制落盘」按钮：saveNow(force=true) 现唯一调用点是内部续期专用语义，
-            // 对外暴露后若底层 writeAtomically 仍失败，徽章会在 1.5s 内在「降级/正常」间来回跳，
-            // 变成比现在更难查的新 bug。
+            // 存储降级独立提示行（可发生在运行中）：给后果与两个恢复出口（重启 / 登录导入账号）
             if (storageDegraded) {
                 CcText(
                     text = "账号存储已降级：改动暂时只存在内存，重启会丢失。" +
@@ -768,7 +740,7 @@ private fun GuideImportCard(
                     weight = FontWeight.Medium,
                     maxLines = 1,
                     modifier = Modifier
-                        // 热区≥44dp：heightIn 在 clickable 之前（芯片自身原 31dp，父 Row 44dp 不让给子节点）。
+                        // 热区≥44dp：heightIn 在 clickable 之前。
                         .heightIn(min = tokens.touchMin)
                         .clip(WbShapes.continuous(tokens.radiusButton))
                         .clickable(
@@ -1042,15 +1014,12 @@ private fun RecentCard(
             if (index > 0) {
                 CcDivider(tokens, Modifier.padding(vertical = tokens.gapXxs))
             }
-            // 三档与日志页共用同一判定（requestLevelOf），不在这里再实现一套。
-            // 客户端断开/排队超时这种非故障不能显示成红色错误。
+            // 三档与日志页共用 requestLevelOf
             val level = com.ribbon.gateway.ui.screen.logs.requestLevelOf(
                 com.ribbon.gateway.ui.screen.logs.RequestLevelInput(
                     ok = r.ok,
                     aborted = r.aborted,
                     localIncomplete = r.localIncomplete,
-                    // 必须传：LogsPage 两处（:620/:950）都传了。漏传会让「路由组不存在」这类
-                    // 客户端配置问题在控制台仍显红，同一次失败两个页面两个答案。
                     localConfigIssue = r.localConfigIssue,
                     detail = r.detail,
                     errorText = r.errorText,

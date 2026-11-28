@@ -12,19 +12,9 @@ import com.ribbon.gateway.data.KeepAlivePrefs
 import com.ribbon.gateway.store.AccountStore
 
 /**
- * 保活闹钟 + 后台任务执行器。
- *
- * ## 用途
- * 定时唤醒进程，按开关执行：①开了「后台唤醒续期」的渠道补续期；
- * ②「定时唤醒活动任务」开着时跑自动签到。顺带把网关拉起来。
- *
- * ## 为什么用 setExactAndAllowWhileIdle
- * - `setExact` 在 Doze 模式下会被推迟到维护窗口，可能几小时才响
- * - `setAndAllowWhileIdle` 可以穿透 Doze，但精度只有 9 分钟级
- * - `setExactAndAllowWhileIdle` 两者兼顾，代价是要 `SCHEDULE_EXACT_ALARM` 权限
- *
- * Android 12+ 需要用户手动授予「闹钟和提醒」权限，没授权时降级到
- * `setAndAllowWhileIdle`（不精确但不会被拒）。
+ * 保活闹钟 + 后台任务执行器：定时唤醒进程，按开关跑后台续期与自动签到，顺带拉起网关。
+ * 用 setExactAndAllowWhileIdle（穿透 Doze 且精确）；Android 12+ 未授「闹钟和提醒」
+ * 权限时降级 setAndAllowWhileIdle。
  */
 object ReviveAlarm {
 

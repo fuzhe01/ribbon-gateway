@@ -450,16 +450,12 @@ private fun GroupDetailScreen(
                             context, group,
                             group.members.map { if (it.key == m.key) next else it },
                         )
-                        // 保存失败不能 onChanged：saveMembers 失败时磁盘与 cached 都还是旧值，
-                        // 刷 UI 只会让界面「弹回旧值」——用户看到一次无意义的闪动。
-                        // 只在成功分支刷。模型缓存失效由 RoutingGroups.upsert/remove
-                        // 内部的 afterChange() 无条件处理，这里不重复调。
+                        // 只在保存成功时刷 UI；模型缓存失效由 upsert/remove 内部处理
                         if (!ok) chToast(context, "保存失败：优先级改动未生效") else onChanged()
                     },
                     onRemove = {
                         val ok = saveMembers(context, group, group.members.filterNot { it.key == m.key })
-                        // 同上：没删成就没变更，不刷 UI（理由与上面 onMove 一致：
-                        // 缓存失效本身很廉价，问题在于「弹回旧值」的无意义闪动）。
+                        // 只在删除成功时刷 UI
                         if (!ok) chToast(context, "保存失败：成员未删除") else onChanged()
                     },
                     onPickContext = { capPicker = CapPicker(isContext = true, member = m) },
@@ -521,7 +517,7 @@ private fun GroupDetailScreen(
                         .padding(vertical = WbTheme.dimens.xxs)
                         .clip(RoundedCornerShape(WbTheme.dimens.radiusCard))
                         .background(if (selected) softAccent(0.12f) else Color.Transparent)
-                        // 热区≥44dp：heightIn 在 clickable 之前（原 padding 在前不计入）。
+                        // 热区≥44dp：heightIn 在 clickable 之前。
                         .heightIn(min = WbTheme.dimens.touchMin)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -762,13 +758,8 @@ private fun MemberCard(
                 subtitle = if (member.contextTokens == 0) {
                     if (modelCtx > 0) "跟随模型 · 上游值 " + chCapacity(modelCtx) else "跟随模型 · 上游未给"
                 } else {
-                    // 与下面「最大输出」不同：那个值经 GatewayServer 的 budget 计算写进请求体
-                    // max_tokens，真的改变发出去的内容；本值只用于对外 /v1/models 的
-                    // maxInputTokens 声明与缓存指纹，**不裁剪 messages**
-                    // （normalizeMessageRoles 只改 role 不动长度）。
-                    // 两个档位并排且外观一致，不写清楚用户会以为选 1M 就能发 1M 历史。
-                    // 不做裁剪的理由：本机没有各模型 tokenizer，按字符估 token 会变成猜值兜底；
-                    // 真超限时上游返回 context_length_exceeded，那是明确错误，好过静默丢历史。
+                    // 上下文值只用于对外 /v1/models 声明与缓存指纹，不裁剪 messages；
+                    // 超限由上游返回 context_length_exceeded
                     "用户指定 · 仅对外声明，不裁剪实际发送内容"
                 },
                 value = if (member.contextTokens == 0) {

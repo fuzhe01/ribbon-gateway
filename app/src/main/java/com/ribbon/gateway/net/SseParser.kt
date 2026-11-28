@@ -4,30 +4,10 @@ import java.io.InputStream
 import java.nio.charset.Charset
 
 /**
- * Server-Sent Events 流式解析器。**全项目共用**。
- *
- * ## 为什么单独成模块
- * 各渠道自己实现 SSE 拆帧时行为容易不一致：有的按 `\n\n` 切、有的按 `\r\n\r\n` 切，
- * 有的处理 `data: ` 前缀、有的不处理。结果是同一条上游流在不同渠道下
- * 解析出的内容不一致，排查时无法复现。
- *
- * SSE 的规范是**固定的**（W3C EventSource），没有理由让渠道各自解释。
- *
- * ## 规范要点
- * - 事件之间用**空行**分隔（`\n\n` 或 `\r\n\r\n`）
- * - 每条事件由若干行组成，行首 `data:` / `event:` / `id:` / `retry:` 是字段
- * - 连续多行 `data:` 要**用换行符拼接**（不是只取第一行）
- * - 行首 `:` 开头是注释，忽略（心跳保活用）
- * - 末尾可能有 `[DONE]` 标记，不是 JSON 内容
- *
- * ## 用法
- * ```kotlin
- * val parser = SseParser()
- * for (event in parser.parse(stream)) {
- *     if (event.isDone) break
- *     // event.data 就是去掉了 `data: ` 前缀的载荷
- * }
- * ```
+ * Server-Sent Events 流式解析器（W3C EventSource），全项目共用。
+ * 事件以空行分隔；data:/event:/id:/retry: 为字段，连续 data: 行按换行拼接；
+ * `:` 开头是注释（心跳），`[DONE]` 是终止标记。
+ * 用法：`for (event in SseParser().parse(stream)) { if (event.isDone) break }`。
  */
 class SseParser {
 

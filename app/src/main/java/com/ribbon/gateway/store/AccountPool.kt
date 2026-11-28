@@ -7,19 +7,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 账号池：所有渠道的账号集中管理。
- *
- * ## 职责边界
- * - **存**：`accounts.json`（原子写：tmp + rename）
- * - **读**：内存快照，按 provider 分组
- * - **状态**：可用性、限流、失效
- *
- * 不做的事：路由决策（那是 Router 的）、续期调度（那是 RefreshScheduler 的）、
- * 模型目录（那是 ModelCatalog 的）。
- *
- * ## 为什么用 ConcurrentHashMap + 快照
- * 读多写少：每次请求都要读账号列表，写只在登录/续期/删除时发生。
- * 快照读避免在请求路径上加锁。
+ * 账号池：accounts.json 原子写（tmp + rename），内存快照按 provider 分组读，
+ * 维护可用性/限流/失效状态。路由决策在 Router，续期调度在 RefreshScheduler。
  */
 class AccountPool(private val file: File) {
 

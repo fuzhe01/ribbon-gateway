@@ -32,13 +32,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * MonkeyCode。
- *
- * ## 端点（对照 magpie-monkeycode 的 src/sites.mjs 与 AGENTS.md 0.1）
- * - 推理网关：`https://proxy.monkeycode-ai.com/v1`，路径 `/messages`
- * - 平台站：`https://monkeycode-ai.com`，额度 / 签到 / 换 Key 都在这边
- * - 登录：网页会话 cookie（`monkeycode_ai_session`）换网关 Key
- * - 协议：Anthropic
+ * MonkeyCode：推理网关 proxy.monkeycode-ai.com/v1（Anthropic 协议，/messages），
+ * 平台站 monkeycode-ai.com 管额度 / 签到 / 换 Key；
+ * 登录用网页会话 cookie（monkeycode_ai_session）换网关 Key。
  */
 object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     CookieLoginChannel {
