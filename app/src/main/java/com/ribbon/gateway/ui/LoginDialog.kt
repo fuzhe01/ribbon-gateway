@@ -107,10 +107,8 @@ fun StLoginDialog(
             val context = LocalContext.current
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             val url = loginUrlOf(channel)
-            // 支持密码换票的渠道（monkeycode）默认走账号密码，不弹浏览器
-            val pwdProto = channel as? com.ribbon.gateway.channel.impl.MonkeyCodeChannel
-            var useBrowser by remember(channel.id) { mutableStateOf(pwdProto != null) }
-            if (url.isEmpty() && !useBrowser) {
+            // 网页登录：弹内置浏览器，用户在页面里完成登录
+            if (url.isEmpty()) {
                 LaunchedEffect(Unit) {
                     android.widget.Toast.makeText(
                         context,
@@ -119,40 +117,23 @@ fun StLoginDialog(
                     ).show()
                     onDismiss()
                 }
-            }
-            if (pwdProto != null && !useBrowser) {
-                PasswordLoginPanel(
-                    channel = channel,
-                    onSubmit = { email, password ->
-                        runCatching { pwdProto.loginWithPassword(email, password) }
-                            .map { it ?: error("账号或密码不对，或验证题没过") }
-                    },
-                    onResult = { account ->
-                        saveAccount(context, account)
-                        onDone()
-                    },
-                    onDismiss = onDismiss,
-                    onUseBrowser = { useBrowser = true },
-                )
-            } else {
-                BrowserLoginPanel(
-                    channel = channel,
-                    url = url,
-                    useOAuthCallback = false,
-                    onResult = { result ->
-                        if (result != null) {
-                            scope.launch {
-                                val account = resolveBrowserLogin(channel, result, channel.displayName)
-                                if (account != null) {
-                                    saveAccount(context, account)
-                                    onDone()
-                                }
+            } else BrowserLoginPanel(
+                channel = channel,
+                url = url,
+                useOAuthCallback = false,
+                onResult = { result ->
+                    if (result != null) {
+                        scope.launch {
+                            val account = resolveBrowserLogin(channel, result, channel.displayName)
+                            if (account != null) {
+                                saveAccount(context, account)
+                                onDone()
                             }
                         }
-                    },
-                    onDismiss = onDismiss,
-                )
-            }
+                    }
+                },
+                onDismiss = onDismiss,
+            )
         }
 
         Channel.LoginKind.OAUTH -> {

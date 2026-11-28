@@ -61,9 +61,6 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     /** 网页会话 cookie 名，平台只认它，不认网关 API Key。 */
     private const val SESSION_COOKIE = "monkeycode_ai_session"
 
-    /** 登录失败码：上游用 10606 表达「账号或密码不对」。 */
-    private const val PASSWORDS_MISMATCH = 10606
-
     /** 网关要求被签名的 prompt 非空，缺 system 时补这一句。 */
     private const val FALLBACK_SYSTEM = "You are a helpful assistant."
 
@@ -110,8 +107,6 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private val EP_CHALLENGE: String = "/api/v1/public/captcha/challenge"
 
     private val EP_REDEEM: String = "/api/v1/public/captcha/redeem"
-
-    private val EP_PASSWORD_LOGIN: String = "/api/v1/users/password-login"
 
     private val ANTHROPIC_VERSION: String
         get() = ChannelTuning.str(id, "anthropicVersion", "2023-06-01")
@@ -629,22 +624,6 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         )
     }
 
-    /**
-     * 账号密码登录（纯 API，不开窗）。
-     *
-     * 链路：captcha challenge → 本地解 PoW → redeem → password-login 拿会话 cookie，
-     * 再走 [loginFromCookie] 换 Key。密码只进请求体，不进日志与返回值。
-     *
-     * 需要 UI 层提供账号 / 密码输入面板来调用；浏览器捕获 cookie 的路径不依赖它。
-     */
-    suspend fun loginWithPassword(email: String, password: String): Account? {
-        val account = email.trim()
-        if (account.isEmpty() || password.isEmpty()) return null
-        val captchaToken = captchaToken() ?: return null
-        val cookie = passwordLogin(account, password, captchaToken) ?: return null
-        return loginFromCookie(cookie, "")
-    }
-
     /** 把用户粘贴的 cookie 串归一成可直接放进 Cookie 头的值。 */
     private fun normalizeCookie(raw: String): String {
         var text = raw.trim()
@@ -742,72 +721,6 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             .firstNotNullOfOrNull { user.optString(it).trim().takeIf { v -> v.isNotEmpty() } }
             .orEmpty()
         return uid to name
-    }
-
-    /** 走 challenge → 解 PoW → redeem，拿 captcha_token。 */
-    private suspend fun captchaToken(): String? {
-        val res = platformCall("", EP_CHALLENGE, "POST", JSONObject())
-        if (!res.ok) {
-            RLog.e("MonkeyCode", "获取验证题失败：${res.error}")
-            return null
-        }
-        val token = res.data?.optString("token").orEmpty().trim()
-        val challenge = res.data?.optJSONObject("challenge")
-        if (token.isEmpty() || challenge == null) return null
-        val count = challenge.optInt("c", -1)
-        val saltLength = challenge.optInt("s", -1)
-        val targetLength = challenge.optInt("d", -1)
-        // 这三个数字直接决定本地计算量，越界就不解。
-        if (count < 1 || count > 500 || saltLength < 1 || saltLength > 256
-            || targetLength < 1 || targetLength > 16
-        ) {
-            return null
-        }
-        val solutions = solveChallenge(token, count, saltLength, targetLength) ?: return null
-        val redeem = platformCall(
-            "", EP_REDEEM, "POST",
-            JSONObject().put("token", token).put("solutions", JSONArray(solutions)),
-        )
-        if (!redeem.ok) {
-            RLog.e("MonkeyCode", "提交验证答案失败：${redeem.error}")
-            return null
-        }
-        val captchaToken = redeem.data?.optString("token").orEmpty().trim()
-            .ifEmpty { redeem.data?.optString("captcha_token").orEmpty().trim() }
-        return captchaToken.ifEmpty { null }
-    }
-
-    /** 账号密码换会话 cookie；失败返回 null。 */
-    private suspend fun passwordLogin(email: String, password: String, captchaToken: String): String? {
-        val res = platformCall(
-            "", EP_PASSWORD_LOGIN, "POST",
-            JSONObject()
-                .put("email", email)
-                .put("password", password)
-                .put("captcha_token", captchaToken),
-        )
-        // 账号或密码不对时上游回 code 10606，只记原因不记密码。
-        if (res.code == PASSWORDS_MISMATCH) {
-            RLog.e("MonkeyCode", "登录失败：账号或密码不对")
-            return null
-        }
-        if (!res.ok) {
-            RLog.e("MonkeyCode", "登录失败：${res.error}")
-            return null
-        }
-        val wanted = SESSION_COOKIE
-        for (line in res.setCookie) {
-            val first = line.substringBefore(";").trim()
-            val eq = first.indexOf('=')
-            if (eq <= 0) continue
-            if (first.substring(0, eq).trim() != wanted) continue
-            val value = first.substring(eq + 1).trim()
-            if (value.isNotEmpty()) return "$wanted=$value"
-        }
-        // 有些部署把会话放在 body 里，两条都认。
-        val fallback = res.data?.optString("token").orEmpty().trim()
-            .ifEmpty { res.data?.optString("session").orEmpty().trim() }
-        return fallback.ifEmpty { null }
     }
 
     /** FNV-1a 32 位。 */
