@@ -5,17 +5,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedDeque
 
 /**
- * 网关运行时状态。
- *
- * ## 为什么不用旧项目的 GatewayService 静态状态
- * 旧项目把 Service、静态全局状态、日志、统计全塞进一个类，25 个可变字段
- * 散落在静态对象上，UI 直接读静态量。这导致：
- * - 状态无法在测试中隔离
- * - 启停逻辑和统计逻辑耦合
- * - 多实例场景下状态串台
- *
- * 这里拆成 [GatewayRuntime]（纯状态容器，不碰业务逻辑），
- * [GatewayServer] 在启停和请求完成时更新它，UI 只读。
+ * 网关运行时状态容器：启停状态、请求统计、在途请求、日志。
+ * [GatewayServer] 在启停和请求完成时更新，UI 只读。
  */
 class GatewayRuntime {
 
@@ -43,15 +34,23 @@ class GatewayRuntime {
     @Volatile var lastError: String = ""
         private set
 
-    // ── 请求统计 ────────────────────────────────────────────────────
+    // ── 请求统计（原子计数，多线程并发写入） ─────────────────────────
 
-    @Volatile var totalRequests: Int = 0
-    @Volatile var totalTokens: Long = 0
-    @Volatile var inTokens: Long = 0
-    @Volatile var outTokens: Long = 0
-    @Volatile var cachedTokens: Long = 0
-    @Volatile var todayTokens: Long = 0
-    @Volatile var todayRequests: Int = 0
+    private val totalRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val totalTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val inTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val outTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val cachedTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val todayTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val todayRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
+    val totalRequests: Int get() = totalRequestsCounter.get()
+    val totalTokens: Long get() = totalTokensCounter.get()
+    val inTokens: Long get() = inTokensCounter.get()
+    val outTokens: Long get() = outTokensCounter.get()
+    val cachedTokens: Long get() = cachedTokensCounter.get()
+    val todayTokens: Long get() = todayTokensCounter.get()
+    val todayRequests: Int get() = todayRequestsCounter.get()
 
     /** 今日统计的日期键。跨天时在 [recordRequest] 里重置。 */
     @Volatile private var todayKey: String = ""
@@ -93,10 +92,7 @@ class GatewayRuntime {
 
     /**
      * 登记一条在途请求，返回 id。
-     *
-     * 调用方在请求结束时用 [endInFlight] 标记结局。不标记的条目会在
-     * 超过 [MAX_IN_FLIGHT] 时被淘汰，但那样界面上会一直显示「在途」——
-     * 所以**必须**在 finally 里配对调用。
+     * 调用方必须在 finally 里配对调用 [endInFlight] 标记结局。
      */
     fun beginInFlight(
         providerId: String,
@@ -122,6 +118,13 @@ class GatewayRuntime {
         return id
     }
 
+    /** 更新在途请求的阶段（排队/已发出）。已结束的条目不再改。 */
+    fun updateInFlightPhase(id: Long, phase: InFlightPhase) {
+        val cur = inFlight[id] ?: return
+        if (cur.endedAtMs != null) return
+        inFlight[id] = cur.copy(phase = phase)
+    }
+
     /** 标记请求结束。不改变开始时刻，只补结局。 */
     fun endInFlight(id: Long, outcome: InFlightOutcome, failReason: String = "") {
         val cur = inFlight[id] ?: return
@@ -133,10 +136,8 @@ class GatewayRuntime {
     }
 
     /**
-     * 在途快照（含刚结束仍在停留期内的）。
-     *
-     * 停留期按结局区分：成功 1.5s（看一眼就走）、失败 8s（要能读到原因）。
-     * 过期条目在这里清理，读取方不需要关心清理时机。
+     * 在途快照（含停留期内的已结束条目：成功 1.5s、失败 8s）。
+     * 过期条目在这里顺带清理。
      */
     fun inFlightSnapshot(): List<InFlight> {
         val now = TimeSource.millis()
@@ -188,20 +189,24 @@ class GatewayRuntime {
 
     /** 记录一次请求完成。 */
     fun recordRequest(rec: RequestRecord) {
-        // 跨天重置今日计数器
+        // 跨天重置今日计数器（双检锁，只重置一次）
         val today = dayKey()
         if (todayKey != today) {
-            todayKey = today
-            todayTokens = 0
-            todayRequests = 0
+            synchronized(this) {
+                if (todayKey != today) {
+                    todayKey = today
+                    todayTokensCounter.set(0L)
+                    todayRequestsCounter.set(0)
+                }
+            }
         }
-        totalRequests++
-        totalTokens += rec.totalTokens
-        inTokens += rec.promptTokens
-        outTokens += rec.completionTokens
-        cachedTokens += rec.cachedTokens
-        todayRequests++
-        todayTokens += rec.totalTokens
+        totalRequestsCounter.incrementAndGet()
+        totalTokensCounter.addAndGet(rec.totalTokens)
+        inTokensCounter.addAndGet(rec.promptTokens)
+        outTokensCounter.addAndGet(rec.completionTokens)
+        cachedTokensCounter.addAndGet(rec.cachedTokens)
+        todayRequestsCounter.incrementAndGet()
+        todayTokensCounter.addAndGet(rec.totalTokens)
         if (rec.ok) records.addFirst(rec) else failedRecords.addFirst(rec)
         // 限长：只保留最近 200 条
         while (records.size > 200) records.pollLast()
@@ -252,21 +257,11 @@ data class RequestRecord(
     val groupName: String = "",
 
     // ── 结果分类 ────────────────────────────────────────────────────
-    /** 是否成功（与 [ok] 同义，旧 UI 用这个名字）。 */
 
-    /**
-     * 是否客户端中止。
-     *
-     * 中止的请求不计入成功率分母（上游没给出结果）。
-     */
+    /** 是否客户端中止。中止的请求不计入成功率分母。 */
     val aborted: Boolean = false,
 
-    /**
-     * 是否本地未完成（超时 / 并发排队没排上 / 客户端断开）。
-     *
-     * 与 [aborted] 分开：aborted 是客户端主动断，
-     * localIncomplete 是本地调度没跑完。都不是上游故障。
-     */
+    /** 是否本地未完成（超时 / 排队没排上 / 客户端断开），不是上游故障。 */
     val localIncomplete: Boolean = false,
 
     /** 是否本地配置问题（不是上游故障，如没配 API Key）。 */
@@ -304,17 +299,10 @@ data class RequestRecord(
     /** 账号标识（provider/nickname），显示用。 */
     val account: String = "",
 
-    /**
-     * token 数是否为估算值。
-     *
-     * 有的上游不返回 usage，只能用字符数粗估。
-     * 估算值要标注，否则用户会拿它跟账单对不上。
-     */
+    /** token 数是否为估算值（上游不返回 usage 时按字符数粗估）。 */
     val usageEstimated: Boolean = false,
 ) {
-    // ── 派生读法（旧 UI 的命名）─────────────────────────────────────
-    // data class 主构造只能声明存储属性，`val x get() = ...` 写在参数列表里
-    // 是语法错误（Expecting comma or ')'），必须放类体内。
+    // ── 派生读法（UI 兼容命名，getter 必须放类体内）──────────────────
 
     /** 是否成功（与 [ok] 同义）。 */
     val isSuccess: Boolean get() = ok

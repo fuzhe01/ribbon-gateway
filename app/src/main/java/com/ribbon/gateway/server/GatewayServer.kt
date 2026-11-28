@@ -1,7 +1,9 @@
 package com.ribbon.gateway.server
 
 import kotlinx.coroutines.runBlocking
+import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountPool
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -20,8 +22,11 @@ class GatewayServer(
     private val router: Router,
     private val forwarder: Forwarder,
     private val runtime: GatewayRuntime = GatewayRuntime(),
-    private val port: Int = 8790,
-    private val bindAddress: String = "127.0.0.1",
+    /** 监听端口供应器，每次 start 读最新值（设置页改端口后重启即生效）。 */
+    private val port: () -> Int = { 8790 },
+    /** 绑定地址供应器，每次 start 读最新值。 */
+    private val bindAddress: () -> String = { "127.0.0.1" },
+    /** API Key 供应器，每次鉴权读最新值。空串 = 不鉴权。 */
     private val apiKey: () -> String = { "" },
 ) {
     companion object {
@@ -82,24 +87,71 @@ class GatewayServer(
 
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
-    private val executor = Executors.newCachedThreadPool()
+    @Volatile private var executor: java.util.concurrent.ExecutorService? = null
 
     fun start() {
         if (running) return
         running = true
-        runtime.markStarting(port)
+        val listenPort = port()
+        val addr = bindAddress()
+        runtime.markStarting(listenPort)
+        // 每次启动重建线程池：stop 时被 shutdownNow 的池不能复用
+        val workers = Executors.newCachedThreadPool()
+        executor = workers
         Thread({
+            // bind 失败短退避重试：重启时旧 socket 可能还没释放
+            var ss: ServerSocket? = null
+            var lastErr: Exception? = null
+            for (attempt in 1..3) {
+                if (!running) break
+                try {
+                    val s = ServerSocket()
+                    s.reuseAddress = true
+                    s.bind(
+                        java.net.InetSocketAddress(
+                            java.net.InetAddress.getByName(addr), listenPort
+                        ),
+                        50,
+                    )
+                    ss = s
+                    break
+                } catch (e: Exception) {
+                    lastErr = e
+                    if (attempt < 3) runCatching { Thread.sleep(300L * attempt) }
+                }
+            }
+            if (ss == null) {
+                if (running) {
+                    running = false
+                    runtime.markStopped()
+                    runtime.recordError(
+                        "启动失败：无法监听 $addr:$listenPort（${lastErr?.message ?: "未知原因"}）。" +
+                            "请在设置里更换端口或关闭占用端口的应用，再重新打开网关开关"
+                    )
+                    RLog.e("Gateway", "绑定失败 $addr:$listenPort", lastErr)
+                }
+                return@Thread
+            }
+            serverSocket = ss
             try {
-                val ss = ServerSocket(port, 50, java.net.InetAddress.getByName(bindAddress))
-                serverSocket = ss
-                runtime.markRunning(port)
-                RLog.i("Gateway", "监听 $bindAddress:$port")
+                runtime.markRunning(listenPort)
+                RLog.i("Gateway", "监听 $addr:$listenPort")
                 while (running) {
                     val socket = ss.accept()
-                    executor.execute { handle(socket) }
+                    workers.execute { handle(socket) }
                 }
             } catch (e: Exception) {
-                if (running) RLog.e("Gateway", "服务异常", e)
+                // accept 异常（非主动 stop）：收口成「已停止 + 错误」，让 UI 能显示并重试
+                if (running) {
+                    RLog.e("Gateway", "服务异常", e)
+                    running = false
+                    runtime.markStopped()
+                    runtime.recordError(
+                        "网关异常停止：${e.message ?: "未知原因"}。请重新打开网关开关重试"
+                    )
+                }
+            } finally {
+                runCatching { ss.close() }
             }
         }, "gateway-accept").start()
     }
@@ -108,7 +160,10 @@ class GatewayServer(
         runtime.markStopping()
         running = false
         runCatching { serverSocket?.close() }
-        executor.shutdownNow()
+        serverSocket = null
+        executor?.shutdownNow()
+        executor = null
+        runtime.markStopped()
     }
 
     fun isRunning(): Boolean = running
@@ -147,23 +202,52 @@ class GatewayServer(
                     return
                 }
 
-                // 读请求体，上限 32MB
-                val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
-                if (contentLength > MAX_BODY_BYTES) {
+                // 读请求体：支持 Content-Length 与 chunked，上限 32MB
+                val clHeader = headers["content-length"]?.trim()
+                val contentLength = clHeader?.toLongOrNull()
+                val chunked = headers["transfer-encoding"]
+                    ?.contains("chunked", ignoreCase = true) == true
+                if (clHeader != null && (contentLength == null || contentLength < 0L)) {
+                    writeJson(output, 400, errorJson("invalid_request", "Content-Length 非法"))
+                    return
+                }
+                if (contentLength != null && contentLength > MAX_BODY_BYTES) {
                     writeJson(output, 413, errorJson("payload_too_large",
                         "请求体 $contentLength 字节超过上限 $MAX_BODY_BYTES"))
                     return
                 }
-                val body = if (contentLength > 0) {
-                    val buf = ByteArray(contentLength.toInt())
-                    var read = 0
-                    while (read < buf.size) {
-                        val n = input.read(buf, read, buf.size - read)
-                        if (n < 0) break
-                        read += n
+                if (method == "POST" && !chunked && contentLength == null) {
+                    writeJson(output, 411, errorJson("length_required",
+                        "缺少 Content-Length，且未使用 chunked 编码"))
+                    return
+                }
+                val body = when {
+                    chunked -> {
+                        val bytes = readChunkedBody(input)
+                        if (bytes == null) {
+                            writeJson(output, 413, errorJson("payload_too_large",
+                                "请求体超过上限 $MAX_BODY_BYTES"))
+                            return
+                        }
+                        String(bytes, Charsets.UTF_8)
                     }
-                    String(buf, Charsets.UTF_8)
-                } else ""
+                    contentLength != null && contentLength > 0L -> {
+                        val buf = ByteArray(contentLength.toInt())
+                        var read = 0
+                        while (read < buf.size) {
+                            val n = input.read(buf, read, buf.size - read)
+                            if (n < 0) break
+                            read += n
+                        }
+                        String(buf, 0, read, Charsets.UTF_8)
+                    }
+                    else -> ""
+                }
+
+                // 对话转发期间放宽读超时：长思考的上游两帧间隔可能超过 30 秒
+                if (routePath == "/v1/chat/completions") {
+                    s.soTimeout = 0
+                }
 
                 // 分发
                 route(method, routePath, body, output, headers, query)
@@ -194,6 +278,7 @@ class GatewayServer(
                 }
                 // 会话标识（用于粘性路由）
                 val sessionKey = headers["x-session-id"].orEmpty()
+                val streaming = json.optBoolean("stream", false)
                 // 路由选号
                 val resolution = router.resolve(modelRaw, sessionKey)
                 if (resolution.candidates.isEmpty()) {
@@ -206,139 +291,219 @@ class GatewayServer(
                     }
                     return
                 }
-                // 策略与计数器 key 来自路由组：组内共用轮询计数器，无组按 FAILOVER
-                var account = router.pick(
-                    candidates = resolution.candidates,
-                    sessionKey = sessionKey,
-                    strategy = resolution.group?.strategy,
-                    groupKey = resolution.group?.id.orEmpty(),
-                ) ?: run {
-                    writeJson(out, 503, errorJson("no_available_account", "所有账号均不可用"))
-                    return
-                }
 
-                // 并发限流占槽位；占不到换下一个候选账号
-                val gate = com.ribbon.gateway.data.Gate.gate
-                var gateKey = com.ribbon.gateway.data.Gate.key(account.provider, account.uid)
-                var acquired = gate.tryAcquire(gateKey)
-                if (!acquired) {
-                    for (alt in resolution.candidates) {
-                        if (alt.uid == account.uid && alt.provider == account.provider) continue
-                        if (!alt.isUsable()) continue
-                        val altKey = com.ribbon.gateway.data.Gate.key(alt.provider, alt.uid)
-                        if (gate.tryAcquire(altKey)) {
-                            account = alt
-                            gateKey = altKey
-                            acquired = true
-                            break
+                // 故障转移：按候选顺序尝试，可重试错误换号；参数/模型类错误不换
+                val attemptLimit = maxAttempts.coerceIn(1, MAX_ATTEMPTS_LIMIT)
+                val tried = HashSet<String>()
+                val prevSticky = router.stickyOf(sessionKey)
+                var attempts = 0
+                var lastOutcome: Forwarder.ForwardOutcome? = null
+
+                while (attempts < attemptLimit) {
+                    val remaining = resolution.candidates.filter {
+                        (it.provider + "/" + it.uid) !in tried
+                    }
+                    if (remaining.isEmpty()) break
+                    // 策略与计数器 key 来自路由组：组内共用轮询计数器，无组按 FAILOVER
+                    var account = router.pick(
+                        candidates = remaining,
+                        sessionKey = sessionKey,
+                        strategy = resolution.group?.strategy,
+                        groupKey = resolution.group?.id.orEmpty(),
+                    ) ?: break
+                    attempts++
+                    tried.add(account.provider + "/" + account.uid)
+
+                    // 并发限流占槽位；占不到换下一个候选账号
+                    val gate = com.ribbon.gateway.data.Gate.gate
+                    var gateKey = com.ribbon.gateway.data.Gate.key(account.provider, account.uid)
+                    var acquired = gate.tryAcquire(gateKey)
+                    if (!acquired) {
+                        for (alt in remaining) {
+                            if (alt.uid == account.uid && alt.provider == account.provider) continue
+                            if (!alt.isAvailable) continue
+                            val altKey = com.ribbon.gateway.data.Gate.key(alt.provider, alt.uid)
+                            if (gate.tryAcquire(altKey)) {
+                                account = alt
+                                gateKey = altKey
+                                acquired = true
+                                tried.add(alt.provider + "/" + alt.uid)
+                                // 换号后同步粘性映射，避免会话粘到没发请求的号
+                                router.writeSticky(sessionKey, alt.provider + "/" + alt.uid)
+                                break
+                            }
                         }
                     }
-                }
-                if (!acquired) {
-                    // 所有候选都占不到槽位 → 429（稍后重试）
-                    writeJson(out, 429, errorJson("rate_limited", "并发已满，请稍后重试"))
-                    runtime.recordRequest(
-                        RequestRecord(
-                            provider = resolution.provider.orEmpty(),
-                            model = resolution.model,
-                            ok = false,
-                            promptTokens = 0L, completionTokens = 0L,
-                            cachedTokens = 0L, totalTokens = 0L,
-                            elapsedMs = 0L,
-                            error = "并发已满",
-                            accountKey = account.provider + "/" + account.uid,
-                            groupName = resolution.group?.name.orEmpty(),
-                            detail = "并发已满，请稍后重试",
-                            localIncomplete = true,
+                    // 组命中时按选中账号取对应成员的 model
+                    val model = router.modelFor(account, resolution)
+                    if (!acquired) {
+                        // 所有候选都占不到槽位 → 429（稍后重试）
+                        lastOutcome = Forwarder.ForwardOutcome(
+                            false, 429, ErrorKind.RateLimited, "并发已满，请稍后重试")
+                        runtime.recordRequest(
+                            RequestRecord(
+                                provider = account.provider,
+                                model = model,
+                                ok = false,
+                                promptTokens = 0L, completionTokens = 0L,
+                                cachedTokens = 0L, totalTokens = 0L,
+                                elapsedMs = 0L,
+                                error = "并发已满",
+                                accountKey = account.provider + "/" + account.uid,
+                                groupName = resolution.group?.name.orEmpty(),
+                                detail = "并发已满，请稍后重试",
+                                localIncomplete = true,
+                                attempts = attempts,
+                                streaming = streaming,
+                            )
                         )
-                    )
-                    runtime.addLog("并发已满 " + resolution.model + " uid=" + account.uid.take(8))
-                    return
-                }
-                // finally 保证槽位与串行锁必释放；serialLock 声明在 try 外供 finally 可见
-                var serialLock: java.util.concurrent.locks.ReentrantLock? = null
-                try {
+                        runtime.addLog("并发已满 " + model + " uid=" + account.uid.take(8))
+                        break
+                    }
+
                     // 找渠道实现
                     val channel = com.ribbon.gateway.channel.ChannelRegistry.byId(account.provider)
                         as? com.ribbon.gateway.channel.ChatChannel
                     if (channel == null) {
-                        writeJson(out, 501, errorJson("not_implemented",
-                            "渠道「${account.provider}」不支持对话"))
-                        return
+                        gate.release(gateKey)
+                        lastOutcome = Forwarder.ForwardOutcome(
+                            false, 501, reason = "渠道「${account.provider}」不支持对话")
+                        runtime.recordRequest(
+                            RequestRecord(
+                                provider = account.provider, model = model, ok = false,
+                                promptTokens = 0L, completionTokens = 0L,
+                                cachedTokens = 0L, totalTokens = 0L, elapsedMs = 0L,
+                                error = "渠道不支持对话",
+                                accountKey = account.provider + "/" + account.uid,
+                                groupName = resolution.group?.name.orEmpty(),
+                                detail = "渠道「${account.provider}」不支持对话",
+                                localConfigIssue = true,
+                                attempts = attempts, streaming = streaming,
+                            )
+                        )
+                        continue
                     }
-                    // 上游只认真实模型 id，用 Router 解析结果覆盖请求里的 model
-                    json.put("model", resolution.model)
-                    // 声明串行发车的渠道，同模型必须排队，否则撞上游并发限流
-                    serialLock = if (channel.serializeUpstream) {
-                        serializeLockOf(account.provider, resolution.model)
-                    } else null
-                    serialLock?.lock()
-                    // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
-                    val startedAt = com.ribbon.gateway.core.TimeSource.millis()
+
+                    // 上游只认真实模型 id，写回选中账号对应的 model
+                    json.put("model", model)
                     val flightId = runtime.beginInFlight(
                         providerId = account.provider,
-                        model = resolution.model,
+                        model = model,
                         accountUid = account.uid,
-                        streaming = json.optBoolean("stream", false),
+                        streaming = streaming,
                         requestedModel = modelRaw,
                         groupId = resolution.group?.id.orEmpty(),
                     )
-                    val outcome = runBlocking {
-                        forwarder.forward(channel, account, json, out)
-                    }
-                    runtime.endInFlight(
-                        flightId,
-                        if (outcome.ok) InFlightOutcome.SUCCEEDED else InFlightOutcome.FAILED,
-                        outcome.reason,
-                    )
-                    val elapsed = com.ribbon.gateway.core.TimeSource.millis() - startedAt
-
-                    // 记请求记录：内存列表 + 每日汇总持久化
-                    val rec = RequestRecord(
-                        provider = account.provider,
-                        model = resolution.model,
-                        ok = outcome.ok,
-                        promptTokens = 0L,
-                        completionTokens = 0L,
-                        cachedTokens = 0L,
-                        totalTokens = 0L,
-                        elapsedMs = elapsed,
-                        atMs = startedAt,
-                        error = if (outcome.ok) "" else outcome.reason,
-                        accountKey = account.provider + "/" + account.uid,
-                        groupName = resolution.group?.name.orEmpty(),
-                        detail = outcome.reason,
-                        account = account.nickname.ifEmpty { account.uid },
-                        localIncomplete = !outcome.ok && outcome.httpCode == 502 &&
-                            outcome.reason.contains("读取上游"),
-                    )
-                    runtime.recordRequest(rec)
-                    com.ribbon.gateway.data.DailyLogStore.record(
-                        provider = account.provider,
-                        model = resolution.model,
-                        ok = outcome.ok,
-                        elapsedMs = elapsed,
-                    )
-                    // 原始日志：请求走哪个渠道、哪个账号、耗时多少
-                    runtime.addLog(
-                        (if (outcome.ok) "OK" else "FAIL") + " " +
-                            account.provider + "/" + resolution.model +
-                            " uid=" + account.uid.take(8) +
-                            " " + elapsed + "ms" +
-                            if (outcome.reason.isEmpty()) "" else " " + outcome.reason
-                    )
-                    // 对话失败原因写进 ChannelErrors，账号卡据此显示
-                    if (!outcome.ok && outcome.reason.isNotEmpty()) {
-                        com.ribbon.gateway.channel.ChannelErrors.reportFor(
-                            account.provider, account.uid,
-                            com.ribbon.gateway.channel.ChannelErrors.CHAT,
+                    // finally 保证槽位与串行锁必释放
+                    var serialLock: java.util.concurrent.locks.ReentrantLock? = null
+                    try {
+                        // 声明串行发车的渠道，同模型排队
+                        if (channel.serializeUpstream) {
+                            runtime.updateInFlightPhase(flightId, InFlightPhase.QUEUING)
+                            serialLock = serializeLockOf(account.provider, model)
+                            serialLock.lock()
+                        }
+                        runtime.updateInFlightPhase(flightId, InFlightPhase.REQUESTING)
+                        // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
+                        val startedAt = com.ribbon.gateway.core.TimeSource.millis()
+                        val outcome = runBlocking {
+                            forwarder.forward(channel, account, json, out)
+                        }
+                        val elapsed = com.ribbon.gateway.core.TimeSource.millis() - startedAt
+                        runtime.endInFlight(
+                            flightId,
+                            when {
+                                outcome.ok -> InFlightOutcome.SUCCEEDED
+                                outcome.committed -> InFlightOutcome.INCOMPLETE
+                                else -> InFlightOutcome.FAILED
+                            },
                             outcome.reason,
                         )
+                        lastOutcome = outcome
+
+                        // 熔断与账号健康：本地失败（无 errorKind）与参数/模型类错误不计账号
+                        val kind = outcome.errorKind
+                        if (outcome.ok) {
+                            router.reportResult(account, true)
+                            clearAccountError(account)
+                            runtime.hitAccount(account.uid, account.provider)
+                        } else if (kind != null &&
+                            kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone
+                        ) {
+                            router.reportResult(account, false)
+                        }
+                        if (!outcome.ok && kind != null) {
+                            writeBackHealth(account, kind, outcome.reason, model)
+                        }
+
+                        // 记请求记录：内存列表 + 每日汇总持久化，token 来自上游 usage
+                        runtime.recordRequest(
+                            RequestRecord(
+                                provider = account.provider,
+                                model = model,
+                                ok = outcome.ok,
+                                promptTokens = outcome.promptTokens,
+                                completionTokens = outcome.completionTokens,
+                                cachedTokens = outcome.cachedTokens,
+                                totalTokens = outcome.totalTokens,
+                                elapsedMs = elapsed,
+                                atMs = startedAt,
+                                error = if (outcome.ok) "" else outcome.reason,
+                                accountKey = account.provider + "/" + account.uid,
+                                groupName = resolution.group?.name.orEmpty(),
+                                detail = outcome.reason,
+                                account = account.nickname.ifEmpty { account.uid },
+                                attempts = attempts,
+                                streaming = streaming,
+                                localIncomplete = !outcome.ok && outcome.committed,
+                            )
+                        )
+                        com.ribbon.gateway.data.DailyLogStore.record(
+                            provider = account.provider,
+                            model = model,
+                            ok = outcome.ok,
+                            elapsedMs = elapsed,
+                            reason = outcome.reason,
+                        )
+                        // 原始日志：请求走哪个渠道、哪个账号、耗时多少
+                        runtime.addLog(
+                            (if (outcome.ok) "OK" else "FAIL") + " " +
+                                account.provider + "/" + model +
+                                " uid=" + account.uid.take(8) +
+                                " " + elapsed + "ms" +
+                                if (outcome.reason.isEmpty()) "" else " " + outcome.reason
+                        )
+                        // 对话失败原因写进 ChannelErrors，账号卡据此显示
+                        if (!outcome.ok && outcome.reason.isNotEmpty()) {
+                            com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                                account.provider, account.uid,
+                                com.ribbon.gateway.channel.ChannelErrors.CHAT,
+                                outcome.reason,
+                            )
+                        }
+
+                        // 成功或响应头已写给客户端：不能再重试
+                        if (outcome.ok || outcome.committed) break
+                        // 参数/模型类错误换号也不会成功，直接结束
+                        if (kind == ErrorKind.ParamError || kind == ErrorKind.ModelGone) break
+                    } finally {
+                        gate.release(gateKey)
+                        serialLock?.unlock()
                     }
-                } finally {
-                    gate.release(gateKey)
-                    serialLock?.unlock()
                 }
+
+                val finalOutcome = lastOutcome
+                if (finalOutcome == null) {
+                    writeJson(out, 503, errorJson("no_available_account",
+                        "所有账号均不可用（熔断或限流中）"))
+                    return
+                }
+                if (finalOutcome.ok || finalOutcome.committed) return
+                // 全部尝试失败且未写客户端：回滚粘性映射，写最终错误
+                router.writeSticky(sessionKey, prevSticky)
+                val type = finalOutcome.errorKind?.name?.lowercase()
+                    ?: if (finalOutcome.httpCode == 501) "not_implemented" else "upstream_error"
+                writeJson(out, finalOutcome.httpCode, errorJson(type, finalOutcome.reason))
             }
             path == "/v1/models" && method == "GET" -> {
                 // 汇总 ModelCatalog，输出 OpenAI 兼容的 /v1/models 形状
@@ -353,6 +518,74 @@ class GatewayServer(
             }
             else -> writeJson(out, 404, errorJson("not_found", "未知路径 $path"))
         }
+    }
+
+    /** 读 chunked 请求体；超过上限返回 null。格式非法抛 IOException。 */
+    private fun readChunkedBody(input: BufferedInputStream): ByteArray? {
+        val buf = java.io.ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readLine(input) ?: throw java.io.IOException("chunked 编码不完整")
+            val size = sizeLine.substringBefore(';').trim().toLongOrNull(16)
+                ?: throw java.io.IOException("非法 chunked 块大小")
+            if (size < 0L) throw java.io.IOException("非法 chunked 块大小")
+            if (size == 0L) {
+                // trailer 段：读到空行为止
+                while (true) {
+                    val line = readLine(input) ?: break
+                    if (line.isEmpty()) break
+                }
+                break
+            }
+            if (buf.size() + size > MAX_BODY_BYTES) return null
+            var remaining = size
+            val chunk = ByteArray(8192)
+            while (remaining > 0L) {
+                val n = input.read(chunk, 0, minOf(remaining, chunk.size.toLong()).toInt())
+                if (n < 0) throw java.io.IOException("chunked 编码不完整")
+                buf.write(chunk, 0, n)
+                remaining -= n
+            }
+            // 块尾 CRLF
+            readLine(input)
+        }
+        return buf.toByteArray()
+    }
+
+    /** 成功请求后清掉账号的上次错误标记。以池内最新记录为基底。 */
+    private fun clearAccountError(account: Account) {
+        val latest = pool.get(account.provider, account.uid) ?: return
+        if (latest.lastErrorMsg.isEmpty() && latest.lastErrorKind.isEmpty()) return
+        pool.put(latest.copy(lastErrorMsg = "", lastErrorKind = ""))
+    }
+
+    /**
+     * 失败分类写回账号健康字段。以池内最新记录为基底，防覆盖并发续期。
+     * 模型级错误（403/404）只记 lastError，不标凭据失效。
+     */
+    private fun writeBackHealth(account: Account, kind: ErrorKind, reason: String, model: String) {
+        val latest = pool.get(account.provider, account.uid) ?: return
+        val now = com.ribbon.gateway.core.TimeSource.millis()
+        val prefs = com.ribbon.gateway.data.StrategyPrefs
+        val updated = when (kind) {
+            ErrorKind.AuthInvalid -> latest.copy(
+                authInvalid = true,
+                lastErrorKind = kind.name, lastErrorMsg = reason,
+            )
+            ErrorKind.RateLimited -> latest.copy(
+                rateLimitedUntilMs = now + prefs.rateLimitCooldownMs,
+                lastErrorKind = kind.name, lastErrorMsg = reason,
+            )
+            // 单模型限流只冷却该模型
+            ErrorKind.ModelRateLimited -> latest.copy(
+                modelCooldown = latest.modelCooldown +
+                    (model to (now + prefs.modelCooldownMs)
+                        .coerceAtMost(now + prefs.modelCooldownCapMs)),
+                lastErrorKind = kind.name, lastErrorMsg = reason,
+            )
+            // 其余（含 PolicyBlocked/ModelGone/ParamError/Quota）只记错误，不动账号状态
+            else -> latest.copy(lastErrorKind = kind.name, lastErrorMsg = reason)
+        }
+        pool.put(updated)
     }
 
     private fun authorized(headers: Map<String, String>): Boolean {
@@ -397,9 +630,10 @@ class GatewayServer(
 
     private fun statusText(code: Int): String = when (code) {
         200 -> "OK"; 400 -> "Bad Request"; 401 -> "Unauthorized"
-        404 -> "Not Found"; 413 -> "Payload Too Large"
+        404 -> "Not Found"; 411 -> "Length Required"; 413 -> "Payload Too Large"
+        429 -> "Too Many Requests"
         500 -> "Internal Server Error"; 501 -> "Not Implemented"
-        503 -> "Service Unavailable"
+        502 -> "Bad Gateway"; 503 -> "Service Unavailable"
         else -> "Unknown"
     }
 }
