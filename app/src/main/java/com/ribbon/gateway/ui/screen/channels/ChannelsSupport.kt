@@ -50,7 +50,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -739,7 +738,9 @@ internal class CreateZipDocumentContract : ActivityResultContract<String, Uri?>(
     override fun createIntent(context: Context, input: String): Intent =
         Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
+            // 通用二进制类型：部分文件管理器不认 application/json 会创建失败；
+            // 文件名自带 .json 后缀，落盘后仍是 JSON 文件。
+            type = "application/octet-stream"
             putExtra(Intent.EXTRA_TITLE, input)
         }
 
@@ -753,11 +754,12 @@ internal fun rememberImportLauncher(
     onResult: (com.ribbon.gateway.data.AccountTransfer.ImportResult) -> Unit,
 ): ManagedActivityResultLauncher<Array<String>, Uri?> {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
+    // 进程级作用域：切页/退后台不取消解析，结果回调仍回主线程。
+    val scope = (context.applicationContext as com.ribbon.gateway.RibbonApp).appScope
     return rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         chToast(context, "正在解析…")
-        scope.launch(Dispatchers.IO) {
+        scope.launch {
             val r = runCatching {
                 com.ribbon.gateway.data.AccountTransfer.import(context, store, uri)
             }.getOrElse { e ->
@@ -779,14 +781,15 @@ internal fun rememberExportLauncher(
     onDone: (Int) -> Unit,
 ): ManagedActivityResultLauncher<String, Uri?> {
     val context = LocalContext.current
-    val scopeCtx = rememberCoroutineScope()
+    // 进程级作用域：写盘中切页/退后台不取消，避免写出半个文件。
+    val scopeCtx = (context.applicationContext as com.ribbon.gateway.RibbonApp).appScope
     val latestProvider by rememberUpdatedState(provider)
     val latestScope by rememberUpdatedState(scope)
     val latestStore by rememberUpdatedState(store)
     return rememberLauncherForActivityResult(CreateZipDocumentContract()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         chToast(context, "正在导出…")
-        scopeCtx.launch(Dispatchers.IO) {
+        scopeCtx.launch {
             val n = runCatching {
                 val chosen = latestScope()
                 val includeDisabled = chosen == ExportScope.ALL

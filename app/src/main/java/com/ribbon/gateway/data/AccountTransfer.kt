@@ -54,7 +54,8 @@ object AccountTransfer {
             extracted ?: return ImportResult(0, 0, 0, 0, emptyMap(),
                 "zip 包里没有 .json 账号文件；请选导出的 JSON 文件或含它的 zip")
         } else {
-            bytes.toString(Charsets.UTF_8)
+            // 去掉 UTF-8 BOM：部分编辑器保存的 JSON 带 BOM，会让解析失败。
+            bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
         }
 
         val arr = runCatching {
@@ -132,8 +133,12 @@ object AccountTransfer {
             val root = JSONObject()
                 .put("version", 1)
                 .put("accounts", arr)
-            ctx.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use {
+            // "wt" 截断写：覆盖同名旧文件时不残留旧内容尾巴。
+            val stream = ctx.contentResolver.openOutputStream(uri, "wt")
+                ?: error("无法打开目标文件写入流")
+            stream.bufferedWriter(Charsets.UTF_8).use {
                 it.write(root.toString(2))
+                it.flush()
             }
             accounts.size
         }.getOrElse { e ->

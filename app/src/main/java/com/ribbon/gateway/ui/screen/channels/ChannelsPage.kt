@@ -240,8 +240,9 @@ private fun ChannelListScreen(
 
     val importLauncher = rememberImportLauncher(store) { r ->
         accounts = store.snapshot()
-        importTitle = if (r.error != null) "导入失败" else "导入完成"
-        importResult = if (r.error != null) {
+        // error 是非空 String（成功为空串），按 isNotEmpty 判失败。
+        importTitle = if (r.error.isNotEmpty()) "导入失败" else "导入完成"
+        importResult = if (r.error.isNotEmpty()) {
             r.error
         } else {
             val chText = r.channels.entries.joinToString("\n") { e ->
@@ -322,14 +323,9 @@ private fun ChannelListScreen(
                         text = "导入",
                         tone = ChTone.ACCENT,
                         onClick = {
-                            importLauncher.launch(
-                                arrayOf(
-                                    "application/zip",
-                                    "application/octet-stream",
-                                    "application/json",
-                                    "*/*",
-                                )
-                            )
+                            // 只传 */*：多 MIME 数组在部分文件管理器上会把所有文件过滤掉。
+                            // zip 与 JSON 都收，内容按魔数识别。
+                            importLauncher.launch(arrayOf("*/*"))
                         },
                     )
                     if (totalAccounts > 0) {
@@ -448,11 +444,14 @@ private fun ChannelListScreen(
             discardText = null,
             onConfirm = {
                 exportPickOpen = false
+                // 文件名纯 ASCII：中文标题在个别文件管理器上会被拒收或改写。
                 val label = when (exportScope) {
-                    ExportScope.ENABLED_ONLY -> "仅已启用"
-                    else -> "全部"
+                    ExportScope.ENABLED_ONLY -> "enabled"
+                    else -> "all"
                 }
-                exportAllLauncher.launch("ribbon-accounts-" + label + "-" + totalAccounts + "个账号.json")
+                // 文件名用实际导出数，不用全量数。
+                val exportCount = if (exportScope == ExportScope.ENABLED_ONLY) countEnabled else totalAccounts
+                exportAllLauncher.launch("ribbon-accounts-" + label + "-" + exportCount + ".json")
             },
             onDismiss = { exportPickOpen = false },
             content = {
@@ -579,13 +578,14 @@ private fun ChannelDetailScreen(
 
     val importLauncher = rememberImportLauncher(store) { r ->
         accounts = store.snapshot()
+        // error 是非空 String（成功为空串），按 isNotEmpty 判失败。
         dialog = DetailDialog.Info(
-            if (r.error != null) "导入失败" else "导入完成",
-            r.error ?: (
-                    "解析 " + r.total + " 个 · 新增 " + r.added + " 个" +
-                            (if (r.updated > 0) " · 更新 " + r.updated + " 个" else "") +
-                            (if (r.failed > 0) " · 失败 " + r.failed + " 条" else "")
-                    ),
+            if (r.error.isNotEmpty()) "导入失败" else "导入完成",
+            r.error.ifEmpty {
+                "解析 " + r.total + " 个 · 新增 " + r.added + " 个" +
+                        (if (r.updated > 0) " · 更新 " + r.updated + " 个" else "") +
+                        (if (r.failed > 0) " · 失败 " + r.failed + " 条" else "")
+            },
         )
     }
 
@@ -608,22 +608,16 @@ private fun ChannelDetailScreen(
                 subtitle = (channel?.vendor ?: "") + " · " + mine.size + " 个账号",
                 onBack = onBack,
                 onImport = {
-                    importLauncher.launch(
-                        arrayOf(
-                            "application/zip",
-                            "application/octet-stream",
-                            "application/json",
-                            "*/*",
-                        )
-                    )
+                    // 只传 */*：多 MIME 数组在部分文件管理器上会把所有文件过滤掉。
+                    importLauncher.launch(arrayOf("*/*"))
                 },
                 onExport = {
                     if (mine.isEmpty()) {
                         chToast(context, "该渠道没有账号可导出")
                     } else {
-                        val chName = ChannelRegistry.byId(channelId)?.displayName ?: channelId
+                        // 文件名用渠道 id（ASCII），显示名可能含中文被个别文件管理器拒收。
                         exportLauncher.launch(
-                            "ribbon-accounts-" + chName + "-" + mine.size + "个账号.json"
+                            "ribbon-accounts-" + channelId + "-" + mine.size + ".json"
                         )
                     }
                 },
