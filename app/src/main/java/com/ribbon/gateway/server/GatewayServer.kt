@@ -623,6 +623,92 @@ class GatewayServer(
                 }
                 writeJson(out, 200, JSONObject().put("object", "list").put("data", arr))
             }
+            path.startsWith("/v1/models/") && method == "GET" -> {
+                val id = runCatching {
+                    java.net.URLDecoder.decode(
+                        path.removePrefix("/v1/models/").replace("+", "%2B"), "UTF-8")
+                }.getOrNull()
+                if (id.isNullOrEmpty()) {
+                    writeJson(out, 400, errorJson("invalid_request", "模型路径编码非法"))
+                } else if (com.ribbon.gateway.data.ModelCatalog.allKeys().contains(id)) {
+                    writeJson(out, 200, JSONObject().put("id", id).put("object", "model"))
+                } else {
+                    writeJson(out, 404, errorJson("not_found", "模型不存在: $id"))
+                }
+            }
+            path == "/v1/embeddings" -> {
+                writeJson(out, 501, errorJson("not_implemented",
+                    "本网关暂不支持 embeddings：当前接入的渠道均未提供向量化接口。"))
+            }
+            path == "/v1/messages" -> {
+                writeJson(out, 404, errorJson("not_found",
+                    "本网关仅提供 OpenAI 兼容协议（/v1/chat/completions），不支持 Anthropic /v1/messages。"))
+            }
+            path == "/v1/status" && method == "GET" -> {
+                val now = com.ribbon.gateway.core.TimeSource.millis()
+                val snap = pool.all()
+                writeJson(out, 200, JSONObject()
+                    .put("object", "gateway.status")
+                    .put("accounts", snap.size)
+                    .put("usable", snap.count { it.enabled && pool.isCredentialUsable(it, now) })
+                    .put("quota_limited", snap.count { it.rateLimitedUntilMs > now })
+                    .put("policy_blocked", snap.count { it.riskActive(now) })
+                    .put("auth_invalid", snap.count { it.authInvalid }))
+            }
+            path == "/v1/health" && method == "GET" -> {
+                val now = com.ribbon.gateway.core.TimeSource.millis()
+                val snap = pool.all()
+                val usable = snap.count { it.enabled && pool.isCredentialUsable(it, now) }
+                writeJson(out, 200, JSONObject()
+                    .put("status", if (running && usable > 0) "ok" else "degraded")
+                    .put("running", running)
+                    .put("port", runtime.port)
+                    .put("accounts_total", snap.size)
+                    .put("accounts_usable", usable)
+                    .put("in_flight", runtime.inFlightSnapshot().size)
+                    .put("uptime_ms",
+                        if (runtime.startedAt > 0) now - runtime.startedAt else 0))
+            }
+            path == "/v1/route" && method == "GET" -> {
+                val perProvider = pool.all().groupingBy { it.provider }.eachCount()
+                val providers = com.ribbon.gateway.channel.ChannelRegistry.all().map { ch ->
+                    JSONObject()
+                        .put("id", ch.id)
+                        .put("name", ch.displayName)
+                        .put("accounts", perProvider[ch.id] ?: 0)
+                }
+                writeJson(out, 200, JSONObject()
+                    .put("note", "本端点只列出渠道与账号分布；具体模型路由在 /v1/models/<model> 查询")
+                    .put("providers", org.json.JSONArray(providers)))
+            }
+            path == "/v1/usage" && method == "GET" -> {
+                val recs = runtime.records
+                writeJson(out, 200, JSONObject()
+                    .put("total_requests", runtime.totalRequests)
+                    .put("success_requests", recs.count { it.ok })
+                    .put("failed_requests", recs.count { !it.ok })
+                    .put("total_tokens", runtime.totalTokens)
+                    .put("in_tokens", runtime.inTokens)
+                    .put("out_tokens", runtime.outTokens)
+                    .put("cached_tokens", runtime.cachedTokens))
+            }
+            path == "/v1/usage/requests" && method == "GET" -> {
+                val arr = org.json.JSONArray()
+                runtime.records.toList().take(200).forEach { r ->
+                    arr.put(JSONObject()
+                        .put("model", r.model)
+                        .put("account", r.accountKey)
+                        .put("ok", r.ok)
+                        .put("duration_ms", r.elapsedMs)
+                        .put("at", r.atMs))
+                }
+                writeJson(out, 200, JSONObject().put("requests", arr))
+            }
+            path == "/v1/limit" && method == "GET" -> {
+                writeJson(out, 200, JSONObject()
+                    .put("limited", false)
+                    .put("note", "本网关为单密钥模型，未启用按密钥配额"))
+            }
             path == "/healthz" || path == "/" || path == "/health" -> {
                 writeJson(out, 200, JSONObject().put("status", if (running) "ok" else "degraded"))
             }
