@@ -89,11 +89,12 @@ object GatewayService {
         gateway?.stop()
         runtime.markStopped()
         releaseKeepAliveLocks()
-        // 停止时把节流中的统计与会话映射落盘
+        // 停止时把节流中的统计、会话映射与账号池落盘
         runCatching { com.ribbon.gateway.data.DailyLogStore.flush() }
         runCatching {
             if (::stickyStore.isInitialized) stickyStore.flush()
         }
+        runCatching { AccountStore.get(context).save() }
         notifyStateChanged()
     }
 
