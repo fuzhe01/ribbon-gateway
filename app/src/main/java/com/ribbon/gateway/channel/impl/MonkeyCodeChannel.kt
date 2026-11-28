@@ -12,7 +12,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
@@ -74,23 +73,17 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private const val DEFAULT_MAX_TOKENS = 64_000
 
     /** 平台站出站 UA。 */
-    private val UA: String
-        get() = ChannelTuning.str(
-            id, ChannelTuning.K_UA,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        )
+    private const val UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     /** 推理网关 base（含 /v1）。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://proxy.monkeycode-ai.com/v1")
+    private const val BASE = "https://proxy.monkeycode-ai.com/v1"
 
     /** 平台站 base。 */
-    private val PLATFORM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://monkeycode-ai.com")
+    private const val PLATFORM = "https://monkeycode-ai.com"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/messages")
+    private const val EP_CHAT = "/messages"
 
     private val EP_EXCHANGE_KEY: String
         get() = "/api/v1/users/ohmyagent/api-keys"
@@ -98,18 +91,15 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private val EP_PROFILE: String
         get() = "/api/v1/users/status"
 
-    private val EP_WALLET: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/api/v1/users/wallet")
+    private const val EP_WALLET = "/api/v1/users/wallet"
 
-    private val EP_CHECKIN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN, "/api/v1/users/wallet/checkin")
+    private const val EP_CHECKIN = "/api/v1/users/wallet/checkin"
 
     private val EP_CHALLENGE: String = "/api/v1/public/captcha/challenge"
 
     private val EP_REDEEM: String = "/api/v1/public/captcha/redeem"
 
-    private val ANTHROPIC_VERSION: String
-        get() = ChannelTuning.str(id, "anthropicVersion", "2023-06-01")
+    private const val ANTHROPIC_VERSION = "2023-06-01"
 
     private val JSON_MEDIA = "application/json".toMediaType()
 

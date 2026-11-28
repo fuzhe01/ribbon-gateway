@@ -13,7 +13,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.channel.auth.TraeLogin
@@ -73,112 +72,61 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "DeepSeek-V4-Flash-Official"
 
-    /**
-     * 对话网关。
-     *
-     * 可调参：上游换域名时用户改 `host` 即可，不必等 App 更新。
-     * 默认值来自实测。
-     */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://trae-api-cn.mchost.guru")
+    /** 对话网关。 */
+    private const val BASE = "https://trae-api-cn.mchost.guru"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/api/agent/v3/llm_utils_chat")
+    private const val EP_CHAT = "/api/agent/v3/llm_utils_chat"
 
-    /**
-     * 用户成长接口域名。
-     *
-     * **与对话网关不同**：签到和额度都在 `api.trae.cn` 上，
-     * 拿对话域名去请求会 404（实测三个端点全 404）。
-     *
-     * 这个走 `authHost` 而不是 `host` —— 同一个渠道两个域名，
-     * 只有分开的键才能各改各的。
-     */
-    private val UG_HOST: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://api.trae.cn")
+    /** 用户成长接口域名（签到/额度在 api.trae.cn，与对话网关不同域）。 */
+    private const val UG_HOST = "https://api.trae.cn"
 
-    /**
-     * OAuth 域名。续期在 api.trae.com.cn，与 UG_HOST 也不同。
-     *
-     * 走 `stsHost`：命名沿用的是「凭证域名」语义，与 CodeArts 的 STS 同键。
-     */
-    private val OAUTH_HOST: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_STS, "https://api.trae.com.cn")
+    /** OAuth 域名。续期在 api.trae.com.cn，与 UG_HOST 也不同。 */
+    private const val OAUTH_HOST = "https://api.trae.com.cn"
 
-    /** 续期用的固定 client_id。上游换注册应用时改这里。 */
-    private val CLIENT_ID: String
-        get() = ChannelTuning.str(id, "clientId", "en1oxy7wnw8j9n")
+    /** 续期用的固定 client_id。 */
+    private const val CLIENT_ID = "en1oxy7wnw8j9n"
 
     /** X-App-Id 用的上游应用 id（UUID 形态，不是渠道 id）。 */
-    private val APP_ID: String
-        get() = ChannelTuning.str(id, "appId", "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8")
+    private const val APP_ID = "6eefa01c-1036-4c7e-9ca5-d891f63bfcd8"
 
     /** 续期请求的 UA，与对话不同。 */
-    private val OAUTH_UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "Trae/0.1.52")
+    private const val OAUTH_UA = "Trae/0.1.52"
 
-    /**
-     * 对话请求的 UA。
-     *
-     * 用独立键 `ua.solo` 而不是共用 [ChannelTuning.K_UA]：
-     * 对话认 SOLO 客户端、续期认 IDE 客户端，两个 UA 改一个不该影响另一个。
-     */
-    private val SOLO_UA: String
-        get() = ChannelTuning.str(id, "ua.solo", "TRAE-SOLO/1.0")
+    /** 对话请求的 UA：对话认 SOLO 客户端、续期认 IDE 客户端。 */
+    private const val SOLO_UA = "TRAE-SOLO/1.0"
 
     /** 市场端 UA（签到/额度那套头用它）。 */
-    private val MARKET_UA: String
-        get() = ChannelTuning.str(id, "ua.market", "VSCode 1.107.1 (TRAE SOLO CN)")
+    private const val MARKET_UA = "VSCode 1.107.1 (TRAE SOLO CN)"
 
-    /**
-     * IDE 版本号。上游在三处校验它：X-Ide-Version / X-Market-Client-Id / App-Version。
-     *
-     * 三处必须是同一个值，所以共用一个键 —— 分开设会出现
-     * 「X-Ide-Version 改了但 App-Version 没改」导致上游判定客户端伪造。
-     */
-    private val IDE_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "1.107.1")
+    /** IDE 版本号。X-Ide-Version / X-Market-Client-Id / App-Version 三处共用同一值。 */
+    private const val IDE_VERSION = "1.107.1"
 
     /** IDE 版本构建号。与 [IDE_VERSION] 配套，上游按它判新旧。 */
-    private val IDE_VERSION_CODE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION_CODE, "110701")
+    private const val IDE_VERSION_CODE = "110701"
 
     /** 客户端平台版本，进 X-OS-Version。 */
-    private val OS_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "macOS 15.7.4")
+    private const val OS_VERSION = "macOS 15.7.4"
 
     /** 设备 CPU 标识，进 X-Device-Cpu。 */
-    private val DEVICE_CPU: String
-        get() = ChannelTuning.str(id, "deviceCpu", "Apple M1")
+    private const val DEVICE_CPU = "Apple M1"
 
     /** 系统类型，进 X-System-Type。 */
-    private val SYSTEM_TYPE: String
-        get() = ChannelTuning.str(id, "systemType", "macOS")
+    private const val SYSTEM_TYPE = "macOS"
 
     private const val FUNCTION = "solo_work_lite"
 
-    // ── 各端点路径（可调参，上游改版时用户不必等 App 更新）──────────
+    // ── 各端点路径 ──────────────────────────────────────────────────
 
-    private val EP_OAUTH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
-            "/cloudide/api/v3/trae/oauth/ExchangeToken")
+    private const val EP_OAUTH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
 
-    private val EP_CREDITS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/trae/api/v2/pay/ide_user_ent_usage")
+    private const val EP_CREDITS = "/trae/api/v2/pay/ide_user_ent_usage"
 
-    private val EP_CHECKIN_INFO: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
-            "/trae/api/v2/ug/checkin_credits/status")
+    private const val EP_CHECKIN_INFO = "/trae/api/v2/ug/checkin_credits/status"
 
-    private val EP_CHECKIN_CLAIM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
-            "/trae/api/v2/ug/checkin_credits/claim")
+    private const val EP_CHECKIN_CLAIM = "/trae/api/v2/ug/checkin_credits/claim"
 
     /** 模型列表路径（对话网关上，与额度/签到不同域）。 */
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
-            "/api/ide/v1/batch_get_detail_param")
+    private const val EP_MODELS = "/api/ide/v1/batch_get_detail_param"
 
     /** 拉模型列表时上报的 function 分组名。 */
     private val TRAE_FUNCTIONS = arrayOf(

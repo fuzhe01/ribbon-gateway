@@ -11,7 +11,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.ChannelErrors
 import com.ribbon.gateway.channel.auth.CookieCredential
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
@@ -31,7 +30,6 @@ import java.security.MessageDigest
 /**
  * Magicrew（超级麦吉），国内站。
  *
- * 与 [MagicrewIntlChannel] 同构，业务域名与登录页独立。
  * 登录走网页 localStorage 里的 JWT 与组织码，鉴权头用裸 JWT、不加 Bearer。
  */
 object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, CookieLoginChannel {
@@ -50,24 +48,18 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val displayName = "超级麦吉"
     override val vendor = "Magicrew · 国内"
     override val brandColor = 0xFF7C5CFF
-    override val region = Channel.Region.CN
     override val loginKind = Channel.LoginKind.COOKIE
 
-    /** 业务接口域名。可调参。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://openapi.letsmagic.cn")
+    /** 业务接口域名。 */
+    private const val BASE = "https://openapi.letsmagic.cn"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+    private const val EP_CHAT = "/v1/chat/completions"
 
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/api/v1/flows/models")
+    private const val EP_MODELS = "/api/v1/flows/models"
 
-    private val EP_CREDITS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/api/v1/quota/points/total")
+    private const val EP_CREDITS = "/api/v1/quota/points/total"
 
-    private val EP_CHECKIN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN, "/api/v1/login-gift")
+    private const val EP_CHECKIN = "/api/v1/login-gift"
 
     /** 带 JWT 与组织码的请求头。JWT 裸放，不加 Bearer。 */
     private fun headers(account: Account, accept: String): Map<String, String> = mapOf(

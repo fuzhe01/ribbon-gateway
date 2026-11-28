@@ -12,7 +12,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.channel.auth.SmsProtocol
@@ -65,63 +64,42 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val defaultModel = "sensenova-6.0-flash"
     override val loginKind = Channel.LoginKind.SMS
 
-    /** 主域名。可调参。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://xiaohuanxiong.com")
+    /** 主域名。 */
+    private const val BASE = "https://xiaohuanxiong.com"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
-            "/api/web/llm/v2/chat/completions")
+    private const val EP_CHAT = "/api/web/llm/v2/chat/completions"
 
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
-            "/api/web/llm/v2/model_catalog")
+    private const val EP_MODELS = "/api/web/llm/v2/model_catalog"
 
     /** 发送短信验证码。 */
-    private val EP_SEND_SMS: String
-        get() = ChannelTuning.str(id, "epSendSms", "/api/web/auth/v1/send_sms")
+    private const val EP_SEND_SMS = "/api/web/auth/v1/send_sms"
 
     /** 短信验证码换凭据。 */
-    private val EP_LOGIN_SMS: String
-        get() = ChannelTuning.str(id, "epLoginSms", "/api/web/auth/v1/login_with_sms")
+    private const val EP_LOGIN_SMS = "/api/web/auth/v1/login_with_sms"
 
-    private val EP_REFRESH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
-            "/api/web/auth/v1/refresh")
+    private const val EP_REFRESH = "/api/web/auth/v1/refresh"
 
-    private val EP_BALANCE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/api/web/points/v1/balance")
+    private const val EP_BALANCE = "/api/web/points/v1/balance"
 
-    private val EP_LOGIN_GRANT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
-            "/api/web/desktop/v1/login/points/grant")
+    private const val EP_LOGIN_GRANT = "/api/web/desktop/v1/login/points/grant"
 
-    private val EP_LOGIN_TASKS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
-            "/api/web/points/v1/tasks")
+    private const val EP_LOGIN_TASKS = "/api/web/points/v1/tasks"
 
-    private val DESKTOP_UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    private const val DESKTOP_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-    private val MOBILE_UA: String
-        get() = ChannelTuning.str(id, "ua.mobile", "Raccoon/1.0.35 (Android)")
+    private const val MOBILE_UA = "Raccoon/1.0.35 (Android)"
 
     /** 客户端 UA（对话与登录用）。 */
-    private val CLIENT_UA: String
-        get() = ChannelTuning.str(id, "ua.client", "Raccoon Work/1.0.35 (Windows)")
+    private const val CLIENT_UA = "Raccoon Work/1.0.35 (Windows)"
 
-    private val CLIENT_PLATFORM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "desktop-windows")
+    private const val CLIENT_PLATFORM = "desktop-windows"
 
-    private val CLIENT_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "v1.0.35")
+    private const val CLIENT_VERSION = "v1.0.35"
 
     /** 手机号密文的 AES 密钥。 */
-    private val PHONE_SECRET: String
-        get() = ChannelTuning.str(id, "auth.phoneSecret", "senseraccoon2023")
+    private const val PHONE_SECRET = "senseraccoon2023"
 
     /** 阿里云滑块验证码参数，发码前由界面写入。 */
     @Volatile

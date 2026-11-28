@@ -12,7 +12,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.CookieCredential
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
@@ -55,28 +54,21 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val brandColor = 0xFF325AB4
     override val loginKind = Channel.LoginKind.COOKIE
 
-    /** 主域名。可调参。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://www.doubao.com")
+    /** 主域名。 */
+    private const val BASE = "https://www.doubao.com"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+    private const val EP_CHAT = "/v1/chat/completions"
 
-    /** 额度路径。常量在缺失的 doubao-upstream.ts 里，留调参覆盖。 */
-    private val EP_QUOTA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "")
+    /** 额度路径未知，留空表示无额度端点。 */
+    private const val EP_QUOTA = ""
 
     /** 桌面客户端版本号，拼进 UA 尾部。 */
-    private val VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "2.31.4")
+    private const val VERSION = "2.31.4"
 
     /** 客户端 UA，必须以 SamanthaDoubao/版本 结尾。 */
-    private val UA: String
-        get() = ChannelTuning.str(
-            id, ChannelTuning.K_UA,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/$VERSION",
-        )
+    private const val UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 SamanthaDoubao/$VERSION"
 
     /** 登录态必需的四个 cookie（doubao-auth.ts REQUIRED）。 */
     private val REQUIRED_COOKIES = listOf("sessionid", "sessionid_ss", "sid_tt", "uid_tt")

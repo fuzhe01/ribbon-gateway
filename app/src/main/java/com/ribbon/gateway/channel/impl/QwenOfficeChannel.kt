@@ -12,7 +12,6 @@ import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.QwenworkCosy
 import com.ribbon.gateway.channel.auth.CookieCredential
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
@@ -73,22 +72,17 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val defaultModel = "flash"
 
     /** 对话网关。 */
-    private val GATEWAY: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://gateway.qwenwork.cn")
+    private const val GATEWAY = "https://gateway.qwenwork.cn"
 
     /** 网页端域名，`/user/info` 在这，与 GATEWAY 不同。 */
-    private val WEB_HOST: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://qwenwork.cn")
+    private const val WEB_HOST = "https://qwenwork.cn"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
-            "/algo/api/v2/service/pro/sse/agent_chat_generation" +
-                "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1")
+    private const val EP_CHAT =
+        "/algo/api/v2/service/pro/sse/agent_chat_generation" +
+            "?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1"
 
     /** 模型列表：GET 且 body 为空，签名串的 body 段传空串。 */
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
-            "/algo/api/v2/model/list?Encode=1")
+    private const val EP_MODELS = "/algo/api/v2/model/list?Encode=1"
 
     private val JSON_TYPE = "application/json".toMediaType()
 
@@ -679,8 +673,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     // ── 授权登录 ────────────────────────────────────────────────────
 
     /** 授权页地址：网页端登录后由内置浏览器捕获 cookie 与 JWT。 */
-    fun buildAuthUrl(): String =
-        ChannelTuning.str(id, "loginUrl", WEB_HOST + "/app/")
+    fun buildAuthUrl(): String = WEB_HOST + "/app/"
 
     /** 上游不回调本机端口，授权页靠 cookie 捕获回传。 */
     override suspend fun start(): OAuthStart = OAuthStart(

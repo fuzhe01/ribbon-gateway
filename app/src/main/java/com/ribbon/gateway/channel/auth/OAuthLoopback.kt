@@ -1,6 +1,5 @@
 package com.ribbon.gateway.channel.auth
 
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
@@ -225,7 +224,7 @@ object OAuthLoopback {
      * 对照 `exchangeAuthorizationCode` + `requestToken`：body 是 form-urlencoded，
      * 必须带 DPoP 头。返回上游原始 JSON（`credentials` / `refresh_token`）。
      *
-     * @param provider 渠道 id，用于读调参覆盖（STS 域名、客户端 id）。
+     * @param provider 渠道 id，用于选择 STS 端点。
      * @throws java.io.IOException 网络失败或上游拒绝。
      */
     fun exchangeAuthorizationCode(
@@ -236,9 +235,7 @@ object OAuthLoopback {
         provider: String = "",
     ): JSONObject {
         val endpoint = stsEndpoint(provider)
-        val clientId = if (provider.isEmpty()) OAUTH_CLIENT_ID else {
-            ChannelTuning.str(provider, "stsClientId", OAUTH_CLIENT_ID)
-        }
+        val clientId = OAUTH_CLIENT_ID
         val redirectUri = "http://127.0.0.1:$port$OAUTH_CALLBACK_PATH"
         val body = formOf(
             "client_id" to clientId,
@@ -274,14 +271,8 @@ object OAuthLoopback {
             .put("dpop_private_key_jwk", dpop.privateKeyJwk)
     }
 
-    /** STS 换票端点，可被调参覆盖（华为云换 region 时只改这两项）。 */
-    private fun stsEndpoint(provider: String): String {
-        if (provider.isEmpty()) return STS_TOKEN_ENDPOINT
-        val host = ChannelTuning.str(provider, ChannelTuning.K_STS,
-            "https://sts.cn-north-4.myhuaweicloud.com")
-        val path = ChannelTuning.str(provider, ChannelTuning.K_EP_REFRESH, "/v1/oauth2/tokens")
-        return host.trimEnd('/') + path
-    }
+    /** STS 换票端点。 */
+    private fun stsEndpoint(provider: String): String = STS_TOKEN_ENDPOINT
 
     private fun postToken(
         endpoint: String,

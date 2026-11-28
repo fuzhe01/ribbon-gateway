@@ -11,7 +11,6 @@ import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
@@ -82,71 +81,46 @@ object ZCodeChannel :
     override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "GLM-5.3-Flash"
 
-    /**
-     * 上游主域名：登录、对话、额度、模型列表都在这。
-     *
-     * 默认是公网域名（zcode.z.ai），**不是本机端口**：
-     * 对话/额度/登录走的都是 zcode.z.ai 的公网接口，没有 127.0.0.1 的本地服务。
-     */
-    private val ORIGIN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://zcode.z.ai")
+    /** 上游主域名：登录、对话、额度、模型列表都在这。 */
+    private const val ORIGIN = "https://zcode.z.ai"
 
     /** 对话地址（start-plan 通道）。 */
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
-            "/api/v1/zcode-plan/anthropic/v1/messages")
+    private const val EP_CHAT = "/api/v1/zcode-plan/anthropic/v1/messages"
 
     /** 对话地址（coding-plan 通道，域名也不同）。 */
-    private val CODING_PLAN_HOST: String
-        get() = ChannelTuning.str(id, "hostCodingPlan", "https://api.z.ai")
+    private const val CODING_PLAN_HOST = "https://api.z.ai"
 
-    private val EP_CODING_PLAN_CHAT: String
-        get() = ChannelTuning.str(id, "epChatCodingPlan", "/api/anthropic/v1/messages")
+    private const val EP_CODING_PLAN_CHAT = "/api/anthropic/v1/messages"
 
-    private val EP_BALANCE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/api/v1/zcode-plan/billing/balance")
+    private const val EP_BALANCE = "/api/v1/zcode-plan/billing/balance"
 
-    private val EP_CONFIGS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/api/v1/client/configs")
+    private const val EP_CONFIGS = "/api/v1/client/configs"
 
-    private val EP_LOGIN_INIT: String
-        get() = ChannelTuning.str(id, "epLoginInit", "/api/v1/oauth/cli/init")
+    private const val EP_LOGIN_INIT = "/api/v1/oauth/cli/init"
 
-    private val EP_LOGIN_POLL: String
-        get() = ChannelTuning.str(id, "epLoginPoll", "/api/v1/oauth/cli/poll")
+    private const val EP_LOGIN_POLL = "/api/v1/oauth/cli/poll"
 
     /** 客户端版本。进 UA 与 X-ZCode-App-Version。 */
-    private val APP_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "3.14.3")
+    private const val APP_VERSION = "3.14.3"
 
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "ZCode/$APP_VERSION")
+    private const val UA = "ZCode/$APP_VERSION"
 
-    private val PLATFORM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "win32")
+    private const val PLATFORM = "win32"
 
-    private val OS_CATEGORY: String
-        get() = ChannelTuning.str(id, "osCategory", "windows")
+    private const val OS_CATEGORY = "windows"
 
-    private val CLIENT_LANGUAGE: String
-        get() = ChannelTuning.str(id, "clientLanguage", "zh-CN")
+    private const val CLIENT_LANGUAGE = "zh-CN"
 
-    private val CLIENT_TIMEZONE: String
-        get() = ChannelTuning.str(id, "clientTimezone", "Asia/Shanghai")
+    private const val CLIENT_TIMEZONE = "Asia/Shanghai"
 
     /** 登录用的第三方 provider。 */
-    private val LOGIN_PROVIDER: String
-        get() = ChannelTuning.str(id, "loginProvider", "bigmodel")
+    private const val LOGIN_PROVIDER = "bigmodel"
 
     /** 支持的思考档位，顺序即上游 reasoning.levels。 */
-    private val REASONING_LEVELS: List<String>
-        get() = ChannelTuning.str(id, "reasoningLevels", "low,high,max")
-            .split(",").map { it.trim() }.filter { it.isNotEmpty() }
+    private val REASONING_LEVELS: List<String> = listOf("low", "high", "max")
 
     /** 授权流程的整体等待上限。 */
-    private val LOGIN_TIMEOUT_MS: Long
-        get() = ChannelTuning.int(id, "loginTimeoutSec", 300).toLong() * 1000L
+    private const val LOGIN_TIMEOUT_MS = 300_000L
 
     /** coding-plan 通道支持的模型。 */
     private val CODING_PLAN_MODELS = setOf("glm-5.3", "glm-5.3-flash")

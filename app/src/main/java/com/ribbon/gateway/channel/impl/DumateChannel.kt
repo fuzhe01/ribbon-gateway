@@ -3,7 +3,6 @@ package com.ribbon.gateway.channel.impl
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelErrors
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -69,59 +68,39 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val defaultModel = "deepseek-v41-flash"
 
     /** 网页域名：额度 / 签到 / 换 token / 成长计划。 */
-    private val WEB: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://dumate.baidu.com")
+    private const val WEB = "https://dumate.baidu.com"
 
     /** 对话网关域名：对话与模型表。 */
-    private val GATEWAY: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://dumate-svc.baidu.com")
+    private const val GATEWAY = "https://dumate-svc.baidu.com"
 
-    private val EP_CREDITS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/api/dumate/points/quota_overview")
+    private const val EP_CREDITS = "/api/dumate/points/quota_overview"
 
-    private val EP_CHECKIN_INFO: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
-            "/api/dumate/points/loginBonusInfo")
+    private const val EP_CHECKIN_INFO = "/api/dumate/points/loginBonusInfo"
 
-    private val EP_CHECKIN_CLAIM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
-            "/api/dumate/points/loginBonus")
+    private const val EP_CHECKIN_CLAIM = "/api/dumate/points/loginBonus"
 
-    /** 换 Bearer 的端点走 K_EP_REFRESH。 */
-    private val EP_TOKEN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
-            "/api/dumate/app/token/get")
+    /** 换 Bearer 的端点。 */
+    private const val EP_TOKEN = "/api/dumate/app/token/get"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
-            "/gateway/apis/v1/chat/completions")
+    private const val EP_CHAT = "/gateway/apis/v1/chat/completions"
 
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
-            "/gateway/apis/v1/models")
+    private const val EP_MODELS = "/gateway/apis/v1/models"
 
-    private val EP_TASKS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS,
-            "/api/dumate/activity/growth-plan/tasks")
+    private const val EP_TASKS = "/api/dumate/activity/growth-plan/tasks"
 
-    private val EP_TASK_COMPLETE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASK_COMPLETE,
-            "/api/dumate/activity/growth-plan/task/complete")
+    private const val EP_TASK_COMPLETE = "/api/dumate/activity/growth-plan/task/complete"
 
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA,
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    private const val UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     /** 百度云统一登录页，登录完回落到控制台。 */
-    fun loginPageUrl(): String = ChannelTuning.str(id, "loginPage",
+    fun loginPageUrl(): String =
         "https://login.bce.baidu.com/?redirect=" +
-            "https%3A%2F%2Fconsole.bce.baidu.com%2F")
+            "https%3A%2F%2Fconsole.bce.baidu.com%2F"
 
     /** 登录态所在域。 */
-    fun cookieDomain(): String =
-        ChannelTuning.str(id, "cookieDomain", "https://console.bce.baidu.com")
+    fun cookieDomain(): String = "https://console.bce.baidu.com"
 
     /** 业务成功码：code == 0。 */
     private const val OK_CODE = 0

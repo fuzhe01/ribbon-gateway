@@ -11,7 +11,6 @@ import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.RefreshFailure
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Crypto
 import com.ribbon.gateway.net.HuaweiSigner
@@ -127,39 +126,23 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     override val brandColor = 0xFFC7000B
     override val loginKind = Channel.LoginKind.OAUTH
 
-    /**
-     * SNAP 网关域名。
-     *
-     * ⚠️ 这个值**参与签名**：华为云 SDK-HMAC-SHA256 把 host 算进
-     * canonical request。改域名后签名自动跟着变，不用另外改签名逻辑。
-     */
-    private val SNAP: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
-            "https://snap-access.cn-north-4.myhuaweicloud.com")
+    /** SNAP 网关域名。参与 SDK-HMAC-SHA256 签名的 canonical request。 */
+    private const val SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
 
     /** STS 凭证域名。续期走它，与 SNAP 不同。 */
-    private val STS_HOST: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_STS,
-            "https://sts.cn-north-4.myhuaweicloud.com")
+    private const val STS_HOST = "https://sts.cn-north-4.myhuaweicloud.com"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/api/v2/chat/completions")
+    private const val EP_CHAT = "/api/v2/chat/completions"
 
-    private val EP_ACCOUNT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/snap-manager/v1/statistics/plugin")
+    private const val EP_ACCOUNT = "/snap-manager/v1/statistics/plugin"
 
-    private val EP_ACTIVITIES: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO, "/v1/ops/delivery")
+    private const val EP_ACTIVITIES = "/v1/ops/delivery"
 
-    private val EP_CLAIM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM, "/v1/ops/claim")
+    private const val EP_CLAIM = "/v1/ops/claim"
 
-    private val EP_CONFIRM: String
-        get() = ChannelTuning.str(id, "epConfirm", "/v1/ops/confirm")
+    private const val EP_CONFIRM = "/v1/ops/confirm"
 
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/v1/model/builtin")
+    private const val EP_MODELS = "/v1/model/builtin"
 
     /** 已领取/已到账/已消耗 —— 都算「今天领过了」。 */
     private val CLAIMED_STATUSES = listOf("CLAIMED", "CONFIRMED", "CONSUMED")
@@ -176,56 +159,35 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         else -> name
     }
 
-    /**
-     * SNAP 网关要求的额外头。
-     *
-     * 对照 pack.js 的 SNAP_EXTRA_HEADERS：不传会被网关拒
-     * （Agent-Type 标识调用方是 PromptCenter 插件，X-Language 决定返回文案语言）。
-     * **不参与签名** —— 只发不签。
-     */
+    /** SNAP 网关要求的额外头（只发不签）。 */
     private val SNAP_EXTRA = mapOf(
         "Agent-Type" to "PromptCenter",
         "X-Language" to "zh-cn",
     )
 
-    /**
-     * IDE 形状的 UA。
-     *
-     * 上游按 UA 决定是否放行，且拒绝信息伪装成签名错误 ——
-     * 所以 UA 写错时的报错是「签名无效」，很容易误判成签名逻辑有问题。
-     */
-    private val USER_AGENT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA,
-            "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)")
+    /** IDE 形状的 UA，上游按它放行请求。 */
+    private const val USER_AGENT = "CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)"
 
     // ── 登录：portal OAuth loopback + PKCE ─────────────────────────────
 
     private val LOCAL_HOST = "127.0.0.1"
 
     /** 本地回调端口。被占用时由共享层换临时端口。 */
-    private val CALLBACK_PORT: Int
-        get() = ChannelTuning.int(id, "callbackPort", 12800)
+    private const val CALLBACK_PORT = 12800
 
     /** portal 授权的 client_id（同时也是 uri_scheme）。 */
-    private val OAUTH_CLIENT_ID: String
-        get() = ChannelTuning.str(id, "oauthClientId", OAuthLoopback.OAUTH_CLIENT_ID)
+    private val OAUTH_CLIENT_ID: String = OAuthLoopback.OAUTH_CLIENT_ID
 
-    private val LOGIN_PLUGIN_NAME: String
-        get() = ChannelTuning.str(id, "loginPluginName", "snap_vscode")
+    private const val LOGIN_PLUGIN_NAME = "snap_vscode"
 
-    private val LOGIN_PLUGIN_VERSION: String
-        get() = ChannelTuning.str(id, "loginPluginVersion", "1.0.0")
+    private const val LOGIN_PLUGIN_VERSION = "1.0.0"
 
-    private val TICKET_PLUGIN_NAME: String
-        get() = ChannelTuning.str(id, "ticketPluginName", OAuthLoopback.PLUGIN_NAME)
+    private val TICKET_PLUGIN_NAME: String = OAuthLoopback.PLUGIN_NAME
 
-    private val TICKET_PLUGIN_VERSION: String
-        get() = ChannelTuning.str(
-            id, ChannelTuning.K_PLUGIN_VERSION_ALT, OAuthLoopback.PLUGIN_VERSION)
+    private val TICKET_PLUGIN_VERSION: String = OAuthLoopback.PLUGIN_VERSION
 
     /** 票据换凭据端点。回调只给 secret 时用它。 */
-    private val EP_LOGIN_TICKET: String
-        get() = ChannelTuning.str(id, "epLoginTicket", "/snap-manager/v1/login/ticket")
+    private const val EP_LOGIN_TICKET = "/snap-manager/v1/login/ticket"
 
     /** 一次授权会话。换票要用到这里的 PKCE 与 DPoP 原值。 */
     data class LoginSession(
@@ -538,7 +500,6 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 refreshToken = refreshToken,
                 codeVerifier = codeVerifier,
                 dpop = dpop,
-                // 传 provider：让 STS 端点和 client_id 也能被调参覆盖
                 provider = id,
             )
             // 新凭据写回。refresh_token 是一次性的，必须立即持久化

@@ -1,6 +1,5 @@
 package com.ribbon.gateway.channel.auth
 
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -26,19 +25,16 @@ object BuddyLogin {
     /** 按 provider 分派的上游地址。 */
     private val ENDPOINT_BY_PROVIDER = mapOf(
         "buddy" to "https://copilot.tencent.com",
-        "workbuddy" to "https://www.workbuddy.ai",
     )
 
     /** 按 provider 分派的 User-Agent。 */
     private val UA_BY_PROVIDER = mapOf(
         "buddy" to "CodeBuddyIDE/1.106.1",
-        "workbuddy" to "WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/5.5.2",
     )
 
     /** 按 provider 分派的平台标识。 */
     private val PLATFORM_BY_PROVIDER = mapOf(
         "buddy" to "ide",
-        "workbuddy" to "workbuddy-ai",
     )
 
     /** 没在分派表里的 provider 的兜底值。 */
@@ -325,14 +321,12 @@ object BuddyLogin {
     private fun platformOf(provider: String): String =
         PLATFORM_BY_PROVIDER[provider] ?: PLATFORM_DEFAULT
 
-    /** 按 provider 取 User-Agent，与渠道调参页同源。 */
+    /** 按 provider 取 User-Agent，表里没有用兜底值。 */
     private fun userAgentOf(provider: String): String =
-        ChannelTuning.str(provider, ChannelTuning.K_UA,
-            UA_BY_PROVIDER[provider] ?: UA_DEFAULT)
+        UA_BY_PROVIDER[provider] ?: UA_DEFAULT
 
     private fun endpointOf(provider: String): String =
-        ChannelTuning.str(provider, ChannelTuning.K_HOST,
-            ENDPOINT_BY_PROVIDER[provider] ?: ENDPOINT_DEFAULT)
+        ENDPOINT_BY_PROVIDER[provider] ?: ENDPOINT_DEFAULT
 
     private fun domainOf(provider: String): String = runCatching {
         java.net.URI(endpointOf(provider)).host.orEmpty()

@@ -3,7 +3,6 @@ package com.ribbon.gateway.channel.impl
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelErrors
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -83,54 +82,37 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /** 默认模型取 configs 里 is_current 的那条。旧项目 XfyunClient.kt:25。 */
     override val defaultModel = "astronclaw-auto"
 
-    /** 星辰工作台：额度 / 会员 / 模型配置 / 弹窗。可调参。 */
-    private val WORKSPACE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
-            "https://agent.xfyun.cn/xingchen-studio")
+    /** 星辰工作台：额度 / 会员 / 模型配置 / 弹窗。 */
+    private const val WORKSPACE = "https://agent.xfyun.cn/xingchen-studio"
 
     /** MAAS 网关：对话。与 WORKSPACE 不同域。 */
-    private val MAAS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST,
-            "https://maas-api.cn-huabei-1.xf-yun.com")
+    private const val MAAS = "https://maas-api.cn-huabei-1.xf-yun.com"
 
-    private val EP_CREDITS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/points/balance")
+    private const val EP_CREDITS = "/points/balance"
 
-    private val EP_MEMBERSHIP: String
-        get() = ChannelTuning.str(id, "epMembership", "/membership/me")
+    private const val EP_MEMBERSHIP = "/membership/me"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+    private const val EP_CHAT = "/v1/chat/completions"
 
-    private val EP_CONFIGS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/bot/models/configs")
+    private const val EP_CONFIGS = "/bot/models/configs"
 
-    private val EP_USER_INFO: String
-        get() = ChannelTuning.str(id, "epUserInfo", "/userInfo")
+    private const val EP_USER_INFO = "/userInfo"
 
-    private val EP_POPUPS: String
-        get() = ChannelTuning.str(id, "epPopups", "/client-popups/pending")
+    private const val EP_POPUPS = "/client-popups/pending"
 
-    private val EP_POPUP_COMPLETE: String
-        get() = ChannelTuning.str(id, "epPopupComplete", "/client-popups/complete")
+    private const val EP_POPUP_COMPLETE = "/client-popups/complete"
 
-    private val EP_PLAN_CONFIG: String
-        get() = ChannelTuning.str(id, "epPlanConfig", "/membership/plan-config")
+    private const val EP_PLAN_CONFIG = "/membership/plan-config"
 
-    private val EP_POINTS_DETAILS: String
-        get() = ChannelTuning.str(id, "epPointsDetails", "/points/details")
+    private const val EP_POINTS_DETAILS = "/points/details"
 
-    private val EP_DOWNLOAD_CLAIM: String
-        get() = ChannelTuning.str(id, "epDownloadClaim", "/client-download-reward/claim")
+    private const val EP_DOWNLOAD_CLAIM = "/client-download-reward/claim"
 
-    private val STUDIO_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "3.4.4").trim()
+    private const val STUDIO_VERSION = "3.4.4"
 
-    private val CLIENT_TYPE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_CLIENT_PLATFORM, "21").trim()
+    private const val CLIENT_TYPE = "21"
 
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "AStudio/3.4.4").trim()
+    private const val UA = "AStudio/3.4.4"
 
     /** cookie 寿命。旧项目 XfyunClient.kt:102 COOKIE_TTL_MS。 */
     private const val COOKIE_TTL_MS = 365L * 24L * 60L * 60L * 1000L

@@ -6,7 +6,6 @@ import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CheckinResult
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
@@ -57,9 +56,8 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val brandColor = 0xFF2F6BFF
     override val loginKind = Channel.LoginKind.SMS
 
-    /** 主域名（含 /api/v1 前缀）。可调参。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://loomyad.xunfei.cn/api/v1")
+    /** 主域名（含 /api/v1 前缀）。 */
+    private const val BASE = "https://loomyad.xunfei.cn/api/v1"
 
     /** 业务成功码。注意是**字符串**，不是数字 0。 */
     private const val OK_CODE = "000000"
@@ -67,49 +65,35 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /** 凭据失效的业务码（HTTP 仍是 200）。 */
     private const val CODE_AUTH_FAIL = "100002"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/chat/completions")
+    private const val EP_CHAT = "/chat/completions"
 
-    private val EP_BALANCE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/points/balance")
+    private const val EP_BALANCE = "/points/balance"
 
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/models")
+    private const val EP_MODELS = "/models"
 
-    /** 新手任务列表路径。旧项目 LoomyClient.kt:444。 */
-    private val EP_TASKS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS, "/onboarding/tasks")
-            .let { if (it.startsWith("/")) it else "/$it" }
+    /** 新手任务列表路径。 */
+    private const val EP_TASKS = "/onboarding/tasks"
 
-    /** 新手任务完成上报路径。旧项目 LoomyClient.kt:448。 */
-    private val EP_TASK_COMPLETE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASK_COMPLETE, "/onboarding/tasks/complete")
-            .let { if (it.startsWith("/")) it else "/$it" }
+    /** 新手任务完成上报路径。 */
+    private const val EP_TASK_COMPLETE = "/onboarding/tasks/complete"
 
-    /** 兑换码充值路径。旧项目 LoomyClient.kt:613。 */
-    private val EP_REDEEM: String
-        get() = ChannelTuning.str(id, "epRedeem", "/points/redemption-codes/redeem")
+    /** 兑换码充值路径。 */
+    private const val EP_REDEEM = "/points/redemption-codes/redeem"
 
-    /** 邀请码绑定状态/绑定路径。旧项目 LoomyClient.kt:655/:669。 */
-    private val EP_ACTIVATION: String
-        get() = ChannelTuning.str(id, "epActivation", "/points/activation")
+    /** 邀请码绑定状态/绑定路径。 */
+    private const val EP_ACTIVATION = "/points/activation"
 
-    /** 积分流水查询（含余额字段）。旧项目 LoomyClient.kt:713。 */
-    private val EP_POINTS_RECORDS: String
-        get() = ChannelTuning.str(id, "epPointsRecords",
-            "/points/records?pageNo=1&pageSize=1&recordType=all")
+    /** 积分流水查询（含余额字段）。 */
+    private const val EP_POINTS_RECORDS = "/points/records?pageNo=1&pageSize=1&recordType=all"
 
-    /** 我的邀请码列表路径。旧项目 LoomyClient.kt:787。 */
-    private val EP_INVITATION_CODES: String
-        get() = ChannelTuning.str(id, "epInvitationCodes", "/invitation-codes")
+    /** 我的邀请码列表路径。 */
+    private const val EP_INVITATION_CODES = "/invitation-codes"
 
     /** 客户端 UA。 */
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "Loomy|Desktop|Electron|macOS")
+    private const val UA = "Loomy|Desktop|Electron|macOS"
 
     /** loomy-version 头的值。 */
-    private val CLIENT_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_APP_VERSION, "0.9.38")
+    private const val CLIENT_VERSION = "0.9.38"
 
     /** chatid / msgid 头：按 uid 做 MD5，同一账号稳定。 */
     private fun sessionIdOf(acc: Account, prefix: String): String {

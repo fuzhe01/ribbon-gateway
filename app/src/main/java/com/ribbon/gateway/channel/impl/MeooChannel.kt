@@ -7,7 +7,6 @@ import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.CheckinResult
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CredentialChannel
@@ -60,39 +59,22 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val defaultModel = "auto"
 
     /** 主域名。 */
-    private val BASE: String
-        get() {
-            val v = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://meoo.com").trim()
-            if (v.isEmpty()) return "https://meoo.com"
-            val withScheme = if (v.startsWith("http")) v else "https://$v"
-            return withScheme.trimEnd('/')
-        }
+    private const val BASE = "https://meoo.com"
 
     /** 用户信息路径。 */
-    private val EP_USER: String
-        get() = ep("epUser", "/api/v1/user/me")
+    private const val EP_USER = "/api/v1/user/me"
 
     /** 权益路径。 */
-    private val EP_ENTITLEMENT: String
-        get() = ep(ChannelTuning.K_EP_CREDITS, "/api/mc/entitlement/get")
+    private const val EP_ENTITLEMENT = "/api/mc/entitlement/get"
 
     /** 模型列表路径。 */
-    private val EP_MODELS: String
-        get() = ep(ChannelTuning.K_EP_MODELS, "/api/v1/agent/models")
+    private const val EP_MODELS = "/api/v1/agent/models"
 
     /** 建任务路径。 */
-    private val EP_CHAT: String
-        get() = ep(ChannelTuning.K_EP_CHAT, "/api/assistant/start")
+    private const val EP_CHAT = "/api/assistant/start"
 
     /** 取消息路径。 */
-    private val EP_MESSAGES: String
-        get() = ep("epMessages", "/api/v1/agent/chat/messages")
-
-    private fun ep(key: String, fallback: String): String {
-        val raw = ChannelTuning.str(id, key, fallback).trim()
-        if (raw.isEmpty()) return fallback
-        return if (raw.startsWith("/")) raw else "/$raw"
-    }
+    private const val EP_MESSAGES = "/api/v1/agent/chat/messages"
 
     private const val CODE_NEED_LOGIN = "NEED_LOGIN"
 
@@ -113,7 +95,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private fun headers(cookie: String, accept: String): Headers = Headers.Builder()
         .add("Accept", accept)
         .add("Accept-Language", "zh-CN,zh;q=0.9")
-        .add("User-Agent", ChannelTuning.str(id, ChannelTuning.K_UA, UA_DEFAULT))
+        .add("User-Agent", UA_DEFAULT)
         .add("Content-Type", "application/json")
         .add("Origin", BASE)
         .add("Referer", BASE + "/")

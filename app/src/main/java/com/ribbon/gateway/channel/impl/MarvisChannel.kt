@@ -11,7 +11,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.OAuthLoopback
 import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
@@ -74,60 +73,45 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     override val defaultModel = "main-auto"
 
-    // ── 端点与常量（可调参）────────────────────────────────────────
+    // ── 端点与常量 ─────────────────────────────────────────────────
 
     /** 对话与业务域名。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://yybadaccess.3g.qq.com").trimEnd('/')
+    private const val BASE = "https://yybadaccess.3g.qq.com"
 
     /** 登录域名。 */
-    private val AUTH_BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://yybadaccess.3g.qq.com").trimEnd('/')
+    private const val AUTH_BASE = "https://yybadaccess.3g.qq.com"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+    private const val EP_CHAT = "/v1/chat/completions"
 
-    private val EP_CREDITS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/v3/marvis_get_wallet")
+    private const val EP_CREDITS = "/v3/marvis_get_wallet"
 
-    private val EP_REFRESH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/marvis_client_login/marvis_refresh_token")
+    private const val EP_REFRESH = "/marvis_client_login/marvis_refresh_token"
 
     /** 登录回调路径，同时作为 WebView 的回调前缀。 */
-    private val OAUTH_REDIRECT_PATH: String
-        get() = ChannelTuning.str(id, "oauthRedirectPath", "/marvis_client_login/marvis_oauth")
+    private const val OAUTH_REDIRECT_PATH = "/marvis_client_login/marvis_oauth"
 
     /** 客户端 UA，对话用。 */
-    private val CLIENT_UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "AsyncOpenAI/Python 2.32.0")
+    private const val CLIENT_UA = "AsyncOpenAI/Python 2.32.0"
 
     /** 浏览器 UA，登录与业务接口用。 */
-    private val BROWSER_UA: String
-        get() = ChannelTuning.str(id, "browserUa",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Marvis/1.60.3300.408 Chrome/152.0.7977.130 Electron/44.7.0 Safari/537.36")
+    private const val BROWSER_UA =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Marvis/1.60.3300.408 Chrome/152.0.7977.130 Electron/44.7.0 Safari/537.36"
 
-    private val CLIENT_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "1.60.3300.765")
+    private const val CLIENT_VERSION = "1.60.3300.765"
 
-    private val OS_VERSION: String
-        get() = ChannelTuning.str(id, "osVersion", "Windows-10-10.0.26200")
+    private const val OS_VERSION = "Windows-10-10.0.26200"
 
     /** 默认登录方式：QC = QQ，WX = 微信。 */
-    private val DEFAULT_LOGIN_TYPE: String
-        get() = ChannelTuning.str(id, "loginType", "QC")
+    private const val DEFAULT_LOGIN_TYPE = "QC"
 
-    private val QQ_APP_ID: String
-        get() = ChannelTuning.str(id, "qqAppId", "1903794758")
+    private const val QQ_APP_ID = "1903794758"
 
-    private val WX_APP_ID: String
-        get() = ChannelTuning.str(id, "wxAppId", "wxb650708317d56f88")
+    private const val WX_APP_ID = "wxb650708317d56f88"
 
-    private val ACCESS_KEY: String
-        get() = ChannelTuning.str(id, "accessKey", "fpzkeTlcGLVP37qiOWd29MyaOqaJYxMi")
+    private const val ACCESS_KEY = "fpzkeTlcGLVP37qiOWd29MyaOqaJYxMi"
 
-    private val BUSINESS_ID: String
-        get() = ChannelTuning.str(id, "businessId", "marvis_client")
+    private const val BUSINESS_ID = "marvis_client"
 
     private val SAFE_FIRST_LINE = "You are Marvis, Tencent's AI assistant."
 

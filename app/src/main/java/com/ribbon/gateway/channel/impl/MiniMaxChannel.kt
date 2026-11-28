@@ -2,7 +2,6 @@ package com.ribbon.gateway.channel.impl
 
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelCapabilities
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -78,74 +77,53 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     // ── 域名 ──────────────────────────────────────────────────────────
 
     /** agent 业务域名：对话 / 额度 / 签到。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://agent.minimax.cn")
+    private const val BASE = "https://agent.minimax.cn"
 
     /** 账号域名：设备码申请与换票 / 续期。 */
-    private val ACCOUNT_BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://account.minimax.cn")
+    private const val ACCOUNT_BASE = "https://account.minimax.cn"
 
     // ── 端点 ──────────────────────────────────────────────────────────
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/mavis/api/v1/llm/v1/messages")
+    private const val EP_CHAT = "/mavis/api/v1/llm/v1/messages"
 
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/mavis/api/v1/models")
+    private const val EP_MODELS = "/mavis/api/v1/models"
 
-    private val EP_CREDITS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/minimax-cloud/api/v1/credit/details")
+    private const val EP_CREDITS = "/minimax-cloud/api/v1/credit/details"
 
-    private val EP_SIGNIN_STATUS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
-            "/minimax-cloud/api/v1/signin/status")
+    private const val EP_SIGNIN_STATUS = "/minimax-cloud/api/v1/signin/status"
 
-    private val EP_SIGNIN_CLAIM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
-            "/minimax-cloud/api/v1/signin/claim")
+    private const val EP_SIGNIN_CLAIM = "/minimax-cloud/api/v1/signin/claim"
 
     /** 换票端点：续期与设备码轮询共用。 */
-    private val EP_TOKEN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/oauth2/token")
+    private const val EP_TOKEN = "/oauth2/token"
 
     /** 设备码申请端点。 */
-    private val EP_DEVICE_CODE: String
-        get() = ChannelTuning.str(id, "epDeviceCode", "/oauth2/device/code")
+    private const val EP_DEVICE_CODE = "/oauth2/device/code"
 
     // ── 客户端标识 ────────────────────────────────────────────────────
 
-    private val CLIENT_ID: String
-        get() = ChannelTuning.str(id, "clientId", "mcode-public")
+    private const val CLIENT_ID = "mcode-public"
 
-    private val SCOPE: String
-        get() = ChannelTuning.str(id, "scope", "agent.default")
+    private const val SCOPE = "agent.default"
 
-    private val AUDIENCE: String
-        get() = ChannelTuning.str(id, "audience", "agent-backend")
+    private const val AUDIENCE = "agent-backend"
 
     /** 对话 UA。 */
-    private val UA_AGENT: String
-        get() = ChannelTuning.str(id, "ua.agent", "MiniMaxAgent")
+    private const val UA_AGENT = "MiniMaxAgent"
 
     /** 额度 / 签到 UA。 */
-    private val UA_BUSINESS: String
-        get() = ChannelTuning.str(id, "ua.business", "MiniMaxCode")
+    private const val UA_BUSINESS = "MiniMaxCode"
 
     /** 设备码 / 续期 UA。 */
-    private val UA_LOGIN: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "MiniMaxAgent")
+    private const val UA_LOGIN = "MiniMaxAgent"
 
-    private val ANTHROPIC_VERSION: String
-        get() = ChannelTuning.str(id, "anthropicVersion", "2023-06-01")
+    private const val ANTHROPIC_VERSION = "2023-06-01"
 
     /** mavis 网关的 agent id（对应请求头 X-Mavis-Agent-Id）。 */
-    private val MAVIS_AGENT_ID: String
-        get() = ChannelTuning.str(id, "mavisAgentId", "main")
+    private const val MAVIS_AGENT_ID = "main"
 
     /** mavis 网关的 x-api-key。 */
-    private val MAVIS_API_KEY: String
-        get() = ChannelTuning.str(id, "mavisApiKey", "sk-xxx")
+    private const val MAVIS_API_KEY = "sk-xxx"
 
     private const val DEFAULT_MAX_TOKENS = 8192
 

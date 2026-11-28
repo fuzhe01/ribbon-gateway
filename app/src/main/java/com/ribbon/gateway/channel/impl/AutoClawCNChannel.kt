@@ -11,7 +11,6 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.RefreshCapability
 import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
@@ -60,65 +59,39 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
-    /** 主域名。可调参。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST,
-            "https://autoglm-acceleration-api.zhipuai.cn")
+    /** 主域名。 */
+    private const val BASE = "https://autoglm-acceleration-api.zhipuai.cn"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT,
-            "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions")
+    private const val EP_CHAT = "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions"
 
-    /** 模型配置路径。旧项目 AutoClawClient.kt:82 EP_MODELS。 */
-    private val EP_MODELS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS,
-            "/autoclaw-proxy/proxy/autoclaw-model-config")
+    /** 模型配置路径。 */
+    private const val EP_MODELS = "/autoclaw-proxy/proxy/autoclaw-model-config"
 
-    private val EP_REFRESH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/userapi/v1/refresh")
+    private const val EP_REFRESH = "/userapi/v1/refresh"
 
-    private val EP_TASKS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS,
-            "/autoclaw-proxy/proxy/autoclaw-task-list")
+    private const val EP_TASKS = "/autoclaw-proxy/proxy/autoclaw-task-list"
 
-    private val EP_TASK_COMPLETE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASK_COMPLETE,
-            "/autoclaw-proxy/proxy/autoclaw-task-complete")
+    private const val EP_TASK_COMPLETE = "/autoclaw-proxy/proxy/autoclaw-task-complete"
 
-    private val EP_WALLETS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/agent-assetmgr/api/v2/wallets")
+    private const val EP_WALLETS = "/agent-assetmgr/api/v2/wallets"
 
-    private val EP_SMS_SEND: String
-        get() = ChannelTuning.str(id, "epSmsSend", "/userapi/v1/agent-send-code")
+    private const val EP_SMS_SEND = "/userapi/v1/agent-send-code"
 
-    private val EP_SMS_LOGIN: String
-        get() = ChannelTuning.str(id, "epSmsLogin", "/userapi/v1/agent-login")
+    private const val EP_SMS_LOGIN = "/userapi/v1/agent-login"
 
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "autoglm_app/1.0")
+    private const val UA = "autoglm_app/1.0"
 
     // 这两个参与签名，改错会 400002
-    private val SOURCE_ID: String
-        get() = ChannelTuning.str(id, "sourceId", "autoclaw")
+    private const val SOURCE_ID = "autoclaw"
 
-    private val CLIENT_VERSION: String
-        get() = ChannelTuning.str(id, "clientVersion", "1.18.5")
+    private const val CLIENT_VERSION = "1.18.5"
 
-    private val APP_ID: String
-        get() = ChannelTuning.str(id, "appId", "100001")
+    private const val APP_ID = "100001"
 
-    /**
-     * 每日签到任务的固定 task_id。
-     *
-     * 上游任务列表里还有 daily_inspiration_center 等其他 daily 任务，
-     * 不能「遍历取第一个 daily」，必须认准这个 id。
-     */
-    private val DAILY_SIGNIN_ID: String
-        get() = ChannelTuning.str(id, "dailySigninId", "daily_signin")
+    /** 每日签到任务的固定 task_id（不能遍历取第一个 daily 任务）。 */
+    private const val DAILY_SIGNIN_ID = "daily_signin"
 
-    private val SIGN_SECRET: String
-        get() = ChannelTuning.str(id, "signSecret", "f327a8dd69decacbd47a7e388731f788")
+    private const val SIGN_SECRET = "f327a8dd69decacbd47a7e388731f788"
     private const val IDENTITY_PREFIX =
         "You are a personal assistant running inside OpenClaw.\n\n" +
         "## Tooling\n" +
@@ -680,7 +653,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         }
     }
 
-    // ── 一次性任务（与国际版共用协议，端点走本渠道调参；旧项目 AutoClawClient.kt:498/:562）──
+    // ── 一次性任务（与国际版共用协议）──────────────────────────────
 
     /** 最近一次任务列表调用的失败原因。成功时为空串。 */
     @Volatile

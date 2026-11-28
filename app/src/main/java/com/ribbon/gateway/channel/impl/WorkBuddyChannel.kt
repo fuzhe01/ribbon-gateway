@@ -13,7 +13,6 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.BuddyLogin
 import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
@@ -70,23 +69,17 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     /** 默认模型。 */
     override val defaultModel = "hy4flash-free"
 
-    /** 主域名。可调参：上游换域名时改 `host` 即可。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://copilot.tencent.com")
+    /** 主域名。 */
+    private const val BASE = "https://copilot.tencent.com"
 
-    private val EP_CHAT: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v2/plugin/chat/completions")
+    private const val EP_CHAT = "/v2/plugin/chat/completions"
 
-    private val EP_REFRESH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH,
-            "/v2/plugin/auth/token/refresh")
+    private const val EP_REFRESH = "/v2/plugin/auth/token/refresh"
 
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "CodeBuddyIDE/1.106.1")
+    private const val UA = "CodeBuddyIDE/1.106.1"
 
     /** IDE 版本号，进 X-IDE-Version 头。 */
-    private val IDE_VERSION: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_IDE_VERSION, "1.106.1")
+    private const val IDE_VERSION = "1.106.1"
 
     /**
      * 授权登录协议。
@@ -105,27 +98,15 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     /** OAuth 完成：用回调内容换账号。 */
     override suspend fun complete(payload: String?): Account? = loginProtocol.complete(payload)
 
-    /**
-     * `X-Domain` 头的值。
-     *
-     * **从 [BASE] 派生而不是独立常量**：这两处必须是同一个域名，
-     * 分开写会出现「改了 BASE 忘了改 DOMAIN」→ 上游 403
-     * （实测缺这个头或值不对都返回 403）。
-     */
+    /** `X-Domain` 头的值，从 [BASE] 派生保证同域。 */
     private val DOMAIN: String
         get() = BASE.removePrefix("https://").removePrefix("http://").trimEnd('/')
 
-    private val EP_USER_RESOURCE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS,
-            "/v2/billing/meter/get-user-resource")
+    private const val EP_USER_RESOURCE = "/v2/billing/meter/get-user-resource"
 
-    private val EP_CHECKIN_STATUS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
-            "/v2/billing/meter/checkin-activity-status")
+    private const val EP_CHECKIN_STATUS = "/v2/billing/meter/checkin-activity-status"
 
-    private val EP_CHECKIN_CLAIM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
-            "/v2/billing/meter/daily-checkin")
+    private const val EP_CHECKIN_CLAIM = "/v2/billing/meter/daily-checkin"
 
     /** 上游「今日已签到」。 */
     private const val CODE_ALREADY_CLAIMED = 10001

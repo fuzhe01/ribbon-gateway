@@ -13,7 +13,6 @@ import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.RefreshCapability
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
@@ -72,62 +71,43 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val defaultModel = "qoder-default"
 
     /** 对话网关。 */
-    private val BASE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_HOST, "https://gateway.qoder.com.cn")
+    private const val BASE = "https://gateway.qoder.com.cn"
 
     /** SASH 接口域名：额度、活动、签到、续期、用户信息。 */
-    private val SASH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_AUTH_HOST, "https://openapi.qoder.com.cn")
+    private const val SASH = "https://openapi.qoder.com.cn"
 
     /** 移动端 UA，用于登录、续期和 SASH 接口。 */
-    private val UA: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_UA, "okhttp/4.12.0 QoderCNMobile/0.11.0")
+    private const val UA = "okhttp/4.12.0 QoderCNMobile/0.11.0"
 
     /** 登录用的 client_id。 */
-    private val LOGIN_CLIENT_ID: String
-        get() = ChannelTuning.str(
-            id, "loginClientId", "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
-        )
+    private const val LOGIN_CLIENT_ID = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"
 
     /** 登录页面域名。 */
-    private val WEB: String
-        get() = ChannelTuning.str(id, "webHost", "https://qoder.com.cn")
+    private const val WEB = "https://qoder.com.cn"
 
     /** 移动端 SSO 回调 scheme，同时作为 WebView 的回调前缀。 */
-    private val REDIRECT_URI: String
-        get() = ChannelTuning.str(id, "redirectUri", "qoder-mobile://sso/callback")
+    private const val REDIRECT_URI = "qoder-mobile://sso/callback"
 
-    // ── 端点路径（可调参）──────────────────────────────────────────
+    // ── 端点路径 ────────────────────────────────────────────────────
 
-    private val EP_CHAT_PATH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHAT, "/v1/chat/completions")
+    private const val EP_CHAT_PATH = "/v1/chat/completions"
 
-    private val EP_USAGE: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CREDITS, "/sash/api/v2/me/usage")
+    private const val EP_USAGE = "/sash/api/v2/me/usage"
 
-    private val EP_CAMPAIGNS: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_INFO,
-            "/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT")
+    private const val EP_CAMPAIGNS = "/sash/api/v1/me/campaigns?actionType=CLAIM_BENEFIT"
 
-    private val EP_CAMPAIGN_CLAIM: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_CHECKIN_CLAIM,
-            "/sash/api/v1/me/campaigns/{id}/claim")
+    private const val EP_CAMPAIGN_CLAIM = "/sash/api/v1/me/campaigns/{id}/claim"
 
-    private val EP_NOTIFICATION_READ: String
-        get() = ChannelTuning.str(id, "epNotifRead", "/sash/api/v1/me/notifications/{id}/read")
+    private const val EP_NOTIFICATION_READ = "/sash/api/v1/me/notifications/{id}/read"
 
     /** 用户信息：登录后取 uid / 昵称 / 组织。 */
-    private val EP_USERINFO: String
-        get() = ChannelTuning.str(id, "epUserinfo", "/api/v1/userinfo")
+    private const val EP_USERINFO = "/api/v1/userinfo"
 
-    private val EP_REFRESH_PATH: String
-        get() = ChannelTuning.str(id, ChannelTuning.K_EP_REFRESH, "/api/v1/deviceToken/refresh")
+    private const val EP_REFRESH_PATH = "/api/v1/deviceToken/refresh"
 
-    private val EP_LOGIN_INIT: String
-        get() = ChannelTuning.str(id, "epLoginInit", "/app/auth/aliyun/init")
+    private const val EP_LOGIN_INIT = "/app/auth/aliyun/init"
 
-    private val EP_LOGIN_CALLBACK: String
-        get() = ChannelTuning.str(id, "epLoginCallback", "/app/auth/aliyun/callback")
+    private const val EP_LOGIN_CALLBACK = "/app/auth/aliyun/callback"
 
     /** 最近一次 startLogin 拿到的 state，供回调缺 state 时使用。 */
     @Volatile private var pendingState: String = ""
@@ -333,29 +313,22 @@ object QoderChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     }
 
     /** 额度查询用的 cosy-clienttype。 */
-    private val CLIENT_TYPE_USAGE: String
-        get() = ChannelTuning.str(id, "clientTypeUsage", "10")
+    private const val CLIENT_TYPE_USAGE = "10"
 
     /** 活动/签到用的 cosy-clienttype。 */
-    private val CLIENT_TYPE_CAMPAIGN: String
-        get() = ChannelTuning.str(id, "clientTypeCampaign", "12")
+    private const val CLIENT_TYPE_CAMPAIGN = "12"
 
     /** 对话请求的 UA。 */
-    private val CHAT_UA: String
-        get() = ChannelTuning.str(id, "ua.chat", "qoder")
+    private const val CHAT_UA = "qoder"
 
     /** cosy 协议版本。 */
-    private val COSY_VERSION: String
-        get() = ChannelTuning.str(id, "cosyVersion", "0.11.0")
+    private const val COSY_VERSION = "0.11.0"
 
     /** cosy 机器系统标识。 */
-    private val COSY_MACHINE_OS: String
-        get() = ChannelTuning.str(id, "cosyMachineOs", "android")
+    private const val COSY_MACHINE_OS = "android"
 
     /** 阿里云 SSO 登录页。 */
-    private val SSO_LOGIN_PAGE: String
-        get() = ChannelTuning.str(id, "ssoLoginPage",
-            "https://account.aliyun.com/login/login_aliyun.htm")
+    private const val SSO_LOGIN_PAGE = "https://account.aliyun.com/login/login_aliyun.htm"
 
     /** 同实名其他账号已领取的失败码。 */
     private const val SAME_PERSON_ALREADY_CLAIMED = "SAME_PERSON_ALREADY_CLAIMED"
