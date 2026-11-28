@@ -258,12 +258,34 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     /** 无每日签到：623 条流水里没有周期性发放，dailyBalance 由服务端按天重置。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
-    /** 模型列表：GET /models，只取 type == chat 的条目。 */
+    /** 模型名拆可读名与倍率。旧项目 LoomyClient.kt:293 splitNameAndRate。 */
+    private fun splitNameAndRate(rawName: String, fallbackId: String): Pair<String, String> {
+        val src = rawName.trim()
+        val tail = Regex("[（(]\\s*[xX]\\s*(\\d+(?:\\.\\d+)?)\\s*[)）]\\s*$")
+        tail.find(src)?.let { m ->
+            val rate = "x" + m.groupValues[1]
+            val name = src.substring(0, m.range.first).trim()
+            val clean = name.trimEnd('·', ' ', '-', '：', ':').trim()
+            if (clean.isNotEmpty()) return clean to rate
+        }
+        val sep = src.substringAfter(" · ", "")
+        if (sep.isNotEmpty()) {
+            sep.trim().let { c ->
+                if (Regex("[xX]\\d+(?:\\.\\d+)?").matches(c)) {
+                    val name = src.substringBefore(" · ").trim()
+                    if (name.isNotEmpty()) return name to c.replace(" ", "")
+                }
+            }
+        }
+        return (src.ifEmpty { fallbackId }) to ""
+    }
+
+    /** 模型列表：GET /models，只取 type == chat；元数据写 ModelCatalog。旧项目 LoomyClient.kt:231-291。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
                 .url(BASE + EP_MODELS)
-                .headers(headers(account).toHeaders())
+                .headers(bizHeaders(account).toHeaders())
                 .get()
                 .build()
             val resp = Http.client.newCall(req).execute()
@@ -277,15 +299,43 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             val arr = runCatching { JSONArray(text) }.getOrNull()
                 ?: runCatching { JSONObject(text).optJSONArray("data") }.getOrNull()
                 ?: return@withContext emptyList()
-            buildList {
-                for (i in 0 until arr.length()) {
-                    val m = arr.optJSONObject(i) ?: continue
-                    val type = m.optString("type")
-                    if (type.isNotEmpty() && type != "chat") continue
-                    val modelId = m.optString("id")
-                    if (modelId.isNotEmpty()) add(modelId)
+            val out = ArrayList<JSONObject>(arr.length())
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val type = m.optString("type")
+                if (type.isNotEmpty() && type != "chat") continue
+                val modelId = m.optString("id")
+                if (modelId.isEmpty()) continue
+                // 元数据映射照旧项目 LoomyClient.kt:259-285。
+                val rawName = m.optString("name", modelId)
+                val (name, credits) = splitNameAndRate(rawName, modelId)
+                val caps = m.optJSONObject("capabilities")
+                val o = JSONObject().put("id", modelId).put("name", name)
+                if (credits.isNotEmpty()) o.put("credits", credits)
+                m.opt("context_length")?.let {
+                    if (it is Number && it.toInt() > 0) o.put("max_input_tokens", it.toInt())
                 }
+                m.opt("max_output_tokens")?.let {
+                    if (it is Number && it.toInt() > 0) o.put("max_output_tokens", it.toInt())
+                }
+                caps?.let { c ->
+                    c.opt("reasoning")?.let {
+                        if (it is Boolean) o.put("supports_reasoning", it)
+                    }
+                    c.optJSONArray("input_modalities")?.let { a ->
+                        o.put("supports_images",
+                            (0 until a.length()).any { a.optString(it) == "image" })
+                    }
+                    c.opt("function_calling")?.let {
+                        if (it is Boolean && it) o.put("supports_tools", true)
+                    }
+                }
+                out.add(o)
             }
+            com.ribbon.gateway.data.ModelCatalog.put(
+                com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out,
+            )
+            out.map { it.optString("id") }
         } catch (e: Exception) {
             RLog.e("Loomy", "模型列表异常", e)
             emptyList()
