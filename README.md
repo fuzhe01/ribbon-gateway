@@ -1,6 +1,6 @@
 # Ribbon 网关
 
-把 27 个 AI 渠道的模型，聚合成一个 **OpenAI 兼容的本地网关**，装在 Android 手机上。
+把 21 个 AI 渠道的模型，聚合成一个 **OpenAI 兼容的本地网关**，装在 Android 手机上。
 
 手机上有了一堆 AI 客户端，每个都要单独登录、单独记额度、单独看限流。
 Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:<端口>/v1`：
@@ -11,7 +11,7 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 
 | 问题 | Ribbon 的做法 |
 |---|---|
-| 27 个渠道 27 套登录 | 统一登录入口，六种登录方式按渠道自动判定 |
+| 21 个渠道 21 套登录 | 统一登录入口，登录方式按渠道自动判定 |
 | 不知道哪个号还有额度 | 额度卡片 + 额度排序，优先用剩得多的 |
 | 某个号限流了要手动换 | 429 / 额度耗尽自动 failover 到下一个号 |
 | 凭据过期了要重登 | 到期前 1 小时自动续期，失败的进续期日志 |
@@ -27,17 +27,15 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 
 ## 支持的渠道
 
-27 个，按登录方式分组：
+21 个，按登录方式分组：
 
 - **短信登录**：AutoClaw、AutoClawCN、Loomy、Raccoon
-- **OAuth 授权**：Accio、CodeArts、Trae、Qoder、QoderCN、Dumate、MiniMax、QwenOffice、
-  Gemini、Lobsterai、ZCode、Marvis、WorkBuddy、WorkBuddyIntl
-- **设备码**：Cline
-- **Cookie 登录**：Astudio、Xfyun、Doubao、Meoo、Magicrew、MagicrewIntl、
-  MonkeyCode、MonkeyCodeIntl
+- **OAuth 授权**：CodeArts、Trae、Qoder、QoderCN、Dumate、MiniMax、QwenOffice、
+  ZCode、Marvis、WorkBuddy、OfficeAce（果办）
+- **Cookie 登录**：Astudio、Xfyun、Doubao、Meoo、Magicrew、MonkeyCode
 
-**27 个渠道全部是真实登录**，没有网页兜底 —— 每个渠道的 `loginKind`
-与对应协议实现都已对齐，出处行号写在渠道文件注释里。
+**21 个渠道全部是真实登录**，没有网页兜底 —— 每个渠道的 `loginKind`
+与对应协议实现都已对齐。
 
 具体每个渠道的额度 / 签到 / 续期支持情况见 [PROJECT_STATUS.md](./PROJECT_STATUS.md)。
 
@@ -46,7 +44,7 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 五个 tab：
 
 - **控制台** —— 对话测试
-- **渠道** —— 账号列表、额度、登录、渠道调参、活动任务
+- **渠道** —— 账号列表、额度、登录、活动任务
 - **模型** —— 模型列表、同步、校验
 - **日志** —— 请求日志、原始日志、统计
 - **设置** —— 网关、网络、策略、保活、韧性、访问控制

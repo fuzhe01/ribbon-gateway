@@ -10,47 +10,154 @@ import org.json.JSONObject
  * 上游缓存按账号隔离。中途换号等于把整段对话的缓存作废，
  * 下一次请求要重新计算全部上下文，延迟和费用都翻倍。
  *
- * ## 与旧项目的区别
- * 旧项目（`StickySession.kt`）把存储和判定混在一起。这里只存映射，
- * 判定交给 [Router]。
+ * ## 存储策略
+ * 请求热路径只改内存；落盘走单线程执行器 + 5 秒节流。
+ * 条目带时间戳：TTL 24 小时过期清理，容量上限 500 条按最旧淘汰。
+ *
+ * 判定交给 [com.ribbon.gateway.server.Router]，这里只存映射。
  */
 class StickySessionStore(private val file: File) {
-    /** sessionKey → "provider/uid" */
-    private val map = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    private class Entry(val accountKey: String, val updatedAt: Long)
+
+    /** sessionKey → 绑定条目。 */
+    private val map = java.util.concurrent.ConcurrentHashMap<String, Entry>()
+
+    private val saveLock = Any()
+
+    private val ioExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "sticky-session-io").apply { isDaemon = true }
+    }
+    private val persistScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val persistRequested = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init { load() }
 
     private fun load() {
         if (!file.exists()) return
+        val now = System.currentTimeMillis()
         runCatching {
             val o = JSONObject(file.readText(Charsets.UTF_8))
             for (key in o.keys()) {
-                map[key] = o.optString(key)
+                when (val v = o.opt(key)) {
+                    // 旧格式：值直接是 "provider/uid"，时间戳按加载时刻补
+                    is String -> if (v.isNotEmpty()) map[key] = Entry(v, now)
+                    is JSONObject -> {
+                        val acc = v.optString("a")
+                        val t = v.optLong("t", 0L)
+                        if (acc.isNotEmpty() && t > 0 && now - t <= TTL_MS) {
+                            map[key] = Entry(acc, t)
+                        }
+                    }
+                }
             }
         }.onFailure {
             com.ribbon.gateway.core.RLog.w("Sticky", "会话映射加载失败: ${it.message}")
         }
     }
 
-    private fun save() {
-        runCatching {
-            val o = JSONObject()
-            map.forEach { (k, v) -> o.put(k, v) }
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(o.toString(2), Charsets.UTF_8)
-            tmp.renameTo(file)
-        }.onFailure {
-            com.ribbon.gateway.core.RLog.e("Sticky", "会话映射保存失败: ${it.message}")
+    /** 同步落盘：tmp + rename，rename 失败回退 copy。 */
+    private fun saveNow() {
+        synchronized(saveLock) {
+            runCatching {
+                val o = JSONObject()
+                val now = System.currentTimeMillis()
+                map.forEach { (k, v) ->
+                    if (now - v.updatedAt <= TTL_MS) {
+                        o.put(k, JSONObject().put("a", v.accountKey).put("t", v.updatedAt))
+                    }
+                }
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(o.toString(2), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+            }.onFailure {
+                com.ribbon.gateway.core.RLog.e("Sticky", "会话映射保存失败: ${it.message}")
+            }
         }
     }
 
-    fun get(sessionKey: String): String? = map[sessionKey]
-    fun put(sessionKey: String, accountKey: String) { map[sessionKey] = accountKey; save() }
-    fun remove(sessionKey: String) { map.remove(sessionKey); save() }
+    /** 节流落盘：5 秒合并一批写入；期间有新写入则再排一轮。 */
+    private fun schedulePersist() {
+        persistRequested.set(true)
+        if (!persistScheduled.compareAndSet(false, true)) return
+        try {
+            ioExecutor.execute {
+                try {
+                    Thread.sleep(PERSIST_DEBOUNCE_MS)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                try {
+                    persistRequested.set(false)
+                    saveNow()
+                } finally {
+                    persistScheduled.set(false)
+                    if (persistRequested.get()) schedulePersist()
+                }
+            }
+        } catch (t: Throwable) {
+            persistScheduled.set(false)
+            throw t
+        }
+    }
 
-    fun clearAll() { map.clear(); save() }
+    /** 读绑定；过期条目顺手移除。 */
+    fun get(sessionKey: String): String? {
+        val now = System.currentTimeMillis()
+        var result: String? = null
+        map.computeIfPresent(sessionKey) { _, e ->
+            if (now - e.updatedAt > TTL_MS) null
+            else { result = e.accountKey; e }
+        }
+        return result
+    }
+
+    fun put(sessionKey: String, accountKey: String) {
+        if (sessionKey.isEmpty() || accountKey.isEmpty()) return
+        map[sessionKey] = Entry(accountKey, System.currentTimeMillis())
+        if (map.size > MAX_ENTRIES) prune()
+        schedulePersist()
+    }
+
+    fun remove(sessionKey: String) {
+        if (map.remove(sessionKey) != null) schedulePersist()
+    }
+
+    /** 清 TTL 过期条目；超容量按最旧淘汰。 */
+    private fun prune() {
+        val now = System.currentTimeMillis()
+        map.entries.forEach { (k, e) ->
+            if (now - e.updatedAt > TTL_MS) map.remove(k, e)
+        }
+        val over = map.size - MAX_ENTRIES
+        if (over > 0) {
+            map.entries.sortedBy { it.value.updatedAt }.take(over)
+                .forEach { map.remove(it.key, it.value) }
+        }
+    }
+
+    fun clearAll() {
+        map.clear()
+        saveNow()
+    }
+
+    /** 进程退出前把在途映射立即落盘。 */
+    fun flush() {
+        saveNow()
+    }
 
     companion object {
+        /** 绑定有效期：24 小时。 */
+        const val TTL_MS = 24 * 60 * 60 * 1000L
+
+        /** 容量上限：超出按最旧淘汰。 */
+        const val MAX_ENTRIES = 500
+
+        private const val PERSIST_DEBOUNCE_MS = 5_000L
+
         fun create(dir: File): StickySessionStore = StickySessionStore(File(dir, "sticky_sessions.json"))
     }
 }

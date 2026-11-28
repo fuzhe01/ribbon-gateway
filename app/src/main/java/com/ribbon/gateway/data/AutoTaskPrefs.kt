@@ -18,8 +18,9 @@ object AutoTaskPrefs {
     fun sp(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
+    /** 后台自动活动（签到等写操作）总开关；默认关，用户显式开启才跑。 */
     fun isAutoActivityOn(ctx: Context): Boolean =
-        sp(ctx).getBoolean(KEY_AUTO_ACTIVITY, true)
+        sp(ctx).getBoolean(KEY_AUTO_ACTIVITY, false)
 
     fun isAutoDrawOn(ctx: Context): Boolean =
         sp(ctx).getBoolean(KEY_AUTO_DRAW, false)

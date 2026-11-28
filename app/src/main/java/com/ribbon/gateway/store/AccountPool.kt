@@ -20,18 +20,19 @@ import org.json.JSONObject
  * ## 为什么用 ConcurrentHashMap + 快照
  * 读多写少：每次请求都要读账号列表，写只在登录/续期/删除时发生。
  * 快照读避免在请求路径上加锁。
- *
- * ## 与旧项目的区别
- * 旧项目（`AccountStore` 2620 行）把存储、迁移、校验、状态混在一起。
- * 这里拆成三层：
- * - [AccountPool]：只存账号
- * - [Migration]：版本迁移（独立，可测）
- * - [CredentialValidator]：凭据有效性判定（独立）
  */
 class AccountPool(private val file: File) {
 
     /** 内存快照。key = "provider/uid"。 */
     private val accounts = ConcurrentHashMap<String, Account>()
+
+    /** 写盘串行锁：保护 tmp 写入 + rename 整段。 */
+    private val saveLock = Any()
+
+    /** 最近一次写盘是否失败。写成功即复位。 */
+    @Volatile
+    var isDegraded: Boolean = false
+        private set
 
     init {
         load()
@@ -53,17 +54,24 @@ class AccountPool(private val file: File) {
         }
     }
 
-    /** 保存到磁盘（原子写）。 */
-    private fun save() {
-        runCatching {
-            val arr = JSONArray()
-            accounts.values.forEach { arr.put(it.toJson()) }
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(arr.toString(2), Charsets.UTF_8)
-            // 原子替换：先写 tmp，再 rename。崩溃时不会留下半写状态。
-            tmp.renameTo(file)
-        }.onFailure {
-            com.ribbon.gateway.core.RLog.e("Pool", "账号文件保存失败: ${it.message}")
+    /** 保存到磁盘：串行锁内原子写（tmp + rename），rename 失败回退 copy。 */
+    fun save() {
+        synchronized(saveLock) {
+            runCatching {
+                val arr = JSONArray()
+                accounts.values.forEach { arr.put(it.toJson()) }
+                val tmp = File(file.parentFile, "${file.name}.tmp")
+                tmp.writeText(arr.toString(2), Charsets.UTF_8)
+                if (!tmp.renameTo(file)) {
+                    // rename 失败（跨挂载/目标占用）：copy 覆盖后删 tmp
+                    tmp.copyTo(file, overwrite = true)
+                    tmp.delete()
+                }
+                isDegraded = false
+            }.onFailure {
+                isDegraded = true
+                com.ribbon.gateway.core.RLog.e("Pool", "账号文件保存失败: ${it.message}")
+            }
         }
     }
 
@@ -100,10 +108,6 @@ class AccountPool(private val file: File) {
      *
      * 与 [Account.isUsable] 的分工：那个还看 enabled 和风控，
      * 这个只回答「凭据本身还能不能用」——UI 用它区分「号被停用」和「凭据过期」。
-     *
-     * 旧项目（ap-aggregator-open AccountStore:1243）额外处理了
-     * `credentialInRefreshToken`（cookie 型渠道凭据在 refreshToken、accessToken 有意留空）。
-     * 新架构把这条并进 [Account.isUsable] 的统一判据，这里直接委托。
      */
     fun isCredentialUsable(a: Account, nowMs: Long = TimeSource.millis()): Boolean =
         a.accessToken.isNotEmpty() && (a.expiresAtMs == 0L || a.expiresAtMs > nowMs)

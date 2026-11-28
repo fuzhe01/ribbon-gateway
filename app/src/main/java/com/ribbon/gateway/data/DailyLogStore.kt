@@ -16,6 +16,16 @@ object DailyLogStore {
     private val days = mutableMapOf<String, DayStats>()
     private val lock = Any()
 
+    /** 上次落盘时间与未落盘标记，供 record 节流。 */
+    private var lastSaveAtMs = 0L
+    private var dirty = false
+
+    /** 落盘节流间隔。 */
+    private const val SAVE_INTERVAL_MS = 5_000L
+
+    /** 失败原因桶上限：超出归入「其他」。 */
+    private const val FAIL_REASON_CAP = 50
+
     /** 统计主文件（daily_stats.json）占用字节数；未 attach 或不存在返回 0。 */
     fun statsBytes(): Long {
         val f = file ?: return 0L
@@ -94,7 +104,13 @@ object DailyLogStore {
             o.put("__hours", hours)
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(o.toString(), Charsets.UTF_8)
-            tmp.renameTo(f)
+            if (!tmp.renameTo(f)) {
+                // rename 失败：copy 覆盖后删 tmp
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            }
+            lastSaveAtMs = TimeSource.millis()
+            dirty = false
         }.onFailure {
             RLog.e("DailyLog", "统计文件保存失败: ${it.message}")
         }
@@ -103,17 +119,34 @@ object DailyLogStore {
     /** 小时桶：day → (hour → 请求数)，供今日分布图。 */
     private val hourBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
 
-    /** 记录一次请求。 */
-    fun record(provider: String, model: String, ok: Boolean, elapsedMs: Long) {
+    /** 记录一次请求；失败时 reason 入失败原因桶。落盘按 5 秒节流。 */
+    fun record(provider: String, model: String, ok: Boolean, elapsedMs: Long, reason: String = "") {
         val now = TimeSource.millis()
         val day = dayKey(now)
         val hour = hourOf(now)
         synchronized(lock) {
-            val cur = days[day] ?: DayStats(day = day)
-            days[day] = cur.plus(provider, ok, elapsedMs)
+            var cur = (days[day] ?: DayStats(day = day)).plus(provider, ok, elapsedMs)
+            if (!ok && reason.isNotBlank()) {
+                val key = if (cur.failReasons.size >= FAIL_REASON_CAP &&
+                    !cur.failReasons.containsKey(reason)
+                ) "其他" else reason
+                cur = cur.copy(
+                    failReasons = cur.failReasons + (key to ((cur.failReasons[key] ?: 0) + 1))
+                )
+            }
+            days[day] = cur
             // 小时桶
             val buckets = hourBuckets.getOrPut(day) { mutableMapOf() }
             buckets[hour] = (buckets[hour] ?: 0) + 1
+            dirty = true
+            if (now - lastSaveAtMs >= SAVE_INTERVAL_MS) save()
+        }
+    }
+
+    /** 把未落盘的统计立即写盘；进程退出/服务停止前调用。 */
+    fun flush() {
+        synchronized(lock) {
+            if (dirty) save()
         }
     }
 
@@ -224,6 +257,8 @@ data class DayStats(
                 )
             }
         }
+        val reasons = LinkedHashMap(failReasons)
+        other.failReasons.forEach { (k, v) -> reasons[k] = (reasons[k] ?: 0) + v }
         return copy(
             requests = requests + other.requests,
             ok = ok + other.ok,
@@ -231,6 +266,7 @@ data class DayStats(
             totalMs = totalMs + other.totalMs,
             tokens = tokens + other.tokens,
             channels = merged,
+            failReasons = reasons,
         )
     }
 
@@ -251,6 +287,11 @@ data class DayStats(
             })
         }
         put("channels", ch)
+        if (failReasons.isNotEmpty()) {
+            put("fail_reasons", JSONObject().apply {
+                failReasons.forEach { (k, v) -> put(k, v) }
+            })
+        }
     }
 
     companion object {
@@ -269,6 +310,10 @@ data class DayStats(
                     )
                 }
             }
+            val reasons = LinkedHashMap<String, Int>()
+            o.optJSONObject("fail_reasons")?.let { obj ->
+                for (k in obj.keys()) reasons[k] = obj.optInt(k, 0)
+            }
             return DayStats(
                 day = o.optString("day"),
                 requests = o.optInt("requests", 0),
@@ -277,6 +322,7 @@ data class DayStats(
                 totalMs = o.optLong("total_ms", 0L),
                 tokens = o.optLong("tokens", 0L),
                 channels = ch,
+                failReasons = reasons,
             )
         }
     }
