@@ -401,7 +401,8 @@ private fun ProbeResultRow(tokens: ConsoleTokens, row: ModelProbeRunner.ProbeRow
                 text = ModelProbeRunner.stateLabel(row.state),
                 tone = when (row.state) {
                     ModelProbe.State.OK -> WbBadgeTone.Ok
-                    ModelProbe.State.NO_ACCESS, ModelProbe.State.QUOTA -> WbBadgeTone.Bad
+                    ModelProbe.State.NO_ACCESS, ModelProbe.State.QUOTA,
+                    ModelProbe.State.ACCOUNT_INVALID -> WbBadgeTone.Bad
                     ModelProbe.State.RATE_LIMITED -> WbBadgeTone.Warn
                     ModelProbe.State.UNCLASSIFIED -> WbBadgeTone.Neutral
                 },
@@ -645,6 +646,7 @@ private fun ModelCard(
                         ModelProbe.State.OK -> "可用" to WbBadgeTone.Ok
                         ModelProbe.State.NO_ACCESS -> "未开通" to WbBadgeTone.Bad
                         ModelProbe.State.QUOTA -> "欠费" to WbBadgeTone.Bad
+                        ModelProbe.State.ACCOUNT_INVALID -> "账号失效" to WbBadgeTone.Bad
                         ModelProbe.State.RATE_LIMITED -> "限流" to WbBadgeTone.Warn
                         else -> null
                     }

@@ -25,6 +25,9 @@ object ModelProbe {
         /** 限流。 */
         RATE_LIMITED,
 
+        /** 账号凭据失效（不是模型问题，重新登录可恢复）。 */
+        ACCOUNT_INVALID,
+
         /** 无法判定（探测请求本身失败）。 */
         UNCLASSIFIED,
     }

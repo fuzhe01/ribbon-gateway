@@ -61,6 +61,7 @@ object ModelProbeRunner {
         ModelProbe.State.NO_ACCESS -> "未开通"
         ModelProbe.State.QUOTA -> "额度用尽"
         ModelProbe.State.RATE_LIMITED -> "限流"
+        ModelProbe.State.ACCOUNT_INVALID -> "账号失效"
         ModelProbe.State.UNCLASSIFIED -> "无法判定"
     }
 
@@ -154,15 +155,15 @@ object ModelProbeRunner {
         com.ribbon.gateway.channel.ErrorKind.Quota -> ModelProbe.State.QUOTA
         com.ribbon.gateway.channel.ErrorKind.RateLimited,
         com.ribbon.gateway.channel.ErrorKind.ModelRateLimited -> ModelProbe.State.RATE_LIMITED
+        com.ribbon.gateway.channel.ErrorKind.AuthInvalid -> ModelProbe.State.ACCOUNT_INVALID
         com.ribbon.gateway.channel.ErrorKind.PolicyBlocked,
-        com.ribbon.gateway.channel.ErrorKind.AuthInvalid,
         com.ribbon.gateway.channel.ErrorKind.ModelGone -> ModelProbe.State.NO_ACCESS
         else -> ModelProbe.State.UNCLASSIFIED
     }
 
     /**
-     * 读 SSE 流的第一个 data 事件并判定：拿到 choices 判 OK，错误帧按分类器归类；
-     * 最多读 8 行 / 2KB，读不到可辨识事件记 UNCLASSIFIED。
+     * 读 SSE 流判定：拿到 choices 判 OK，错误帧按分类器归类；
+     * 最多读 40 行 / 16KB，读不到可辨识事件记 UNCLASSIFIED。
      */
     private fun firstEventVerdict(
         provider: String,
@@ -173,7 +174,8 @@ object ModelProbeRunner {
         var chars = 0
         return try {
             val reader = src.bufferedReader(Charsets.UTF_8)
-            while (lines < 8 && chars < 2048) {
+            // 任务制渠道首帧前有多条 signaling 帧，窗口放宽到 40 行/16KB
+            while (lines < 40 && chars < 16384) {
                 val line = reader.readLine() ?: break
                 lines++
                 chars += line.length
