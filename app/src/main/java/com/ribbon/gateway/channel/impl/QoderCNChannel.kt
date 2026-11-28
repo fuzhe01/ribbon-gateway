@@ -347,7 +347,12 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         return out
     }
 
-    private fun briefUpstreamError(httpStatus: Int, raw: String): String {
+    private fun briefUpstreamError(httpStatus: Int, raw: String): String =
+        briefError(httpStatus, raw)
+
+    // ── 工具函数 ──────────────────────────────────────────────────────
+
+    private fun briefError(httpStatus: Int, raw: String): String {
         val head = "Qoder $httpStatus"
         val o = runCatching { JSONObject(raw) }.getOrNull()
             ?: return head + " " + raw.replace(Regex("\\s+"), " ").trim().take(140)
@@ -425,7 +430,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 val detail = outer.optString("body").ifEmpty { t }
                 val bizCode = runCatching { JSONObject(detail).optInt("code", -1) }.getOrDefault(-1)
                 return JSONObject().put("error", JSONObject()
-                    .put("message", briefUpstreamError(status, detail))
+                    .put("message", QoderCNChannel.briefError(status, detail))
                     .put("type", "qoder_upstream_error")
                     .put("code", if (bizCode > 0) bizCode else status)).toString()
             }
