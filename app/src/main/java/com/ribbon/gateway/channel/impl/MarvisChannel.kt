@@ -46,7 +46,7 @@ import java.util.Locale
  * 服务端用 Set-Cookie 下发 openid / accesstoken / refreshtoken。
  *
  * 对话要带设备指纹：`Ual-Access-MarvisExt` 里的 qimei36 与 uskey 由腾讯 QIMEI SDK 现算。
- * 本项目未内置该 SDK（libqimei.so + qimei-classes.jar），取不到指纹时不发假票，只省略该头。
+ * 本项目已内置该 SDK（app/libs/qimei-classes.jar + jniLibs/libqimei.so），取不到指纹时不发假票，只省略该头。
  */
 object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, OAuthProtocol {
 
@@ -84,8 +84,6 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     private const val EP_CHAT = "/v1/chat/completions"
 
     private const val EP_CREDITS = "/v3/marvis_get_wallet"
-
-    private const val EP_REFRESH = "/marvis_client_login/marvis_refresh_token"
 
     /** 登录回调路径，同时作为 WebView 的回调前缀。 */
     private const val OAUTH_REDIRECT_PATH = "/marvis_client_login/marvis_oauth"
@@ -271,6 +269,11 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         )
     }
 
+    /** 换票专用 client：不跟随重定向，保留 302 响应上的 Set-Cookie。 */
+    private val noRedirectClient by lazy {
+        Http.client.newBuilder().followRedirects(false).build()
+    }
+
     /**
      * 用回调 code 换登录态。
      *
@@ -304,7 +307,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             .get()
             .build()
 
-        val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->
+        val resp = runCatching { noRedirectClient.newCall(req).execute() }.getOrElse { e ->
             RLog.e("Marvis", "换取登录态网络失败：" + (e.message ?: e.javaClass.simpleName))
             return null
         }
@@ -619,7 +622,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 if (v.isNullOrEmpty()) null else v.also { q36Cache = it }
             }
         }.getOrElse { e ->
-            RLog.w("Marvis", "qimei36 取不到（QIMEI SDK 未内置）：" + e.javaClass.simpleName)
+            RLog.w("Marvis", "qimei36 计算失败：" + e.javaClass.simpleName)
             null
         }
     }
@@ -814,10 +817,6 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         val d = md.digest((query + timestamp + ACCESS_KEY + nonce).toByteArray(Charsets.UTF_8))
         return d.joinToString("") { "%02x".format(it) }
     }
-
-    /** 续期端点（当前不启用，见 capabilities）。 */
-    @Suppress("unused")
-    private val refreshUrl: String get() = BASE + EP_REFRESH
 
     // ── 小工具 ─────────────────────────────────────────────────────
 

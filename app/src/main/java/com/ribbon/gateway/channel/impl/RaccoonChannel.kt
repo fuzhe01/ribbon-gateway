@@ -46,7 +46,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     CookieLoginChannel, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
-        checkin = CheckinCapability(daily = true, repeatable = false),
+        // 签到入口是一次性登录奖励，不是每日签到
+        checkin = CheckinCapability(daily = false),
         refresh = RefreshCapability(
             supported = true, oneShot = false,
             lifespanMs = 86400_000L, renewAtPercent = 50,
@@ -309,6 +310,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
+    /** 手机号打码成 155****2989 形态，不落明文。 */
+    private fun maskPhone(p: String): String =
+        if (p.length >= 7) p.take(3) + "****" + p.takeLast(4) else "****"
+
     /** 用验证码换账号。refresh_token 缺失时存 Set-Cookie 整串。 */
     override suspend fun submit(phone: String, code: String): Account = withContext(Dispatchers.IO) {
         val body = JSONObject()
@@ -352,10 +357,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             .ifEmpty { cookies.joinToString("; ") }
         val uid = d.optString("user_id")
             .ifEmpty { d.optJSONObject("user")?.optString("id").orEmpty() }
-            .ifEmpty { phone }
-        val nick = d.optString("nickname").ifEmpty {
-            if (phone.length == 11) phone.take(3) + "****" + phone.takeLast(4) else phone
-        }
+            .ifEmpty {
+                "phone-" + java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(phone.toByteArray(Charsets.UTF_8))
+                    .take(8).joinToString("") { "%02x".format(it) }
+            }
+        val nick = d.optString("nickname").ifEmpty { maskPhone(phone) }
         Account(
             uid = uid,
             provider = id,

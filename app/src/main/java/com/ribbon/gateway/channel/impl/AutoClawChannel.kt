@@ -53,8 +53,8 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
-    /** 主域名。 */
-    private const val BASE = "https://autoglm-acceleration-api.zhipuai.cn"
+    /** 主域名（国际站，channel-roster.ts:170）。 */
+    private const val BASE = "https://autoglm-api.autoglm.ai"
 
     private const val EP_CHAT = "/autoclaw-proxy/proxy/autoclaw/v1/chat/completions"
 
@@ -278,6 +278,10 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         }
     }
 
+    /** 手机号打码成 155****2989 形态，不落明文。 */
+    private fun maskPhone(p: String): String =
+        if (p.length >= 7) p.take(3) + "****" + p.takeLast(4) else "****"
+
     /** expires_at 单位判定：>1e12 当毫秒，>0 当秒乘 1000，否则 0。 */
     private fun expiresMsOf(v: Any?): Long {
         val n = when (v) {
@@ -375,10 +379,10 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         if (token.isEmpty()) throw IllegalStateException("响应缺少 access_token")
         val uid = data.optString("user_id")
             .ifEmpty { data.optString("uid") }
-            .ifEmpty { usePhone }
+            .ifEmpty { "phone-" + sha256Hex(usePhone).take(8) }
         val nick = data.optString("user_name")
             .ifEmpty { data.optString("userName") }
-            .ifEmpty { usePhone }
+            .ifEmpty { maskPhone(usePhone) }
         val expiresMs = expiresMsOf(data.opt("expires_at"))
         pendingDeviceId = ""
         pendingPhone = ""

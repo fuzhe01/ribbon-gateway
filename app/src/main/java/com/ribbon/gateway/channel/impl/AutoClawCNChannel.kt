@@ -104,6 +104,10 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
+    /** 手机号打码成 155****2989 形态，不落明文。 */
+    private fun maskPhone(p: String): String =
+        if (p.length >= 7) p.take(3) + "****" + p.takeLast(4) else "****"
+
     /** 无账号接口的头：SHA-256 签名 + 秒时间戳。 */
     private fun baseHeaders(): Map<String, String> {
         val ts = (TimeSource.millis() / 1000L).toString()
@@ -127,17 +131,42 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     private fun chatHeaders(): Map<String, String> =
         baseHeaders() + mapOf("Accept" to "text/event-stream, application/json")
 
+    /** 模型目录名 → X-Request-Model 路由 ID。 */
+    private fun resolveRouteId(model: String): String {
+        val m = model.trim()
+        if (m.isEmpty()) return defaultModel
+        if (m.startsWith("zai_") || m.startsWith("zaicoding_")) return m
+        return when {
+            m.equals("auto", true) || m.equals("main-auto", true) -> "zai_auto"
+            m.contains("glm-5.3-flashx-legal") -> "zai_glm-5.3-flashx-legal"
+            m.contains("glm-5.3-flash") -> "zai_glm-5.3-flash"
+            m.contains("glm-5.3") -> "zaicoding_glm-5.3"
+            m.contains("glm-x-preview") -> "zai_glm-x-preview"
+            m.contains("auto-fast") -> "zai_auto-fast"
+            else -> defaultModel
+        }
+    }
+
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = BASE + EP_CHAT
         val payload = JSONObject(body.toString())
+        // 首条 system 必须带身份前缀：已有 system 则前置，没有则重建数组插最前
         val msgs = payload.optJSONArray("messages") ?: org.json.JSONArray()
-        val hasSystem = (0 until msgs.length()).any {
-            msgs.optJSONObject(it)?.optString("role") == "system"
+        val first = msgs.optJSONObject(0)
+        val firstIsSystem = first != null &&
+            first.optString("role").equals("system", ignoreCase = true)
+        if (firstIsSystem && first != null) {
+            val old = first.optString("content")
+            if (!old.startsWith("You are a personal assistant running inside OpenClaw.")) {
+                first.put("content", IDENTITY_PREFIX + old)
+            }
+            payload.put("messages", msgs)
+        } else {
+            val withSystem = org.json.JSONArray()
+            withSystem.put(JSONObject().put("role", "system").put("content", IDENTITY_PREFIX))
+            for (i in 0 until msgs.length()) withSystem.put(msgs.get(i))
+            payload.put("messages", withSystem)
         }
-        if (!hasSystem) {
-            msgs.put(0, JSONObject().put("role", "system").put("content", IDENTITY_PREFIX))
-        }
-        payload.put("messages", msgs)
         val mt = payload.opt("max_tokens")
         val mtVal = when (mt) {
             is Number -> mt.toLong()
@@ -150,7 +179,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         val headers = chatHeaders() + mapOf(
             "Authorization" to account.accessToken,
             "X-Authorization" to account.accessToken,
-            "X-Request-Model" to payload.optString("model"),
+            "X-Request-Model" to resolveRouteId(payload.optString("model")),
         )
         val req = Request.Builder()
             .url(url)
@@ -237,9 +266,23 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         account.copy(
             accessToken = newToken,
             refreshToken = data.optString("refresh_token", account.refreshToken),
-            expiresAtMs = data.optLong("expires_at", account.expiresAtMs),
+            expiresAtMs = expiresMsOf(data.opt("expires_at")).takeIf { it > 0L } ?: account.expiresAtMs,
             issuedAtMs = TimeSource.millis(),
         )
+    }
+
+    /** expires_at 单位判定：>1e12 当毫秒，>0 当秒乘 1000，否则 0。 */
+    private fun expiresMsOf(v: Any?): Long {
+        val n = when (v) {
+            is Number -> v.toLong()
+            is String -> v.trim().toLongOrNull() ?: 0L
+            else -> 0L
+        }
+        return when {
+            n > 1_000_000_000_000L -> n
+            n > 0L -> n * 1000L
+            else -> 0L
+        }
     }
 
     /**
@@ -476,10 +519,10 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             if (token.isEmpty()) throw IllegalStateException("响应缺少 access_token")
             val uid = data.optString("user_id")
                 .ifEmpty { data.optString("uid") }
-                .ifEmpty { p }
+                .ifEmpty { "phone-" + sha256Hex(p).take(8) }
             val nick = data.optString("user_name")
                 .ifEmpty { data.optString("userName") }
-                .ifEmpty { p }
+                .ifEmpty { maskPhone(p) }
             // expires_at 有秒和毫秒两种形态
             val rawExp = numOf(data.opt("expires_at")) ?: 0.0
             val expiresMs = when {
