@@ -176,6 +176,7 @@ class ChannelsPage(
 
 
 private const val CREDITS_UI_TIMEOUT_MS = 90_000L
+private const val CHECKIN_UI_TIMEOUT_MS = 90_000L
 
 @Composable
 private fun RoutingGroupsEntry(onOpen: () -> Unit, revision: Int = 0) {
@@ -529,7 +530,6 @@ private fun ChannelDetailScreen(
     val mine = accounts.filter { it.provider == channelId }
     val shown = remember(accounts, sortMode) { applySort(accounts, channelId, sortMode) }
     val callbackGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
-    val checkinQueryGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val creditsQueryGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val manualCheckinGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val manualCreditsGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -537,22 +537,10 @@ private fun ChannelDetailScreen(
         onDispose { callbackGeneration.incrementAndGet() }
     }
 
+    // 进页只读缓存刷新签到标签，不发起网络查询。
     LaunchedEffect(channelId, revision) {
-        val generation = checkinQueryGeneration.incrementAndGet()
-        val pageGeneration = callbackGeneration.get()
-        fun isCurrent() = callbackGeneration.get() == pageGeneration &&
-            checkinQueryGeneration.get() == generation
         accounts = store.snapshot()
-        store.fetchCheckinStatus(
-            provider = channelId,
-            onEach = { if (isCurrent()) accounts = store.snapshot() },
-            onDone = {
-                if (isCurrent()) {
-                    accounts = store.snapshot()
-                    checkinLabel = checkinButtonLabel(store, channelId)
-                }
-            },
-        )
+        checkinLabel = checkinButtonLabel(store, channelId)
     }
 
     LaunchedEffect(channelId, revision, mine.size) {
@@ -718,10 +706,9 @@ private fun ChannelDetailScreen(
                             if (isCurrent()) checkinLabel = done.toString() + "/" + total
                         },
                         onLabelChange = { label ->
-                            if (isCurrent()) {
-                                checkinLabel = label
-                                checkinBusy = false
-                            }
+                            // busy 复位不受 isCurrent 限制；标签仅当前页写回。
+                            checkinBusy = false
+                            if (isCurrent()) checkinLabel = label
                         },
                         onAccountsChanged = { if (isCurrent()) accounts = store.snapshot() },
                         )
@@ -729,7 +716,18 @@ private fun ChannelDetailScreen(
                         chToast(context, chErrorText(it, "签到没开始"))
                         false
                     }
-                    if (result) checkinBusy = true
+                    if (result) {
+                        checkinBusy = true
+                        val g = generation
+                        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                            if (callbackGeneration.get() == pageGeneration &&
+                                manualCheckinGeneration.get() == g && checkinBusy) {
+                                checkinBusy = false
+                                checkinLabel = checkinButtonLabel(store, channelId)
+                                chToast(context, "签到超时，已解除等待；可再点一次重试")
+                            }
+                        }, CHECKIN_UI_TIMEOUT_MS)
+                    }
                 },
                 onLogin = { channel?.let { loginChannel = it } },
                 onSort = { sortMode = (sortMode + 1) % 5 },
@@ -835,8 +833,7 @@ private fun ChannelDetailScreen(
                         now = now,
                         onOpen = { onOpenAccount(acc.uid) },
                         onToggle = { checked ->
-                            acc.copy(enabled = checked)
-                            store.save()
+                            store.pool.put(acc.copy(enabled = checked))
                             accounts = store.snapshot()
                         },
                         onUnblock = {
@@ -927,8 +924,9 @@ internal fun DetailHeader(
     title: String,
     subtitle: String,
     onBack: () -> Unit,
-    onImport: () -> Unit,
-    onExport: () -> Unit,
+    onImport: () -> Unit = {},
+    onExport: () -> Unit = {},
+    showImportExport: Boolean = true,
 ) {
     Row(
         Modifier
@@ -957,8 +955,10 @@ internal fun DetailHeader(
                 )
             }
         }
-        ChTextButton(text = "导出", onClick = onExport)
-        ChTextButton(text = "导入", tone = ChTone.ACCENT, onClick = onImport, bold = true)
+        if (showImportExport) {
+            ChTextButton(text = "导出", onClick = onExport)
+            ChTextButton(text = "导入", tone = ChTone.ACCENT, onClick = onImport, bold = true)
+        }
     }
 }
 
@@ -1115,19 +1115,10 @@ private fun startCheckin(
         provider = channelId,
         onProgress = { done, total -> onProgress(done, total) },
         onDone = { s ->
+            // checkinAll 已把结果写回 checkinInfo，标签直接按快照计算。
+            onLabelChange(checkinButtonLabel(store, channelId))
             if (!isCurrent()) return@checkinAll
             onAccountsChanged()
-            store.fetchCheckinStatus(
-                provider = channelId,
-                minAgeMs = 0L,
-                onEach = { if (isCurrent()) onAccountsChanged() },
-                onDone = {
-                    if (isCurrent()) {
-                        onAccountsChanged()
-                        onLabelChange(checkinButtonLabel(store, channelId))
-                    }
-                },
-            )
             if (s.claimed > 0) {
                 store.fetchAllCredits(onProgress = { _, _ -> }) {
                     if (isCurrent()) onAccountsChanged()

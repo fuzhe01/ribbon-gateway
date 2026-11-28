@@ -29,7 +29,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -56,11 +55,18 @@ import com.ribbon.gateway.ui.core.components.WbCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 
 class ModelsPage : WbPage {
 
     override val title: String = "模型"
+
+    // 深度校验状态挂页面实例（进程级），切 Tab 不丢；探测协程跑在 appScope。
+    private var probing by mutableStateOf(false)
+    private var probeDone by mutableIntStateOf(0)
+    private var probeTotal by mutableIntStateOf(0)
+    private var probeMsg by mutableStateOf("")
+    private var probeResults by mutableStateOf<List<ModelProbeRunner.ProbeRow>?>(null)
+    private var probeTick by mutableIntStateOf(0)
 
     @Composable
     override fun Content() {
@@ -76,25 +82,10 @@ class ModelsPage : WbPage {
         var error by remember { mutableStateOf<String?>(null) }
         var noAccount by remember { mutableStateOf(false) }
         var reloadKey by remember { mutableIntStateOf(0) }
-        // 深度校验状态：probing 期间按钮转「校验中」，禁止重复触发。
-        var probing by remember { mutableStateOf(false) }
         var showProbeConfirm by remember { mutableStateOf(false) }
-        // 探测进度（已完成/总数），只在 probing 时有意义。
-        var probeDone by remember { mutableIntStateOf(0) }
-        var probeTotal by remember { mutableIntStateOf(0) }
-        // 校验结果/原因，跑完或提前退出都写这里——用户必须看到发生了什么。
-        var probeMsg by remember { mutableStateOf("") }
-        // 逐模型明细（模型名 + 状态 + 原因），有结果时弹窗按列表展示。
-        var probeResults by remember {
-            mutableStateOf<List<ModelProbeRunner.ProbeRow>?>(null)
-        }
-        // 结果版本号：ModelProbe 是 SharedPreferences，不是 Compose 状态，
-        // 改完必须靠这个 key 变化触发 remember 重算，否则徽章不会刷新。
-        var probeTick by remember { mutableIntStateOf(0) }
         val appContext = context.applicationContext
-        // 探测要跑在协程里（串行 + 请求间隔，可能几十秒），必须挂在重组之外的作用域，
-        // 否则切 Tab 回来就断了、probing 永远卡在 true。
-        val scope = rememberCoroutineScope()
+        // 探测挂进程级作用域，切 Tab 或重组不中断。
+        val appScope = (appContext as com.ribbon.gateway.RibbonApp).appScope
 
         suspend fun load(force: Boolean) {
             val pid = selectedId
@@ -287,9 +278,9 @@ class ModelsPage : WbPage {
                             probing = true
                             probeDone = 0
                             probeTotal = list.size
-                            probeMsg = "校验中，请勿离开此页"
+                            probeMsg = "校验中，可切页，进度会保留"
                             probeResults = null
-                            scope.launch {
+                            appScope.launch {
                                 val outcome = withContext(Dispatchers.IO) {
                                     ModelProbeRunner.run(appContext, selectedId, list) {
                                         probeDone += 1
@@ -497,77 +488,6 @@ private fun buildItems(
             free = free,
         )
     }
-}
-
-private fun parseRate(m: JSONObject, quotaFree: Boolean = false): ModelRate {
-    val raw = m.optString("credits").trim()
-    val hasCjk = raw.any { it.code in 0x4E00..0x9FFF }
-    val tagStyle = raw.isNotEmpty() && (hasCjk || raw.endsWith("x", true))
-
-    fun num(s: String): Double? {
-        val effective = if (s.contains("→")) s.substringAfterLast("→") else s
-        val numeric = effective.removePrefix("x").removePrefix("X")
-            .removeSuffix("x").removeSuffix("X").trim()
-        return numeric.toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0.0 }
-    }
-
-    val value = num(raw)
-    val zeroRate = value != null && value == 0.0
-    val paidRate = value != null && value > 0.0
-    val isFree = !paidRate && (quotaFree || m.optBoolean("isFree", false) ||
-        m.optBoolean("isFreeCredit", false))
-    val free = isFree || zeroRate
-
-    if (raw.isEmpty()) return ModelRate(text = if (isFree) "免费" else "", free = isFree)
-    if (tagStyle) return ModelRate(text = raw, free = free)
-
-    val text = when {
-        zeroRate -> "免费"
-        isFree -> "免费"
-        value != null -> "x" + trimNum(value)
-        else -> ""
-    }
-    return ModelRate(text = text, free = free)
-}
-
-private class ModelRate(val text: String, val free: Boolean)
-
-private fun trimNum(v: Double): String =
-    if (!v.isFinite()) ""
-    else if (v == Math.floor(v)) v.toLong().toString()
-    else v.toString()
-
-private fun modelComparator(
-    hasOrder: Boolean,
-    orderOf: Map<String, Int>,
-): Comparator<ModelItem> {
-    return Comparator { a, b ->
-        if (hasOrder) {
-            val oa = orderOf[a.id] ?: Int.MAX_VALUE
-            val ob = orderOf[b.id] ?: Int.MAX_VALUE
-            if (oa != ob) return@Comparator oa.compareTo(ob)
-            return@Comparator a.name.compareTo(b.name, ignoreCase = true)
-        }
-        if (a.free != b.free) return@Comparator if (a.free) -1 else 1
-        val ra = rateValue(a.rateText)
-        val rb = rateValue(b.rateText)
-        if (ra < rb) return@Comparator -1
-        if (ra > rb) return@Comparator 1
-        val byName = a.name.compareTo(b.name, ignoreCase = true)
-        if (byName != 0) return@Comparator byName
-        a.id.compareTo(b.id)
-    }
-}
-
-private fun rateValue(text: String): Double {
-    if (text.isEmpty()) return Double.MAX_VALUE
-    if (text.contains("免费")) return 0.0
-    val normalized = text.substringAfterLast("→").trim()
-    val numeric = normalized.removePrefix("x").removePrefix("X")
-        .removeSuffix("x").removeSuffix("X").trim()
-    val parsed = numeric.toDoubleOrNull()
-    return if (parsed != null && parsed.isFinite() && parsed >= 0.0) parsed
-    else Double.MAX_VALUE
 }
 
 private fun channelName(id: String): String =

@@ -3,6 +3,7 @@ package com.ribbon.gateway.ui
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -12,6 +13,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.ribbon.gateway.ui.core.WbAppRoot
 import com.ribbon.gateway.ui.core.WbTabItem
@@ -20,27 +22,33 @@ import com.ribbon.gateway.ui.screen.console.ConsolePage
 import com.ribbon.gateway.ui.screen.console.ModelsPage
 import com.ribbon.gateway.ui.screen.logs.LogsPage
 import com.ribbon.gateway.ui.screen.settings.MorePage
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
-    /**
-     * 跨页瞬时信号：控制台「余额未获取」弹窗点某账号时，
-     * 把 uid 写进这里，ChannelsPage 消费后清空。
-     */
-    private var pendingAccount: String? = null
-    private val pendingAccountProvider: () -> String? = { pendingAccount }
-    private val onAccountConsumed: () -> Unit = { pendingAccount = null }
+    // 跨页瞬时信号：控制台「余额未获取」弹窗点某账号时写入 uid，ChannelsPage 消费后清空。
+    private var pendingAccount by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             RibbonTheme {
+                val scope = rememberCoroutineScope()
+                val pagerState = rememberPagerState(pageCount = { 5 })
                 val pages = remember {
                     listOf(
-                        WbTabItem(Icons.Filled.Home, "控制台", ConsolePage()),
+                        WbTabItem(Icons.Filled.Home, "控制台", ConsolePage(
+                            onOpenChannels = {
+                                scope.launch { pagerState.animateScrollToPage(1) }
+                            },
+                            onOpenAccount = { uid ->
+                                pendingAccount = uid
+                                scope.launch { pagerState.animateScrollToPage(1) }
+                            },
+                        )),
                         WbTabItem(Icons.Filled.Person, "渠道", ChannelsPage(
-                            pendingAccountProvider = pendingAccountProvider,
-                            onAccountConsumed = onAccountConsumed,
+                            pendingAccountProvider = { pendingAccount },
+                            onAccountConsumed = { pendingAccount = null },
                         )),
                         WbTabItem(Icons.Filled.List, "模型", ModelsPage()),
                         WbTabItem(Icons.Filled.Info, "日志", LogsPage()),
@@ -49,6 +57,7 @@ class MainActivity : ComponentActivity() {
                 }
                 WbAppRoot(
                     tabs = pages,
+                    pagerState = pagerState,
                     wallpaper = { com.ribbon.gateway.ui.core.WbDefaultWallpaper() },
                 )
             }

@@ -56,7 +56,7 @@ fun BrowserLoginPanel(
     callbackPrefix: String = "ribbon://login",
     /** cookie 捕获的换票校验；返回 false 表示还没登录成功，页面保持打开。 */
     cookieValidator: ((String) -> Boolean)? = null,
-    /** 换票进行中（complete 轮询期间为 true），期间不允许关窗触发第二次换票。 */
+    /** 换票进行中（complete 轮询期间为 true），期间「关闭」变为「取消」，点击放弃登录。 */
     busy: Boolean = false,
     /** 换票失败原因，显示在面板里供重试。 */
     errorText: String = "",
@@ -65,7 +65,7 @@ fun BrowserLoginPanel(
     val context = LocalContext.current
 
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = onDismiss,
         title = { Text("登录 ${loginTitleOf(channel)}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -125,7 +125,7 @@ fun BrowserLoginPanel(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") }
+            TextButton(onClick = onDismiss) { Text(if (busy) "取消" else "关闭") }
         },
     )
 }
@@ -248,6 +248,12 @@ fun SmsLoginPanel(
     )
 }
 
+/** 设备码轮询总时长上限。 */
+private const val DEVICE_POLL_TIMEOUT_MS = 10 * 60_000L
+
+/** 设备码轮询连续返回 null 的轮数上限。 */
+private const val DEVICE_POLL_MAX_NULL_ROUNDS = 120
+
 /**
  * 设备码登录面板。
  *
@@ -266,6 +272,7 @@ fun DeviceCodeLoginPanel(
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("正在生成设备码…") }
     var statusBad by remember { mutableStateOf(false) }
+    var starting by remember { mutableStateOf(false) }
     var session by remember {
         mutableStateOf<com.ribbon.gateway.channel.auth.DeviceCodeSession?>(null)
     }
@@ -275,9 +282,19 @@ fun DeviceCodeLoginPanel(
 
     // 轮询必须在 @Composable 上下文里启动，不能塞进按钮回调
     // （onStart 的 onSuccess 闭包不是 Composable 作用域）。
+    // 轮询终止条件：连续 N 轮返回 null 或总时长超限即停，提示重新生成。
     LaunchedEffect(session) {
         val s = session ?: return@LaunchedEffect
+        val deadline = System.currentTimeMillis() + DEVICE_POLL_TIMEOUT_MS
+        var nullRounds = 0
         while (true) {
+            if (System.currentTimeMillis() >= deadline ||
+                nullRounds >= DEVICE_POLL_MAX_NULL_ROUNDS
+            ) {
+                status = "等待超时，请重新生成设备码"
+                statusBad = true
+                return@LaunchedEffect
+            }
             val result = runCatching { s.poll() }
             val account = result.getOrNull()
             if (account != null) {
@@ -292,6 +309,7 @@ fun DeviceCodeLoginPanel(
                 statusBad = true
                 return@LaunchedEffect
             }
+            nullRounds++
             kotlinx.coroutines.delay((s.intervalSec.coerceAtLeast(1)) * 1000L)
         }
     }
@@ -351,19 +369,23 @@ fun DeviceCodeLoginPanel(
                 }
                 Button(
                     onClick = {
+                        if (starting) return@Button
+                        starting = true
                         scope.launch {
-                        onStart()
-                            .onSuccess { s ->
-                                code = s.userCode
-                                session = s
-                                status = "等待用户输入…"
-                                statusBad = false
-                            }
-                            .onFailure { status = it.message ?: "启动失败"; statusBad = true }
+                            onStart()
+                                .onSuccess { s ->
+                                    code = s.userCode
+                                    session = s
+                                    status = "等待用户输入…"
+                                    statusBad = false
+                                }
+                                .onFailure { status = it.message ?: "启动失败"; statusBad = true }
+                            starting = false
                         }
                     },
+                    enabled = !starting,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("生成设备码") }
+                ) { Text(if (starting) "生成中…" else "生成设备码") }
             }
         },
         confirmButton = {

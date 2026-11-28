@@ -117,8 +117,13 @@ class ConsolePage(
         }
 
         val accounts = remember(now) { store.snapshot() }
+        // 进 Tab 自动刷额度带节流：60s 内不重刷。
         LaunchedEffect(accounts.size, visible) {
-            if (visible && accounts.isNotEmpty()) store.fetchAllCredits(onDone = {})
+            if (visible && accounts.isNotEmpty() &&
+                System.currentTimeMillis() - store.lastCreditsCheckedAtMs() >= CREDITS_AUTO_MIN_AGE_MS
+            ) {
+                store.fetchAllCredits(onDone = {})
+            }
         }
 
         val running = GatewayService.isRunning
@@ -1141,6 +1146,9 @@ private const val CREDITS_BATCH = 5
 private const val CREDITS_BATCH_GAP_MS = 350L
 
 private const val CREDITS_BATCH_TIMEOUT_MS = 30_000L
+
+/** 进 Tab 自动刷额度的最小间隔。 */
+private const val CREDITS_AUTO_MIN_AGE_MS = 60_000L
 
 private fun refreshAllCredits(
     context: Context,

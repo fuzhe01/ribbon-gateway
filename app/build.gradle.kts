@@ -11,9 +11,10 @@ plugins {
 //    RIBBON_STORE_FILE / RIBBON_STORE_PASSWORD / RIBBON_KEY_ALIAS / RIBBON_KEY_PASSWORD
 // ═══════════════════════════════════════════════════════════════════════
 
+// 只有真正构建 release 变体的任务才要求 keystore。
 val releaseSigningRequired = gradle.startParameter.taskNames
     .map { it.substringAfterLast(':').lowercase() }
-    .any { it.contains("release") || it in setOf("assemble", "build", "bundle") }
+    .any { it.contains("release") }
 
 fun signingValue(key: String): String =
     System.getenv(key)?.takeIf { it.isNotBlank() }
@@ -150,7 +151,7 @@ dependencies {
 
     // ── 网络 / JSON ──────────────────────────────────────────────────
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
-    implementation("org.json:json:20260814")
+    // org.json 运行时用 android.jar 内置类，不进主依赖（避免重复类）。
 
     // ── 测试 ─────────────────────────────────────────────────────────
     testImplementation("junit:junit:4.13.2")

@@ -1,7 +1,5 @@
 package com.ribbon.gateway.ui
 
-import com.ribbon.gateway.core.isNotWhitespace
-import org.json.JSONObject
 import kotlinx.coroutines.launch
 import android.app.Activity
 import androidx.compose.runtime.Composable
@@ -107,7 +105,8 @@ fun StLoginDialog(
         }
 
         Channel.LoginKind.NONE -> {
-            onDismiss()
+            // 无登录方式的渠道：进副作用关窗，不在 composition 里直调。
+            LaunchedEffect(Unit) { onDismiss() }
         }
 
         Channel.LoginKind.COOKIE -> {
@@ -152,7 +151,8 @@ fun StLoginDialog(
 
         Channel.LoginKind.OAUTH -> {
             val context = LocalContext.current
-            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            // 换票挂进程级作用域：关窗不掐断换票，UI 只观察结果。
+            val appScope = (context.applicationContext as com.ribbon.gateway.RibbonApp).appScope
             val proto = channel as? com.ribbon.gateway.channel.auth.OAuthProtocol
             var start by remember(channel.id) {
                 androidx.compose.runtime.mutableStateOf<
@@ -163,6 +163,10 @@ fun StLoginDialog(
             var busy by remember(channel.id) { mutableStateOf(false) }
             // 换票失败过一次后，关窗直接关闭，不再触发第二次换票
             var finishTried by remember(channel.id) { mutableStateOf(false) }
+            // 进行中的换票任务，「取消」时终止它
+            var finishJob by remember(channel.id) {
+                mutableStateOf<kotlinx.coroutines.Job?>(null)
+            }
 
             /** 换票。payload 为空表示 poll 型，由渠道自己轮询。失败原因显示在面板里。 */
             fun finish(payload: String?) {
@@ -171,8 +175,11 @@ fun StLoginDialog(
                 busy = true
                 finishTried = true
                 finishError = ""
-                scope.launch {
+                finishJob = appScope.launch {
                     val result = runCatching { p.complete(payload) }
+                    if (result.exceptionOrNull() is kotlinx.coroutines.CancellationException) {
+                        return@launch
+                    }
                     busy = false
                     val account = result.getOrNull()
                     if (account != null) {
@@ -228,10 +235,15 @@ fun StLoginDialog(
                     errorText = finishError,
                     onResult = { result -> finish(result) },
                     onDismiss = {
-                        // poll 型渠道没有回调 URL，关页时必须换票；换票中不许关。
+                        // busy 时「取消」＝放弃登录：终止换票任务并关窗。
+                        if (busy) {
+                            finishJob?.cancel()
+                            onDismiss()
+                            return@BrowserLoginPanel
+                        }
+                        // poll 型渠道没有回调 URL，关页时必须换票；
                         // cookie 捕获型（实现了 CookieLoginChannel）交付走 onResult，
                         // 关页只关窗，complete(null) 对它们只会失败。
-                        if (busy) return@BrowserLoginPanel
                         val cookieCapture = com.ribbon.gateway.channel.auth
                             .CookieLoginChannel.of(channel) != null
                         if (!s.waitForCallback && !cookieCapture && !finishTried) {
@@ -252,7 +264,7 @@ private fun loginTitleOf(channel: Channel): String =
     else channel.displayName + " · " + channel.vendor
 
 /**
- * OAUTH cookie 捕获的换票校验器。
+ * OAUTH cookie 捕获的换票校验器。只许后台线程调用（内部 runBlocking）。
  *
  * 实现了 CookieLoginChannel 的渠道用 loginFromCookie 真换票，换不到账号不交付；
  * 其余 poll 型渠道（complete 内部轮询）不做 cookie 校验，返回 null。
@@ -299,7 +311,7 @@ private fun loginUrlOf(channel: Channel): String {
  * 浏览器登录回调的分发器。
  *
  * cookie 形态交给渠道自己换票，渠道没实现的走通用 cookie 解析；
- * 其余按 URL token 解析。
+ * 非 cookie 形态不认识，返回 null。
  */
 private suspend fun resolveBrowserLogin(
     channel: Channel,
@@ -310,88 +322,18 @@ private suspend fun resolveBrowserLogin(
         .looksLikeCookiePayload(payload) ||
         payload.contains("---STORAGE---") ||
         payload.contains("---REQUESTS---")
-    if (!cookieMode) return parseBrowserLogin(channel, payload)
+    if (!cookieMode) {
+        RLog.w("Login", "${channel.id} 凭据形态不认识")
+        return null
+    }
 
     val impl = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel)
     if (impl != null) {
-        // 渠道已经自己实现换票，拿不到凭据就是换票失败。
-        // 不再回落到 accountFrom：那会把整串 cookie 塞进 accessToken，
-        // 存出一个「能登录但对话必失败」的号。
+        // 渠道已实现自己的换票，拿不到凭据即换票失败。
         return impl.loginFromCookie(payload, nickname)
     }
     return com.ribbon.gateway.channel.auth.CookieCredential
         .accountFrom(channel, payload)
-        ?: parseBrowserLogin(channel, payload)
-}
-
-/**
- * 解析浏览器登录回调。
- *
- * 回调 URL 里带凭据（token / cookie / code），各渠道格式不同。
- * 这里做通用解析：提取 URL 里的 token / access_token / code 字段。
- * 渠道有特殊格式的，在渠道实现里覆盖。
- */
-private fun parseBrowserLogin(channel: Channel, callbackUrl: String): Account? {
-    val token = extractToken(callbackUrl)
-    if (token.isEmpty()) {
-        RLog.w("Login", "${channel.id} 登录回调里没拿到凭据")
-        return null
-    }
-    val extra = JSONObject()
-
-    // CodeArts 续期需要 DPoP 三件套：refresh_token + code_verifier + 私钥 JWK。
-    // 登录时就要生成并持久化，否则 refresh() 拿不到材料会跳过续期，
-    // 凭据 2 小时后静默过期。
-    if (channel.id == "codearts") {
-        runCatching {
-            val dpop = com.ribbon.gateway.channel.auth.DPop.generateKeyPair()
-            val pkce = com.ribbon.gateway.channel.auth.DeviceCodeFlow.createPkce()
-            extra.put("dpop_private_key_jwk", dpop.privateKeyJwk)
-            extra.put("code_verifier", pkce.verifier)
-            RLog.i("Login", "CodeArts DPoP 密钥对已生成")
-        }.onFailure {
-            RLog.e("Login", "CodeArts DPoP 生成失败，续期将不可用", it)
-        }
-    }
-
-    return Account(
-        uid = "login-${System.currentTimeMillis()}",
-        provider = channel.id,
-        nickname = channel.displayName,
-        accessToken = token,
-        extra = extra,
-    )
-}
-
-/** 从 URL 里提取凭据字段。 */
-private fun extractToken(url: String): String {
-    // 顺序要紧：access_token 含 "token"，若 token 排在前面，
-    // indexOf("token=") 会命中 "access_token=" 的内部，取到正确的值但语义混乱；
-    // 真正出错的是 URL 同时带 `token=a&access_token=b` 时会先取到 a。
-    // 长键优先，避免子串误匹配。
-    for (key in listOf("access_token", "accessToken", "credential", "token", "code")) {
-        val idx = url.indexOf("$key=")
-        if (idx >= 0) {
-            val start = idx + key.length + 1
-            val end = url.indexOf("&", start).let { if (it < 0) url.length else it }
-            return url.substring(start, end).trim()
-        }
-    }
-    // 也支持 URL 末尾直接是凭据的情况
-    return url.takeLast(64).takeWhile { it.isNotWhitespace() }
-}
-
-/** 把登录拿到的 token 存进账号池。 */
-private fun saveToken(context: android.content.Context, channel: Channel, token: String): Account {
-    val uid = "login-${System.currentTimeMillis()}"
-    val account = Account(
-        uid = uid,
-        provider = channel.id,
-        nickname = channel.displayName,
-        accessToken = token,
-    )
-    saveAccount(context, account)
-    return account
 }
 
 /** 写入账号池。 */

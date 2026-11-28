@@ -19,12 +19,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.List
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -53,33 +47,10 @@ class WbTabItem(
     val page: WbPage,
 )
 
-fun wbDefaultTabs(): List<WbTabItem> = listOf(
-    WbTabItem(
-        Icons.Filled.Home, "控制台",
-        com.ribbon.gateway.ui.screen.console.ConsolePage(),
-    ),
-    WbTabItem(
-        Icons.Filled.Person, "渠道",
-        com.ribbon.gateway.ui.screen.channels.ChannelsPage(),
-    ),
-    WbTabItem(
-        Icons.Filled.List, "模型",
-        com.ribbon.gateway.ui.screen.console.ModelsPage(),
-    ),
-    WbTabItem(
-        Icons.Filled.Info, "日志",
-        com.ribbon.gateway.ui.screen.logs.LogsPage(),
-    ),
-    WbTabItem(
-        Icons.Filled.Settings, "设置",
-        com.ribbon.gateway.ui.screen.settings.MorePage(),
-    ),
-)
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WbAppRoot(
-    tabs: List<WbTabItem> = wbDefaultTabs(),
+    tabs: List<WbTabItem>,
     darkTheme: Boolean = androidx.compose.foundation.isSystemInDarkTheme(),
     pagerState: PagerState = rememberPagerState(pageCount = { tabs.size }),
     wallpaper: (@Composable BoxScope.() -> Unit)? = null,

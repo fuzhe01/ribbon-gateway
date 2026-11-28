@@ -1,5 +1,6 @@
 package com.ribbon.gateway.ui.screen.channels
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,10 +11,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,6 +45,9 @@ fun AutomationPage(
     accounts: List<Account>,
     onBack: () -> Unit,
 ) {
+    // 选中账号：多账号横滑选择，单账号直接显示昵称；各任务页只操作选中号。
+    var selectedUid by remember(channelId) { mutableStateOf(accounts.firstOrNull()?.uid) }
+    val acc = accounts.firstOrNull { it.uid == selectedUid } ?: accounts.firstOrNull()
     Column(Modifier.fillMaxSize()) {
         DetailHeader(
             title = when (channelId) {
@@ -59,17 +65,49 @@ fun AutomationPage(
                 else -> "签到与一次性任务"
             },
             onBack = onBack,
-            onImport = {},
-            onExport = {},
+            showImportExport = false,
         )
-        when (channelId) {
-            "buddy" -> BuddyAutomation(accounts)
-            "dumate" -> DumateAutomation(accounts)
-            "raccoon" -> RaccoonAutomation(accounts)
-            "xfyun" -> XfyunAutomation(accounts)
-            "loomy" -> LoomyAutomation(accounts)
-            "autoclaw", "autoclaw-cn" -> AutoClawAutomation(channelId, accounts)
-            else -> EmptyBlock("该渠道暂无活动任务")
+        if (accounts.size > 1) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = WbTheme.dimens.md, vertical = WbTheme.dimens.xs),
+                horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                accounts.forEach { a ->
+                    val selected = a.uid == acc?.uid
+                    ChTextButton(
+                        text = a.nickname.ifEmpty { a.uid },
+                        tone = if (selected) ChTone.ACCENT else ChTone.NEUTRAL,
+                        bold = selected,
+                        onClick = { selectedUid = a.uid },
+                    )
+                }
+            }
+        } else if (acc != null) {
+            ChText(
+                text = acc.nickname.ifEmpty { acc.uid },
+                modifier = Modifier.padding(
+                    horizontal = WbTheme.dimens.md,
+                    vertical = WbTheme.dimens.xs,
+                ),
+                style = WbTheme.type.caption,
+                color = WbTheme.colors.textSecondary,
+            )
+        }
+        // 切换账号时重建任务页状态，避免上一个号的数据残留。
+        key(acc?.uid) {
+            when (channelId) {
+                "buddy" -> BuddyAutomation(acc)
+                "dumate" -> DumateAutomation(acc)
+                "raccoon" -> RaccoonAutomation(acc)
+                "xfyun" -> XfyunAutomation(acc)
+                "loomy" -> LoomyAutomation(acc)
+                "autoclaw", "autoclaw-cn" -> AutoClawAutomation(channelId, acc)
+                else -> EmptyBlock("该渠道暂无活动任务")
+            }
         }
     }
 }
@@ -78,7 +116,7 @@ fun AutomationPage(
  * WorkBuddy 活动：旅行状态与领取。
  */
 @Composable
-private fun BuddyAutomation(accounts: List<Account>) {
+private fun BuddyAutomation(acc: Account?) {
     val scope = rememberCoroutineScope()
     val ch = remember { ChannelRegistry.byId("buddy") as? WorkBuddyChannel }
     var status by remember { mutableStateOf<WorkBuddyChannel.TravelStatus?>(null) }
@@ -88,20 +126,20 @@ private fun BuddyAutomation(accounts: List<Account>) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    val acc = accounts.firstOrNull()
-
     suspend fun reload() {
         if (ch == null || acc == null) return
         busy = true
         message = "查询中…"
-        locations = ch.travelLocations(acc).orEmpty()
-        status = ch.travelStatus(acc)
-        message = when {
-            status == null -> "状态获取失败"
-            status!!.arrived -> "已到达 " + status!!.locationName + "，可领取奖励"
-            status!!.state == "traveling" -> "旅行中 " + status!!.locationName
-            else -> "空闲，共 " + locations.size + " 个地点"
-        }
+        runCatching {
+            locations = ch.travelLocations(acc).orEmpty()
+            status = ch.travelStatus(acc)
+            message = when {
+                status == null -> "状态获取失败"
+                status!!.arrived -> "已到达 " + status!!.locationName + "，可领取奖励"
+                status!!.state == "traveling" -> "旅行中 " + status!!.locationName
+                else -> "空闲，共 " + locations.size + " 个地点"
+            }
+        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
         busy = false
     }
 
@@ -181,27 +219,27 @@ private fun BuddyAutomation(accounts: List<Account>) {
  * Dumate 活动：成长计划任务。
  */
 @Composable
-private fun DumateAutomation(accounts: List<Account>) {
+private fun DumateAutomation(acc: Account?) {
     val scope = rememberCoroutineScope()
     val ch = remember { ChannelRegistry.byId("dumate") as? DumateChannel }
     var tasks by remember { mutableStateOf<List<DumateChannel.ActivityTask>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    val acc = accounts.firstOrNull()
-
     suspend fun reload() {
         if (ch == null || acc == null) return
         busy = true
         message = "查询中…"
-        val all = ch.fetchActivityTasks(acc)
-        // 只留可自动完成的，其余在 UI 里是死行
-        tasks = all.orEmpty().filter { it.automatable }
-        message = when {
-            all == null -> "查询失败：" + ch.lastTaskError
-            tasks.isEmpty() -> "没有可自动完成的任务"
-            else -> tasks.size.toString() + " 个任务可自动完成"
-        }
+        runCatching {
+            val all = ch.fetchActivityTasks(acc)
+            // 只留可自动完成的，其余在 UI 里是死行
+            tasks = all.orEmpty().filter { it.automatable }
+            message = when {
+                all == null -> "查询失败：" + ch.lastTaskError
+                tasks.isEmpty() -> "没有可自动完成的任务"
+                else -> tasks.size.toString() + " 个任务可自动完成"
+            }
+        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
         busy = false
     }
 
@@ -280,26 +318,26 @@ private fun DumateAutomation(accounts: List<Account>) {
  * Raccoon 新用户任务：桌面端与移动端登录奖励。
  */
 @Composable
-private fun RaccoonAutomation(accounts: List<Account>) {
+private fun RaccoonAutomation(acc: Account?) {
     val scope = rememberCoroutineScope()
     val ch = remember { ChannelRegistry.byId("raccoon") as? RaccoonChannel }
     var tasks by remember { mutableStateOf<List<RaccoonChannel.LoginTask>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    val acc = accounts.firstOrNull()
-
     suspend fun reload() {
         if (ch == null || acc == null) return
         busy = true
         message = "查询中…"
-        val list = ch.fetchLoginTasks(acc)
-        tasks = list.orEmpty()
-        message = when {
-            list == null -> "查询失败：" + ch.lastTaskError
-            tasks.all { it.claimed } -> "全部已领取"
-            else -> tasks.count { !it.claimed }.toString() + " 个可领取"
-        }
+        runCatching {
+            val list = ch.fetchLoginTasks(acc)
+            tasks = list.orEmpty()
+            message = when {
+                list == null -> "查询失败：" + ch.lastTaskError
+                tasks.all { it.claimed } -> "全部已领取"
+                else -> tasks.count { !it.claimed }.toString() + " 个可领取"
+            }
+        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
         busy = false
     }
 
@@ -391,7 +429,7 @@ private fun taskTitle(key: String): String = when (key) {
  * 讯飞星辰活动：一次性下载奖励。
  */
 @Composable
-private fun XfyunAutomation(accounts: List<Account>) {
+private fun XfyunAutomation(acc: Account?) {
     val scope = rememberCoroutineScope()
     val ch = remember { ChannelRegistry.byId("xfyun") as? XfyunChannel }
     var tasks by remember { mutableStateOf<List<XfyunChannel.RewardTask>>(emptyList()) }
@@ -399,20 +437,20 @@ private fun XfyunAutomation(accounts: List<Account>) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    val acc = accounts.firstOrNull()
-
     suspend fun reload() {
         if (ch == null || acc == null) return
         busy = true
         message = "查询中…"
-        val list = ch.rewardTasks(acc)
-        tasks = list.orEmpty()
-        points = runCatching { ch.dailyPoints(acc) }.getOrDefault(0)
-        message = when {
-            list == null -> "查询失败"
-            tasks.isEmpty() -> "没有可领取的奖励"
-            else -> "共 " + tasks.size + " 个奖励 · 当前 " + points + " 积分"
-        }
+        runCatching {
+            val list = ch.rewardTasks(acc)
+            tasks = list.orEmpty()
+            points = runCatching { ch.dailyPoints(acc) }.getOrDefault(0)
+            message = when {
+                list == null -> "查询失败"
+                tasks.isEmpty() -> "没有可领取的奖励"
+                else -> "共 " + tasks.size + " 个奖励 · 当前 " + points + " 积分"
+            }
+        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
         busy = false
     }
 
@@ -481,7 +519,7 @@ private fun XfyunAutomation(accounts: List<Account>) {
  * Loomy 积分与邀请：兑换码充值、邀请码绑定、新手任务。
  */
 @Composable
-private fun LoomyAutomation(accounts: List<Account>) {
+private fun LoomyAutomation(acc: Account?) {
     val scope = rememberCoroutineScope()
     val ch = remember { ChannelRegistry.byId("loomy") as? LoomyChannel }
     var codeInput by remember { mutableStateOf("") }
@@ -496,20 +534,23 @@ private fun LoomyAutomation(accounts: List<Account>) {
     var loaded by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    val acc = accounts.firstOrNull()
-
     suspend fun reload() {
         if (ch == null || acc == null) return
         busy = true
         message = "查询中…"
-        balance = ch.pointsBalance(acc)
-        activation = ch.activationStatus(acc)
-        invites = ch.invitationCodes(acc)
-        tasks = ch.fetchTasks(acc)
-        loaded = true
-        message = if (balance == null && activation == null && tasks == null) {
-            "读取失败：网络不通或登录已失效，请重新登录后再试"
-        } else ""
+        runCatching {
+            balance = ch.pointsBalance(acc)
+            activation = ch.activationStatus(acc)
+            invites = ch.invitationCodes(acc)
+            tasks = ch.fetchTasks(acc)
+            loaded = true
+            message = if (balance == null && activation == null && tasks == null) {
+                "读取失败：网络不通或登录已失效，请重新登录后再试"
+            } else ""
+        }.onFailure {
+            loaded = true
+            message = "读取失败：" + (it.message ?: "网络异常")
+        }
         busy = false
     }
 
@@ -736,7 +777,7 @@ private fun LoomyAutomation(accounts: List<Account>) {
  * AutoClaw 一次性任务：下载客户端、新手任务奖励。国内版共用协议，按 channelId 取渠道实例。
  */
 @Composable
-private fun AutoClawAutomation(channelId: String, accounts: List<Account>) {
+private fun AutoClawAutomation(channelId: String, acc: Account?) {
     val scope = rememberCoroutineScope()
     val intl = remember { ChannelRegistry.byId("autoclaw") as? AutoClawChannel }
     val cn = remember { ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel }
@@ -746,22 +787,22 @@ private fun AutoClawAutomation(channelId: String, accounts: List<Account>) {
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
 
-    val acc = accounts.firstOrNull()
-
     suspend fun reload() {
         if (acc == null) return
         busy = true
         message = "查询中…"
-        val all = if (channelId == "autoclaw-cn") cn?.fetchTasks(acc) else intl?.fetchTasks(acc)
-        // 只留非每日任务
-        tasks = all.orEmpty().filter { it.type != "daily" }
-        message = when {
-            all == null -> "查询失败：" +
-                (if (channelId == "autoclaw-cn") cn?.lastTaskError.orEmpty()
-                else intl?.lastTaskError.orEmpty())
-            tasks.isEmpty() -> "这个号没有可显示的一次性任务"
-            else -> tasks.count { it.status != "completed" }.toString() + " 个未完成"
-        }
+        runCatching {
+            val all = if (channelId == "autoclaw-cn") cn?.fetchTasks(acc) else intl?.fetchTasks(acc)
+            // 只留非每日任务
+            tasks = all.orEmpty().filter { it.type != "daily" }
+            message = when {
+                all == null -> "查询失败：" +
+                    (if (channelId == "autoclaw-cn") cn?.lastTaskError.orEmpty()
+                    else intl?.lastTaskError.orEmpty())
+                tasks.isEmpty() -> "这个号没有可显示的一次性任务"
+                else -> tasks.count { it.status != "completed" }.toString() + " 个未完成"
+            }
+        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
         busy = false
     }
 

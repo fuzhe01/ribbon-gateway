@@ -1173,7 +1173,8 @@ private fun readSnapshot(
     val raw = if (!showRaw) {
         emptyList()
     } else {
-        val copy = synchronized(GatewayService.logs) { GatewayService.logs.toList() }
+        // RLog 快照线程安全且新日志在前；反转成新日志在底部，与列表滚动方向一致。
+        val copy = GatewayService.logs.toList().asReversed()
         copy.filter { level.marker == null || logLevelOf(it) == level.marker }
     }
     return LogSnapshot(

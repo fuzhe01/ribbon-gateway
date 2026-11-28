@@ -5,9 +5,9 @@
     <!-- WebLoginActivity 状态文案 -->
     <string name="weblogin_no_cookie">未检测到登录 Cookie</string>
     <string name="weblogin_state_unchanged">登录状态未变化</string>
-    <string name="weblogin_cookie_read">已读取登录 Cookie</string>
+    <string name="weblogin_cookie_read">已读取登录 Cookie · %1$d 字符 · %2$s%3$s</string>
     <string name="weblogin_evidence_pending">正在验证登录证据…</string>
     <string name="weblogin_auth_done_not_finished">授权已完成，页面未跳转</string>
     <string name="weblogin_blank_page">页面为空白</string>
-    <string name="weblogin_load_failed">页面加载失败</string>
+    <string name="weblogin_load_failed">页面加载失败：%1$s</string>
 </resources>

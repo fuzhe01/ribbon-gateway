@@ -71,6 +71,9 @@ object AccountTransfer {
             channels[acc.provider] = (channels[acc.provider] ?: 0) + 1
         }
 
+        // 导入的号统一挂上自动续期调度。
+        if (added + updated > 0) store.armAll()
+
         return ImportResult(
             total = arr.length(),
             added = added,
