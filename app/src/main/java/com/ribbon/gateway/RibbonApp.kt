@@ -6,13 +6,7 @@ import java.io.File
 
 class RibbonApp : Application() {
 
-    /**
-     * 进程级协程作用域。
-     *
-     * 用途：需要活到进程结束的后台工作（自动续期等）。
-     * **不要**用 Activity 的 lifecycleScope —— 那会随页面销毁被取消，
-     * 用户切个页面续期就断了。
-     */
+    /** 进程级协程作用域：自动续期等要活到进程结束的后台工作用。 */
     val appScope: kotlinx.coroutines.CoroutineScope by lazy {
         kotlinx.coroutines.CoroutineScope(
             kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO
@@ -45,35 +39,45 @@ class RibbonApp : Application() {
         com.ribbon.gateway.data.StickySession.attach(sticky)
         com.ribbon.gateway.data.StrategyPrefs.attach(this)
         com.ribbon.gateway.data.DailyLogPrefs.attach(this)
-        // sticky 传进去：Router.pick 靠它做会话粘性（同对话留同号，避免上游缓存作废）
-        val router = com.ribbon.gateway.server.Router(pool, sticky = sticky)
+        // sticky 做会话粘性；breakers 用进程级默认实例，UI 账号卡读同一份熔断状态
+        val router = com.ribbon.gateway.server.Router(
+            pool,
+            breakers = com.ribbon.gateway.data.Breakers.default,
+            sticky = sticky,
+        )
         val forwarder = com.ribbon.gateway.server.Forwarder()
         val runtime = com.ribbon.gateway.server.GatewayRuntime()
-        gateway = com.ribbon.gateway.server.GatewayServer(pool, router, forwarder, runtime)
+        // 鉴权与网络参数从偏好注入：key 每次鉴权读最新值；端口/绑定地址重启网关时读最新值
+        gateway = com.ribbon.gateway.server.GatewayServer(
+            pool, router, forwarder, runtime,
+            port = { com.ribbon.gateway.data.NetworkPrefs.port(this) },
+            bindAddress = {
+                if (com.ribbon.gateway.data.NetworkPrefs.allowLan(this)) "0.0.0.0" else "127.0.0.1"
+            },
+            apiKey = {
+                if (com.ribbon.gateway.data.ApiKeyStore.isNoKey(this)) ""
+                else com.ribbon.gateway.data.ApiKeyStore.get(this)
+            },
+        )
         com.ribbon.gateway.GatewayService.attach(runtime, gateway)
-        gateway.start()
+        com.ribbon.gateway.GatewayService.attachSticky(sticky)
+        com.ribbon.gateway.GatewayService.start(this)
 
-        // 启动自动续期。
-        // scope 用 appScope（进程级），不用 Activity 的 lifecycleScope ——
-        // 用户退到后台或切页面时续期不能停，否则凭据会在没人看着的时候过期。
+        // 启动自动续期：用进程级作用域，后台/切页面时不中断
         runCatching {
             com.ribbon.gateway.store.AccountStore.get(this)
                 .startAutoRenew(appScope)
         }.onFailure { RLog.e("App", "启动自动续期失败", it) }
 
-        // 恢复保活：上次开着的，这次启动也要开着。
-        // 不恢复的话用户会以为「明明开了保活，重启又没了」。
+        // 恢复保活：悬浮窗按上次开关恢复；保活闹钟独立恢复，不依赖悬浮开关
         runCatching {
             val wantKeepAlive = com.ribbon.gateway.data.KeepAlivePrefs
                 .getBool(this, com.ribbon.gateway.data.KeepAlivePrefs.KEY_FLOATING, false)
             if (wantKeepAlive) {
                 FloatingService.start(this)
-                if (com.ribbon.gateway.data.KeepAlivePrefs
-                        .getBool(this, com.ribbon.gateway.data.KeepAlivePrefs.KEY_ALARM_TASK, false)
-                ) {
-                    ReviveAlarm.ensureScheduled(this)
-                }
             }
         }.onFailure { RLog.e("App", "恢复保活失败", it) }
+        runCatching { ReviveAlarm.restoreIfEnabled(this) }
+            .onFailure { RLog.e("App", "恢复保活闹钟失败", it) }
     }
 }

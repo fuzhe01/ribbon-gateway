@@ -20,10 +20,7 @@ object RoutingGroups {
         store?.all() ?: emptyList()
 
     /**
-     * 按 id 或名字查找（**含已停用的组**）。
-     *
-     * 与 `store.find(id)` 的区别：那个只返回 enabled 的组（路由时用），
-     * 这个是编辑界面用的 —— 用户要能打开一个已停用的组去改。
+     * 按 id 或名字查找（含已停用的组，编辑界面用）。
      */
     fun findAny(idOrName: String): com.ribbon.gateway.store.RoutingGroup? =
         all().firstOrNull { it.id == idOrName || it.name == idOrName }
@@ -128,10 +125,7 @@ object RoutingGroups {
     }
 
     /**
-     * 变更后钩子。
-     *
-     * 现在只清模型缓存 —— 路由组的成员变了，可用模型集合跟着变。
-     * 旧项目这里还调了 5 个别的刷新，其中大部分是别处的职责。
+     * 变更后钩子：清模型缓存（组成员变了，可用模型集合跟着变）。
      */
     private fun afterChange(ctx: android.content.Context) {
         runCatching {

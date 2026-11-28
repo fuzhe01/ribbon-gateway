@@ -19,6 +19,14 @@ object GatewayService {
     /** 网关实例引用（启停用）。 */
     private var gateway: com.ribbon.gateway.server.GatewayServer? = null
 
+    /** 会话粘性存储引用（停止时 flush 用），App 启动时注入。 */
+    private lateinit var stickyStore: com.ribbon.gateway.store.StickySessionStore
+
+    /** 注入粘性存储引用。 */
+    fun attachSticky(store: com.ribbon.gateway.store.StickySessionStore) {
+        stickyStore = store
+    }
+
     /** 状态变化监听器，UI 在 DisposableEffect 里 add/remove。 */
     val stateListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
@@ -72,27 +80,98 @@ object GatewayService {
 
     fun start(context: Context) {
         gateway?.start()
+        // 按偏好获取保活锁（端口/绑定地址也在 start 时读最新偏好）
+        applyKeepAliveLocks(context)
+        notifyStateChanged()
     }
 
     fun stop(context: Context) {
         gateway?.stop()
         runtime.markStopped()
+        releaseKeepAliveLocks()
+        // 停止时把节流中的统计与会话映射落盘
+        runCatching { com.ribbon.gateway.data.DailyLogStore.flush() }
+        runCatching {
+            if (::stickyStore.isInitialized) stickyStore.flush()
+        }
         notifyStateChanged()
     }
 
-    /** 重启网关（先停再起）。 */
+    /** 重启网关（先停再起）。端口/局域网开关变更靠这里生效。 */
     fun restart(context: Context) {
         stop(context)
         start(context)
     }
 
-    /** 记录 WiFi 锁设置；实际加锁在保活模块。 */
-    fun applyWifiLockSetting(context: Context, enabled: Boolean) {
+    // ── 保活锁（CPU 唤醒锁 / 熄屏 WiFi 锁） ──────────────────────────
+
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
+    /** 按 KeepAlivePrefs 当前开关应用两把锁。启动与设置变更时调用。 */
+    fun applyKeepAliveLocks(context: Context) {
+        val ctx = context.applicationContext
+        applyWakeLockSetting(ctx, com.ribbon.gateway.data.KeepAlivePrefs.getBool(
+            ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WAKELOCK, false))
+        applyWifiLockSetting(ctx, com.ribbon.gateway.data.KeepAlivePrefs.getBool(
+            ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WIFI_LOCK, false))
+    }
+
+    /** 写偏好并获取/释放 PARTIAL_WAKE_LOCK（熄屏后 CPU 保持运行）。 */
+    @Synchronized
+    fun applyWakeLockSetting(context: Context, enabled: Boolean) {
+        val ctx = context.applicationContext
         com.ribbon.gateway.data.KeepAlivePrefs.setBool(
-            context,
-            com.ribbon.gateway.data.KeepAlivePrefs.KEY_WIFI_LOCK,
-            enabled,
-        )
+            ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WAKELOCK, enabled)
+        if (enabled) {
+            if (wakeLock == null) {
+                runCatching {
+                    val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                    wakeLock = pm.newWakeLock(
+                        android.os.PowerManager.PARTIAL_WAKE_LOCK, "ribbon:gateway-cpu"
+                    ).apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }.onFailure { RLog.e("KeepAlive", "获取唤醒锁失败", it) }
+            }
+        } else {
+            runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+            wakeLock = null
+        }
+    }
+
+    /** 写偏好并获取/释放高性能 WiFi 锁（熄屏后 WiFi 不休眠）。 */
+    @Synchronized
+    fun applyWifiLockSetting(context: Context, enabled: Boolean) {
+        val ctx = context.applicationContext
+        com.ribbon.gateway.data.KeepAlivePrefs.setBool(
+            ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WIFI_LOCK, enabled)
+        if (enabled) {
+            if (wifiLock == null) {
+                runCatching {
+                    val wm = ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+                    wifiLock = wm.createWifiLock(
+                        android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ribbon:gateway-wifi"
+                    ).apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
+                }.onFailure { RLog.e("KeepAlive", "获取 WiFi 锁失败", it) }
+            }
+        } else {
+            runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+            wifiLock = null
+        }
+    }
+
+    /** 网关停止时释放两把锁（偏好保留，下次启动按偏好重新获取）。 */
+    @Synchronized
+    fun releaseKeepAliveLocks() {
+        runCatching { wakeLock?.takeIf { it.isHeld }?.release() }
+        wakeLock = null
+        runCatching { wifiLock?.takeIf { it.isHeld }?.release() }
+        wifiLock = null
     }
 
     /** 清空详情视图缓存（账号详情页切换账号时调用）。 */
