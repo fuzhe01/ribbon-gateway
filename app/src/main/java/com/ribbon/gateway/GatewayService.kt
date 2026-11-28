@@ -94,7 +94,7 @@ object GatewayService {
         runCatching {
             if (::stickyStore.isInitialized) stickyStore.flush()
         }
-        runCatching { AccountStore.get(context).save() }
+        runCatching { com.ribbon.gateway.store.AccountStore.get(context).save() }
         notifyStateChanged()
     }
 
