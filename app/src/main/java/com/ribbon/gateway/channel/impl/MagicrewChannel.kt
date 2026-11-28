@@ -215,7 +215,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     /** 把上游的积分字段读成数字；读不到返回 null。 */
     private fun parsePoints(v: Any?): Double? {
         val s = when (v) {
-            is Number -> return if (Double.isFinite(v.toDouble())) v.toDouble() else null
+            is Number -> return if (v.toDouble().isFinite()) v.toDouble() else null
             is String -> v
             else -> return null
         }

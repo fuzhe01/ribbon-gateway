@@ -751,7 +751,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             RLog.e("MonkeyCode", "获取验证题失败：${res.error}")
             return null
         }
-        val token = res.data?.optString("token").trim()
+        val token = res.data?.optString("token").orEmpty().trim()
         val challenge = res.data?.optJSONObject("challenge")
         if (token.isEmpty() || challenge == null) return null
         val count = challenge.optInt("c", -1)
@@ -772,8 +772,8 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             RLog.e("MonkeyCode", "提交验证答案失败：${redeem.error}")
             return null
         }
-        val captchaToken = redeem.data?.optString("token").trim()
-            .ifEmpty { redeem.data?.optString("captcha_token").trim() }
+        val captchaToken = redeem.data?.optString("token").orEmpty().trim()
+            .ifEmpty { redeem.data?.optString("captcha_token").orEmpty().trim() }
         return captchaToken.ifEmpty { null }
     }
 
@@ -805,8 +805,8 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             if (value.isNotEmpty()) return "$wanted=$value"
         }
         // 有些部署把会话放在 body 里，两条都认。
-        val fallback = res.data?.optString("token").trim()
-            .ifEmpty { res.data?.optString("session").trim() }
+        val fallback = res.data?.optString("token").orEmpty().trim()
+            .ifEmpty { res.data?.optString("session").orEmpty().trim() }
         return fallback.ifEmpty { null }
     }
 
@@ -937,7 +937,7 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         if (!challenge.ok) {
             return@withContext CheckinResult.Failed("获取签到验证题失败：${challenge.error}")
         }
-        val token = challenge.data?.optString("token").trim()
+        val token = challenge.data?.optString("token").orEmpty().trim()
         val shape = challenge.data?.optJSONObject("challenge")
         if (token.isEmpty() || shape == null) {
             return@withContext CheckinResult.Failed("签到验证题报文形态不认识")
@@ -959,8 +959,8 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         if (!redeem.ok) {
             return@withContext CheckinResult.Failed("提交签到验证答案失败：${redeem.error}")
         }
-        val captchaToken = redeem.data?.optString("token").trim()
-            .ifEmpty { redeem.data?.optString("captcha_token").trim() }
+        val captchaToken = redeem.data?.optString("token").orEmpty().trim()
+            .ifEmpty { redeem.data?.optString("captcha_token").orEmpty().trim() }
         if (captchaToken.isEmpty()) {
             return@withContext CheckinResult.Failed("签到验证没有通过，验证题可能已过期")
         }
