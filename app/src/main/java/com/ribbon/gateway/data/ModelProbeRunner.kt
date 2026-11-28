@@ -38,6 +38,9 @@ object ModelProbeRunner {
         data class Stop(val reason: Blocked) : Outcome()
     }
 
+    /** 校验结果弹窗的单行：模型名 + 状态 + 原因。 */
+    data class ProbeRow(val name: String, val state: ModelProbe.State, val reason: String)
+
     /**
      * 把探测结果压成一句话给用户看。
      *
@@ -63,7 +66,7 @@ object ModelProbeRunner {
     }
 
     /** 状态的中文说明。 */
-    private fun stateLabel(state: ModelProbe.State): String = when (state) {
+    fun stateLabel(state: ModelProbe.State): String = when (state) {
         ModelProbe.State.OK -> "可用"
         ModelProbe.State.NO_ACCESS -> "未开通"
         ModelProbe.State.QUOTA -> "额度用尽"
@@ -95,8 +98,12 @@ object ModelProbeRunner {
         val account = store.byProvider(provider).firstOrNull { it.isUsable() }
             ?: return Outcome.Stop(Blocked.NoAccount)
         val results = mutableListOf<ModelProbe.Result>()
-        for (m in models) {
-            results += probeOne(channel, account, m)
+        for ((idx, m) in models.withIndex()) {
+            // 串行 + 间隔，避免探测本身触发限流。旧项目 ModelProbeRunner.kt:74-78。
+            if (idx > 0) runCatching { Thread.sleep(400) }
+            val r = probeOne(channel, account, m)
+            results += r
+            ModelProbe.put(r)
             onProgress()
         }
         return Outcome.Done(results)
@@ -136,39 +143,115 @@ object ModelProbeRunner {
     }
 
     /**
-     * 探测单个模型。
-     *
-     * 发一个最小请求，根据响应分类状态。
+     * 探测单个模型：发最小请求，流式结果读首帧再判定。
      * 探测请求本身失败 → UNCLASSIFIED（不误判为 NO_ACCESS）。
      */
     private suspend fun probeOne(channel: ChatChannel, account: Account, model: String): ModelProbe.Result {
+        // max_tokens=10000 + stream=true。旧项目 ModelProbeRunner.kt:106-121：
+        // AutoClaw 对 <10000 直接回 406；按实际产出计费，代价可忽略。
         val body = JSONObject()
             .put("model", model)
             .put("messages", org.json.JSONArray().put(
                 JSONObject().put("role", "user").put("content", "hi")
             ))
-            .put("max_tokens", 1)
+            .put("max_tokens", 10_000)
+            .put("stream", true)
 
         return try {
             val result = channel.chat(account, body)
             when (result) {
                 is com.ribbon.gateway.channel.ChatResult.Streaming -> {
-                    result.stream.close()
-                    ModelProbe.Result(account.provider, model, ModelProbe.State.OK)
+                    val verdict = firstEventVerdict(account.provider, model, result.stream)
+                    runCatching { result.stream.close() }
+                    verdict
                 }
                 is com.ribbon.gateway.channel.ChatResult.Failed -> {
-                    val state = when (result.kind) {
-                        com.ribbon.gateway.channel.ErrorKind.Quota -> ModelProbe.State.QUOTA
-                        com.ribbon.gateway.channel.ErrorKind.RateLimited -> ModelProbe.State.RATE_LIMITED
-                        com.ribbon.gateway.channel.ErrorKind.PolicyBlocked -> ModelProbe.State.NO_ACCESS
-                        else -> ModelProbe.State.UNCLASSIFIED
-                    }
-                    ModelProbe.Result(account.provider, model, state, result.message)
+                    ModelProbe.Result(account.provider, model, stateOf(result.kind), result.message)
                 }
             }
         } catch (e: Exception) {
             RLog.e("ModelProbe", "探测失败 $model", e)
             ModelProbe.Result(account.provider, model, ModelProbe.State.UNCLASSIFIED, e.message ?: "")
         }
+    }
+
+    /** ErrorKind → 探测状态。 */
+    private fun stateOf(kind: com.ribbon.gateway.channel.ErrorKind): ModelProbe.State = when (kind) {
+        com.ribbon.gateway.channel.ErrorKind.Quota -> ModelProbe.State.QUOTA
+        com.ribbon.gateway.channel.ErrorKind.RateLimited,
+        com.ribbon.gateway.channel.ErrorKind.ModelRateLimited -> ModelProbe.State.RATE_LIMITED
+        com.ribbon.gateway.channel.ErrorKind.PolicyBlocked,
+        com.ribbon.gateway.channel.ErrorKind.AuthInvalid,
+        com.ribbon.gateway.channel.ErrorKind.ModelGone -> ModelProbe.State.NO_ACCESS
+        else -> ModelProbe.State.UNCLASSIFIED
+    }
+
+    /**
+     * 读 SSE 流的第一个 data 事件并判定。旧项目 ModelProbeRunner.kt:155-185。
+     * 错误 JSON / 业务码报错按 [com.ribbon.gateway.channel.ErrorClassifier] 分类；
+     * 拿到 choices 才判 OK；最多读 8 行 / 2KB，读不到可辨识事件记 UNCLASSIFIED。
+     */
+    private fun firstEventVerdict(
+        provider: String,
+        model: String,
+        src: java.io.InputStream,
+    ): ModelProbe.Result {
+        var lines = 0
+        var chars = 0
+        return try {
+            val reader = src.bufferedReader(Charsets.UTF_8)
+            while (lines < 8 && chars < 2048) {
+                val line = reader.readLine() ?: break
+                lines++
+                chars += line.length
+                if (!line.startsWith("data:")) continue
+                val payload = line.substring(5).trim()
+                if (payload.isEmpty() || payload == "[DONE]") continue
+                val o = runCatching { JSONObject(payload) }.getOrNull() ?: continue
+                if (o.optJSONArray("choices") != null) {
+                    return ModelProbe.Result(provider, model, ModelProbe.State.OK)
+                }
+                if (isErrorEvent(o)) {
+                    val msg = errorTextOf(o)
+                    // 通用分类器认不出的业务码帧按「未开通」记（旧项目 classify 对
+                    // TM.000010051 / inferhub.4004.200 的口径），带原因供用户核对。
+                    val kind = com.ribbon.gateway.channel.ErrorClassifier.classify(200, payload)
+                    val state = if (kind == com.ribbon.gateway.channel.ErrorKind.Unknown) {
+                        ModelProbe.State.NO_ACCESS
+                    } else {
+                        stateOf(kind)
+                    }
+                    return ModelProbe.Result(provider, model, state, msg)
+                }
+            }
+            ModelProbe.Result(provider, model, ModelProbe.State.UNCLASSIFIED, "流里没有可辨识的首帧")
+        } catch (t: Throwable) {
+            ModelProbe.Result(provider, model, ModelProbe.State.UNCLASSIFIED, t.javaClass.simpleName)
+        }
+    }
+
+    /** 该 SSE 事件是否是错误帧（error 对象 / error_code / 非 0 业务码）。 */
+    private fun isErrorEvent(o: JSONObject): Boolean {
+        if (o.optJSONObject("error") != null) return true
+        if (o.optString("type").equals("error", ignoreCase = true)) return true
+        val errCode = o.optString("error_code")
+        if (errCode.isNotEmpty() && errCode != "0") return true
+        val code = o.opt("code")
+        if (code is Number && code.toInt() != 0) return true
+        if (code is String && code.trim().toIntOrNull()?.let { it != 0 } == true) return true
+        return false
+    }
+
+    /** 错误帧的用户可读原因。 */
+    private fun errorTextOf(o: JSONObject): String {
+        val err = o.optJSONObject("error")
+        val fromErr = err?.optString("message").orEmpty()
+            .ifEmpty { err?.optString("code").orEmpty() }
+        return fromErr
+            .ifEmpty { o.optString("error_msg") }
+            .ifEmpty { o.optString("message") }
+            .ifEmpty { o.optString("desc") }
+            .ifEmpty { o.optString("error_code") }
+            .ifEmpty { "上游返回错误帧" }
     }
 }

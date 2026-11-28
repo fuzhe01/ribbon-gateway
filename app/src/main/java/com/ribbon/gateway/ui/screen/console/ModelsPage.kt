@@ -84,6 +84,10 @@ class ModelsPage : WbPage {
         var probeTotal by remember { mutableIntStateOf(0) }
         // 校验结果/原因，跑完或提前退出都写这里——用户必须看到发生了什么。
         var probeMsg by remember { mutableStateOf("") }
+        // 逐模型明细（模型名 + 状态 + 原因），有结果时弹窗按列表展示。
+        var probeResults by remember {
+            mutableStateOf<List<ModelProbeRunner.ProbeRow>?>(null)
+        }
         // 结果版本号：ModelProbe 是 SharedPreferences，不是 Compose 状态，
         // 改完必须靠这个 key 变化触发 remember 重算，否则徽章不会刷新。
         var probeTick by remember { mutableIntStateOf(0) }
@@ -158,8 +162,8 @@ class ModelsPage : WbPage {
                     )
                 }
                 // 「同步」= 重新拉清单（只读，不消耗额度）。
-                // 长按 = 深度校验：对每个开启中的模型发一次 max_tokens=1 的真实请求，
-                // 把「未开通/欠费/限流」的结论写进 ModelProbe，列表据此标注并禁用。
+                // 长按 = 深度校验：对每个模型发一次极小真实请求并读流首帧，
+                // 把「未开通/欠费/限流」的结论写进 ModelProbe，列表据此标注。
                 // 两者分开是因为探测会真的产生调用记录，不能混进普通刷新。
                 SyncButton(
                     tokens = tokens,
@@ -262,10 +266,10 @@ class ModelsPage : WbPage {
                 text = {
                     androidx.compose.material3.Text(
                         "将对「" + channelName(selectedId) + "」当前列表里的每个模型" +
-                            "各发一次极小的真实请求 · max_tokens=1，用于确认哪些模型" +
+                            "各发一次极小的真实请求（只问一个字，按实际产出计费），用于确认哪些模型" +
                             "这个号确实能调。\n\n" +
-                            "结果会标注在列表里：未开通、欠费、限流的模型会被置灰并关闭开关，" +
-                            "避免每次请求都撞一次权限错误。\n\n" +
+                            "结果会标注在列表里：未开通、欠费、限流的模型名字会压暗并挂徽章，" +
+                            "开关仍由你自己决定。\n\n" +
                             "这些请求会真实计入上游的调用与用量。",
                     )
                 },
@@ -284,6 +288,7 @@ class ModelsPage : WbPage {
                             probeDone = 0
                             probeTotal = list.size
                             probeMsg = "校验中，请勿离开此页"
+                            probeResults = null
                             scope.launch {
                                 val outcome = withContext(Dispatchers.IO) {
                                     ModelProbeRunner.run(appContext, selectedId, list) {
@@ -291,17 +296,30 @@ class ModelsPage : WbPage {
                                     }
                                 }
                                 probing = false
-                                probeMsg = when (outcome) {
-                                    is ModelProbeRunner.Outcome.Done ->
-                                        ModelProbeRunner.summarize(outcome.results)
-                                    is ModelProbeRunner.Outcome.Stop -> when (outcome.reason) {
-                                        ModelProbeRunner.Blocked.NoChannel ->
-                                            "找不到「" + channelName(selectedId) + "」这个渠道，请回到「渠道」页确认"
-                                        ModelProbeRunner.Blocked.NoAccount ->
-                                            "「" + channelName(selectedId) + "」没有可用账号 · 已停用或凭据失效，" +
-                                                "先在「渠道」页把号登好再校验"
-                                        ModelProbeRunner.Blocked.EmptyList ->
-                                            "这个渠道当前没有可校验的模型"
+                                when (outcome) {
+                                    is ModelProbeRunner.Outcome.Done -> {
+                                        probeMsg = ModelProbeRunner.summarize(outcome.results)
+                                        // 名字取当前列表的可读名，缺省用 id。
+                                        val nameOf = items?.associate { it.id to it.name }.orEmpty()
+                                        probeResults = outcome.results.map { r ->
+                                            ModelProbeRunner.ProbeRow(
+                                                name = nameOf[r.model] ?: r.model,
+                                                state = r.state,
+                                                reason = r.message,
+                                            )
+                                        }
+                                    }
+                                    is ModelProbeRunner.Outcome.Stop -> {
+                                        probeResults = null
+                                        probeMsg = when (outcome.reason) {
+                                            ModelProbeRunner.Blocked.NoChannel ->
+                                                "找不到「" + channelName(selectedId) + "」这个渠道，请回到「渠道」页确认"
+                                            ModelProbeRunner.Blocked.NoAccount ->
+                                                "「" + channelName(selectedId) + "」没有可用账号 · 已停用或凭据失效，" +
+                                                    "先在「渠道」页把号登好再校验"
+                                            ModelProbeRunner.Blocked.EmptyList ->
+                                                "这个渠道当前没有可校验的模型"
+                                        }
                                     }
                                 }
                                 // 触发重组，让新结论出现在卡片上
@@ -318,13 +336,7 @@ class ModelsPage : WbPage {
             )
         }
 
-        // 校验进度与结果。
-        //
-        // 【关键修复 · 2026-11-27 用户实测「模型校验根本没用」】
-        // 上一版把结果写进 probeMsg 却**从来没有渲染它** —— 赋值了但界面不显示，
-        // 用户点完「开始校验」看到进度消失就什么都没有了，自然会认为功能没用。
-        // 现在：校验中显示进度，结束后显示汇总（可用/不可用/限流各几个），
-        // 并明确告诉用户不可用的那些已经在列表里置灰。
+        // 校验中显示进度；结束后由下方弹窗展示汇总与逐模型明细。
         if (probing && probeTotal > 0) {
             Box(
                 Modifier.fillMaxWidth().padding(horizontal = tokens.pageMargin),
@@ -338,21 +350,78 @@ class ModelsPage : WbPage {
             }
         }
 
-        // 【校验结果用弹窗 · 2026-11-27 用户实测「提示跑上面去」】
-        // 原先把结果文字塞进 Column 末尾，但它上方的 Box(Modifier.fillMaxSize())
-        // 会把后续元素挤到顶部，结果就叠在页面标题上了（截图可见）。
-        // 改成本地弹窗：校验是一次性动作，结果应该"盖在页面上等你确认"，
-        // 而不是混进列表流里 —— 那样既压标题，又会随滚动跑掉。
+        // 校验结果弹窗：汇总一句 + 逐模型明细（名字 / 状态 / 原因）。
         if (!probing && probeMsg.isNotEmpty()) {
+            val rows = probeResults
             androidx.compose.material3.AlertDialog(
-                onDismissRequest = { probeMsg = "" },
+                onDismissRequest = { probeMsg = ""; probeResults = null },
                 title = { androidx.compose.material3.Text("校验结果") },
-                text = { androidx.compose.material3.Text(probeMsg) },
+                text = {
+                    Column {
+                        CcText(
+                            text = probeMsg,
+                            style = tokens.label,
+                            color = tokens.textPrimary,
+                        )
+                        if (rows != null && rows.isNotEmpty()) {
+                            Spacer(Modifier.height(tokens.gapSm))
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 320.dp),
+                                verticalArrangement = Arrangement.spacedBy(tokens.gapXs),
+                            ) {
+                                items(rows) { row ->
+                                    ProbeResultRow(tokens, row)
+                                }
+                            }
+                        }
+                    }
+                },
                 confirmButton = {
-                    androidx.compose.material3.TextButton(onClick = { probeMsg = "" }) {
+                    androidx.compose.material3.TextButton(
+                        onClick = { probeMsg = ""; probeResults = null },
+                    ) {
                         androidx.compose.material3.Text("知道了")
                     }
                 },
+            )
+        }
+    }
+}
+
+/** 校验结果弹窗里的单行：模型名 + 状态徽章 + 原因。 */
+@Composable
+private fun ProbeResultRow(tokens: ConsoleTokens, row: ModelProbeRunner.ProbeRow) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CcText(
+                text = row.name,
+                style = tokens.label,
+                color = tokens.textPrimary,
+                weight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            WbBadge(
+                text = ModelProbeRunner.stateLabel(row.state),
+                tone = when (row.state) {
+                    ModelProbe.State.OK -> WbBadgeTone.Ok
+                    ModelProbe.State.NO_ACCESS, ModelProbe.State.QUOTA -> WbBadgeTone.Bad
+                    ModelProbe.State.RATE_LIMITED -> WbBadgeTone.Warn
+                    ModelProbe.State.UNCLASSIFIED -> WbBadgeTone.Neutral
+                },
+                modifier = Modifier.padding(start = tokens.gapXs),
+            )
+        }
+        if (row.reason.isNotEmpty()) {
+            CcText(
+                text = row.reason,
+                style = tokens.label,
+                color = tokens.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -418,10 +487,9 @@ private fun buildItems(
         val quotaFree = ModelPrefs.isFreeQuota(ctx, "$pid/$id")
         val entry = ModelCatalog.entryOf(pid, id)
         val name = entry?.name?.ifEmpty { id } ?: id
-        // 元数据可能缺失（渠道列表接口只给 id）：此时额度提示退化为
-        // 「本地标记为免费 / 空」，不要凭空编一个费率。
+        // 元数据可能缺失（渠道列表接口只给 id）：未知费率不标免费，rateText 留空。
         val creditsText = entry?.credits.orEmpty()
-        val free = quotaFree || entry?.isFree == true || creditsText.isBlank()
+        val free = quotaFree || entry?.isFree == true
         ModelItem(
             id = id,
             name = name,

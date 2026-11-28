@@ -290,7 +290,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         return ""
     }
 
-    /** 拉模型列表，同时缓存每个模型的 base_url。 */
+    /** 拉模型列表：缓存 base_url，把 name / point_multiplier 写进 ModelCatalog。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) {
@@ -307,8 +307,10 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             report(account.uid, ChannelErrors.MODELS, "模型配置为空")
             return@withContext emptyList()
         }
+        // 元数据映射照旧项目 XfyunClient.kt:440-467：name/display_name 取可读名，
+        // 非默认模型加「· 按套餐可用」后缀，point_multiplier → credits（x倍数）。
         val bases = HashMap<String, String>()
-        val rows = ArrayList<Pair<Boolean, String>>(list.size)
+        val rows = ArrayList<Pair<Boolean, JSONObject>>(list.size)
         for (m in list) {
             val mid = m.optString("model").ifEmpty { m.optString("id") }
             if (mid.isEmpty()) continue
@@ -316,11 +318,26 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 m.optBoolean("is_default", false) || m.optBoolean("isDefault", false)
             val base = m.optString("base_url").ifEmpty { m.optString("baseUrl") }.trim()
             if (base.isNotEmpty()) bases[mid] = base
-            rows.add(current to mid)
+            val name = m.optString("name")
+                .ifEmpty { m.optString("display_name") }
+                .ifEmpty { m.optString("displayName") }
+                .ifEmpty { mid }
+            val o = JSONObject()
+                .put("id", mid)
+                .put("name", if (current) name else "$name · 按套餐可用")
+            val rate = m.optDouble("point_multiplier", m.optDouble("pointMultiplier", -1.0))
+            if (rate > 0) {
+                o.put("credits", if (rate == Math.floor(rate)) "x" + rate.toLong() else "x$rate")
+            }
+            rows.add(current to o)
         }
         modelBaseUrls = bases
+        val sorted = rows.sortedByDescending { it.first }.map { it.second }
+        com.ribbon.gateway.data.ModelCatalog.put(
+            com.ribbon.gateway.data.ModelCatalog.beginFetch(id), sorted,
+        )
         ChannelErrors.clearFor(id, account.uid, ChannelErrors.MODELS)
-        rows.sortedByDescending { it.first }.map { it.second }
+        sorted.map { it.optString("id") }
     }
 
     // ── 登录 ──────────────────────────────────────────────────────────

@@ -87,14 +87,16 @@ object ModelCatalog {
      *
      * 与 [put] 的分工：那个吃上游返回的完整 JSON（有名字/上下文长度等）；
      * 这个只登记 id —— 有些渠道的模型列表接口只给 id 数组。
-     * 元数据缺省时 [Entry] 的其余字段走默认值，界面显示 id 本身。
+     * 已有条目的元数据保留，只补新 id；否则会把渠道写入的名字/费率抹掉。
      */
     fun putIds(ticket: FetchTicket, ids: List<String>): Boolean {
         synchronized(lock) {
             var any = false
             for (id in ids) {
                 if (id.isEmpty()) continue
-                entries["${ticket.provider}/$id"] = Entry(name = id)
+                val key = "${ticket.provider}/$id"
+                if (entries.containsKey(key)) continue
+                entries[key] = Entry(name = id)
                 any = true
             }
             if (any) fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()

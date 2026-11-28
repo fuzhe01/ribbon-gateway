@@ -358,7 +358,8 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
     // （上游实测快照），并标注「估算 · 上次实测 X」。Marvis 渠道整体移除后该分支恒不命中，
     // 且本地扣减入口（deductTokensOnSuccess）也已一并删除 —— 现在所有渠道的 credits
     // 都只在上游实测时更新，直接展示 creditDetail 即可，不存在「估算值」这种状态。
-    if (d != null) {
+    // total < 0 是「未知」哨兵（CreditSummary 默认 -1.0），不当余额显示。
+    if (d != null && d.total >= 0) {
         val usable = d.packages.filter { it.remaining > 0 }
         val poolLeft = d.packages.sumOf { it.remaining }
         // 分项展示比只给合计信息量大：
@@ -387,7 +388,7 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
             tone = if (d.total > 0) ChTone.OK else ChTone.WARN,
         )
     }
-    if (acc.creditFailed) {
+    if (acc.creditFailed || d != null) {
         val why = com.ribbon.gateway.channel.ChannelErrors
             .lastFor(acc.provider, acc.uid, com.ribbon.gateway.channel.ChannelErrors.CREDITS)
         if (acc.credits >= 0.0) {
@@ -433,6 +434,7 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
             },
         )
     }
+    // 查过但没拿到可用数值（失败快照 / total 未知）走上面的分支；这里只剩「从未查过」。
     return CreditView(value = "查询中…", note = "", tone = ChTone.NEUTRAL)
 }
 

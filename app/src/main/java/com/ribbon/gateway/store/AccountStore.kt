@@ -126,57 +126,63 @@ class AccountStore(
             val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
                 as? com.ribbon.gateway.channel.CredentialChannel
             if (ch == null) {
+                // 渠道没有额度接口：落一条失败快照，界面不停在「查询中…」。
+                pool.put(
+                    acc.copy(creditDetail = CreditSummary(failed = true, atMs = TimeSource.millis()))
+                )
                 onDone(null)
                 return@Thread
             }
             val info = runCatching {
                 kotlinx.coroutines.runBlocking { ch.credits(acc) }
             }.getOrNull()
-            val now = TimeSource.millis()
-            if (info == null) {
-                com.ribbon.gateway.channel.ChannelErrors.reportFor(
-                    acc.provider, acc.uid,
-                    com.ribbon.gateway.channel.ChannelErrors.CREDITS,
-                    "额度查询未返回数据",
-                )
-            } else {
-                com.ribbon.gateway.channel.ChannelErrors.clearFor(
-                    acc.provider, acc.uid,
-                    com.ribbon.gateway.channel.ChannelErrors.CREDITS,
-                )
-            }
-            if (info != null) {
-                pool.put(
-                    acc.copy(
-                        credits = info.total,
-                        creditsCheckedAtMs = now,
-                        // 同时写结构化快照，界面读它展示分项
-                        creditDetail = CreditSummary(
-                            total = info.total,
-                            unit = info.unit,
-                            packages = info.packages.map { pk ->
-                                CreditSummary.Package(
-                                    name = pk.name,
-                                    remaining = pk.remaining,
-                                    total = pk.total,
-                                    used = pk.used,
-                                    unit = pk.unit,
-                                )
-                            },
-                            failed = false,
-                            atMs = now,
-                        ),
-                    )
-                )
-            } else {
-                pool.put(
-                    acc.copy(
-                        creditDetail = CreditSummary(failed = true, atMs = now),
-                    )
-                )
-            }
+            writeCreditResult(acc, info)
             onDone(info)
         }.start()
+    }
+
+    /**
+     * 把一次额度查询结果写回账号：成功写标量 + 结构化快照并清错误；
+     * 失败记错误并落 failed 快照。[refreshCredits] 与 [fetchAllCredits] 共用。
+     */
+    private fun writeCreditResult(acc: Account, info: Credits?) {
+        val now = TimeSource.millis()
+        // 以池内最新记录为基底，避免覆盖查询期间其他写入（如续期换票）。
+        val latest = pool.get(acc.provider, acc.uid) ?: acc
+        if (info == null) {
+            com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                acc.provider, acc.uid,
+                com.ribbon.gateway.channel.ChannelErrors.CREDITS,
+                "额度查询未返回数据",
+            )
+            pool.put(latest.copy(creditDetail = CreditSummary(failed = true, atMs = now)))
+            return
+        }
+        com.ribbon.gateway.channel.ChannelErrors.clearFor(
+            acc.provider, acc.uid,
+            com.ribbon.gateway.channel.ChannelErrors.CREDITS,
+        )
+        pool.put(
+            latest.copy(
+                credits = info.total,
+                creditsCheckedAtMs = now,
+                creditDetail = CreditSummary(
+                    total = info.total,
+                    unit = info.unit,
+                    packages = info.packages.map { pk ->
+                        CreditSummary.Package(
+                            name = pk.name,
+                            remaining = pk.remaining,
+                            total = pk.total,
+                            used = pk.used,
+                            unit = pk.unit,
+                        )
+                    },
+                    failed = false,
+                    atMs = now,
+                ),
+            )
+        )
     }
 
     /**
@@ -198,9 +204,8 @@ class AccountStore(
                 val info = ch?.let {
                     runCatching { kotlinx.coroutines.runBlocking { it.credits(acc) } }.getOrNull()
                 }
-                if (info != null) {
-                    pool.put(acc.copy(credits = info.total, creditsCheckedAtMs = TimeSource.millis()))
-                }
+                // 与 refreshCredits 同一写回口径：成功写快照，失败落 failed。
+                writeCreditResult(acc, info)
                 done++
                 onProgress(done, accounts.size)
             }
@@ -539,6 +544,12 @@ class AccountStore(
      * 登录成功、手动导入、续期成功都要调 —— 否则新账号不会被自动续期。
      */
     fun armAutoRenew(acc: Account) {
+        // 新账号入池（登录成功 / 导入）即发起一次额度查询，结果落快照。
+        if (acc.enabled && !acc.authInvalid &&
+            com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)?.supportsCredits == true
+        ) {
+            refreshCredits(acc) {}
+        }
         val s = scheduler ?: return
         if (!acc.enabled || acc.authInvalid) return
         if (acc.expiresAtMs <= 0) return
