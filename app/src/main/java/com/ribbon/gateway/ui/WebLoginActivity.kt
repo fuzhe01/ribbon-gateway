@@ -33,6 +33,7 @@ class WebLoginActivity : android.app.Activity() {
         const val EXTRA_KEEP_OPEN = "keep_open"
         const val EXTRA_REAL_UA = "real_ua"
         const val EXTRA_SKIP_ENV_INJECT = "skip_env_inject"
+        const val EXTRA_POLL_ONLY = "poll_only"
 
         /** true = 本渠道明确需要桌面 UA；默认走本机移动 UA。 */
         const val EXTRA_DESKTOP_UA = "desktop_ua"
@@ -177,6 +178,7 @@ class WebLoginActivity : android.app.Activity() {
             cookieEvidenceHost: String = "",
             callerListens: Boolean = false,
             stateOverwrittenByUpstream: Boolean = false,
+            pollOnly: Boolean = false,
             onResult: (String?) -> Unit
         ) {
             synchronized(resultClaimed) {
@@ -215,7 +217,8 @@ class WebLoginActivity : android.app.Activity() {
                     .putExtra(EXTRA_SSO_TICKET_KEYS, ssoTicketKeys)
                     .putExtra(EXTRA_COOKIE_EVIDENCE_HOST, cookieEvidenceHost)
                     .putExtra(EXTRA_CALLER_LISTENS, callerListens)
-                    .putExtra(EXTRA_STATE_OVERWRITTEN, stateOverwrittenByUpstream))
+                    .putExtra(EXTRA_STATE_OVERWRITTEN, stateOverwrittenByUpstream)
+                    .putExtra(EXTRA_POLL_ONLY, pollOnly))
             }.onFailure { deliver(null) }
         }
 
@@ -431,6 +434,9 @@ class WebLoginActivity : android.app.Activity() {
 
     /** 跳过环境一致性注入：风控检测 defineProperty 痕迹的渠道用。 */
     private var skipEnvInject = false
+
+    /** poll 型授权页：只展示网页，禁止 hook/探测自动交付（换票由调用方轮询）。 */
+    private var pollOnly = false
 
     /** 渠道明确要求桌面 UA 时才用 [desktopUaString]。 */
     private var desktopUa = false
@@ -800,6 +806,7 @@ class WebLoginActivity : android.app.Activity() {
         keepOpenOnCallback = extras?.getBooleanExtra(EXTRA_KEEP_OPEN, false) == true
         realUa = extras?.getBooleanExtra(EXTRA_REAL_UA, true) != false
         skipEnvInject = extras?.getBooleanExtra(EXTRA_SKIP_ENV_INJECT, false) == true
+        pollOnly = extras?.getBooleanExtra(EXTRA_POLL_ONLY, false) == true
         desktopUa = extras?.getBooleanExtra(EXTRA_DESKTOP_UA, false) == true
         callerListens = extras?.getBooleanExtra(EXTRA_CALLER_LISTENS, false) == true
         expectState = extras?.getStringExtra(EXTRA_EXPECT_STATE).orEmpty()
@@ -1094,6 +1101,7 @@ class WebLoginActivity : android.app.Activity() {
                 startStateProbe()
                 startCookieEvidenceProbe()
                 startCookieLoginProbe()
+                preferSmsLoginTab(url.orEmpty())
             }
 
             override fun onReceivedError(
@@ -1191,6 +1199,7 @@ class WebLoginActivity : android.app.Activity() {
             if (!nonceOk(nonce)) return
             if (capturedBody != null || body.isNullOrEmpty()) return
             if (!isBridgeCallTrusted()) { appendDiag("onApiResponse 来源不可信，已忽略"); return }
+            if (pollOnly) return
             if (cookieDomain.isNotEmpty()) {
                 appendDiag("onApiResponse 忽略 · Cookie 模式渠道url=${url?.take(50)}")
                 return
@@ -1216,6 +1225,10 @@ class WebLoginActivity : android.app.Activity() {
             if (!nonceOk(nonce)) return
             if (capturedBody != null || value.isNullOrEmpty()) return
             if (!isBridgeCallTrusted()) { appendDiag("onAuthHeader 来源不可信，已忽略"); return }
+            if (pollOnly) {
+                appendDiag("onAuthHeader 忽略 · poll 型授权页不自动交付")
+                return
+            }
             if (cookieDomain.isNotEmpty()) {
                 appendDiag("onAuthHeader 忽略 · Cookie 模式渠道不自动完成")
                 return
@@ -1633,6 +1646,8 @@ class WebLoginActivity : android.app.Activity() {
     }
 
     private fun activateLogin() {
+        // poll 型授权页不自动点击任何元素：设备码页输入手机号时误触会跳页
+        if (pollOnly) return
         val js = """
 (function(){
   function visible(el){
@@ -1672,6 +1687,26 @@ class WebLoginActivity : android.app.Activity() {
     }
 
     private var loginProbeLeft = 0
+
+    /** 华为云登录页默认密码 tab：自动切到「手机号登录」，用户要的是短信验证。 */
+    private fun preferSmsLoginTab(url: String) {
+        if (!url.contains("auth.huaweicloud.com")) return
+        val js = """
+(function(){
+  var els = document.querySelectorAll('.switch-item-text, [class*=switch-item]');
+  for (var i = 0; i < els.length; i++) {
+    var t = (els[i].textContent || '').trim();
+    if ((t === '手机号登录' || t === 'Mobile Number Login') &&
+        !els[i].className.contains('selectedType')) {
+      els[i].click();
+      return 'switched';
+    }
+  }
+  return 'none';
+})();
+""".trimIndent()
+        runCatching { web.evaluateJavascript(js, null) }
+    }
 
     private fun startLoginProbe() {
         loginProbeLeft = 10

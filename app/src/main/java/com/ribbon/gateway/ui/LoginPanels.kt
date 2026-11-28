@@ -108,13 +108,14 @@ fun BrowserLoginPanel(
                                 },
                             )
                         } else if (useOAuthCallback) {
-                            // poll 型：只开网页，不做 cookie 探测（访客 cookie 会被误交付）。
+                            // poll 型：只开网页，禁止 hook/探测自动交付（访客 token 会被误当凭据）。
                             // 换票由 Compose 弹窗「关闭」触发 complete(null) 轮询。
                             WebLoginActivity.start(
                                 host = activity,
                                 url = url,
                                 title = channel.displayName,
                                 callbackPrefix = "",
+                                pollOnly = true,
                                 onResult = { result ->
                                     if (result != null) {
                                         status = "正在完成登录…"
@@ -150,6 +151,18 @@ fun BrowserLoginPanel(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text(if (busy) "取消" else "关闭") }
+        },
+        dismissButton = {
+            // 清除内置浏览器全部登录态（cookie + WebStorage），换账号重登用
+            TextButton(onClick = {
+                runCatching {
+                    val cm = android.webkit.CookieManager.getInstance()
+                    cm.removeAllCookies(null)
+                    cm.flush()
+                }
+                runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                status = "已清除内置浏览器的登录态，可以重新登录"
+            }) { Text("清除登录态") }
         },
     )
 }
