@@ -198,7 +198,12 @@ fun StLoginDialog(
                     startError = channel.displayName + " 未实现授权登录协议"
                     return@LaunchedEffect
                 }
-                val result = runCatching { proto.start() }
+                // start 可能发网络（BuddyLogin.fetchState 是阻塞调用），切 IO 防主线程网络异常
+                val result = runCatching {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        proto.start()
+                    }
+                }
                 start = result.getOrNull()
                 if (start == null) {
                     startError = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }

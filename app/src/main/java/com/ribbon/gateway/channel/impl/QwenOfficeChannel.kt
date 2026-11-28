@@ -591,8 +591,59 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
 
     // ── 额度 / 签到 / 续期 ──────────────────────────────────────────
 
-    /** 额度：上游没有接口。 */
-    override suspend fun credits(account: Account): Credits? = null
+    /** 额度：GET qwenwork.cn/user/balance，Bearer JWT。 */
+    override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val jwt = account.accessToken.trim()
+        if (jwt.isEmpty()) return@withContext null
+        val req = Request.Builder()
+            .url("$WEB_HOST/user/balance")
+            .header("Authorization", "Bearer $jwt")
+            .header("Accept", "application/json")
+            .header("Referer", "$WEB_HOST/app/")
+            .header("User-Agent", QwenworkCosy.WEB_UA)
+            .get().build()
+        try {
+            Http.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val root = runCatching {
+                    JSONObject(resp.body?.string().orEmpty())
+                }.getOrNull() ?: return@withContext null
+                val d = root.optJSONObject("data") ?: root
+                val gross = firstNum(d, "balance", "total", "credits", "remaining")
+                    ?: return@withContext null
+                val frozen = firstNum(d, "freeze_credit", "frozen_credits", "frozen") ?: 0.0
+                val total = (gross - frozen).coerceAtLeast(0.0)
+                val sub = firstNum(d, "subscription_credits", "subscriptionCredits")
+                val topup = firstNum(d, "topup_credits", "topupCredits", "purchased_credits")
+                val activity = firstNum(d, "activity_credits", "activityCredits",
+                    "promo_credits", "bonus_credits")
+                val pkgs = mutableListOf<CreditPackage>()
+                if (sub != null) pkgs += CreditPackage(
+                    name = "订阅积分", remaining = sub, total = sub, used = 0.0, unit = "积分")
+                if (topup != null) pkgs += CreditPackage(
+                    name = "增购积分", remaining = topup, total = topup, used = 0.0, unit = "积分")
+                if (activity != null) pkgs += CreditPackage(
+                    name = "活动积分", remaining = activity, total = activity, used = 0.0, unit = "积分")
+                if (pkgs.isEmpty()) pkgs += CreditPackage(
+                    name = "可用积分", remaining = total, total = total, used = 0.0, unit = "积分")
+                Credits(total = total, unit = "积分", packages = pkgs)
+            }
+        } catch (e: Exception) {
+            RLog.w("QwenOffice", "查积分失败: ${e.message}")
+            null
+        }
+    }
+
+    /** 依次取第一个存在的数字字段。 */
+    private fun firstNum(o: JSONObject, vararg keys: String): Double? {
+        for (k in keys) {
+            if (o.has(k) && !o.isNull(k)) {
+                val v = o.optDouble(k, Double.NaN)
+                if (!v.isNaN()) return v
+            }
+        }
+        return null
+    }
 
     /** 签到：上游没有接口。 */
     override suspend fun checkin(account: Account): CheckinResult? = null

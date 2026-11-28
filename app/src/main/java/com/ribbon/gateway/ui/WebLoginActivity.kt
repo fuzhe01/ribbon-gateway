@@ -1629,7 +1629,7 @@ class WebLoginActivity : android.app.Activity() {
     var s = window.getComputedStyle(el);
     return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
   }
-  // 只滚动到登录框，不自动点击；登录入口由用户自己点
+  // 已有登录框：只滚动到位，不自动点击
   var ids = ['login-title','loginForm','login-form'];
   for (var i = 0; i < ids.length; i++) {
     var el = document.getElementById(ids[i]);
@@ -1637,6 +1637,15 @@ class WebLoginActivity : android.app.Activity() {
   }
   var card = document.querySelector('.auth-card, [aria-labelledby="login-title"]');
   if (visible(card)) { card.scrollIntoView({block:'center'}); return 'card'; }
+  // 营销首页：替用户点开「立即登录/登录」入口，省一步手动找
+  var texts = ['立即登录','登录/注册','登录 / 注册','登录','Sign in','Log in'];
+  var els = document.querySelectorAll('a,button,div[role="button"],span');
+  for (var t = 0; t < texts.length; t++) {
+    for (var j = 0; j < els.length; j++) {
+      var t2 = (els[j].textContent || '').trim();
+      if (t2 === texts[t] && visible(els[j])) { els[j].click(); return 'clicked'; }
+    }
+  }
   return 'none';
 })();
 """.trimIndent()
