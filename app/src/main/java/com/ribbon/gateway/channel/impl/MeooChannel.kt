@@ -376,6 +376,8 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                             }
                         }
                         if (m.optBoolean("multimodal", false)) o.put("supports_images", true)
+                        // 上游是助手产品，start 只认 message 字符串，无工具协议
+                        o.put("supports_tools", false)
                         out.add(o)
                     }
                     if (out.isNotEmpty()) {

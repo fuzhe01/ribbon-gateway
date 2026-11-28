@@ -16,8 +16,8 @@ object Http {
         .connectTimeout(15, TimeUnit.SECONDS)
         // 读超时 60 秒：长对话生成可能慢，但不能无限等
         .readTimeout(60, TimeUnit.SECONDS)
-        // 写超时 30 秒：上传大请求体需要时间
-        .writeTimeout(30, TimeUnit.SECONDS)
+        // 写超时 120 秒：500K 上下文请求体约 2MB，慢网络上传需要时间
+        .writeTimeout(120, TimeUnit.SECONDS)
         // 调用超时 0 = 不限。流式响应的读超时单独控制
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .build()
