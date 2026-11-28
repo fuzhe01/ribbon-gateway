@@ -26,7 +26,7 @@ object AccountTransfer {
         val error: String = "",
     )
 
-    /** 从 SAF URI 导入。支持本应用 JSON、旧项目 zip（manifest+accounts/*.json）与裸数组。 */
+    /** 从 SAF URI 导入。支持本应用 JSON、旧项目 zip（manifest + accounts 目录每号一文件）与裸数组。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
         val bytes = runCatching {
             ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
