@@ -1125,7 +1125,7 @@ private const val CREDITS_BATCH_GAP_MS = 350L
 private const val CREDITS_BATCH_TIMEOUT_MS = 30_000L
 
 /** 进 Tab 自动刷额度的最小间隔。 */
-private const val CREDITS_AUTO_MIN_AGE_MS = 60_000L
+private const val CREDITS_AUTO_MIN_AGE_MS = 10 * 60_000L
 
 private fun refreshAllCredits(
     context: Context,

@@ -686,7 +686,11 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * 四类积分分开计：奖励 / 每日 / 会员 / 充值。
      * 服务端只给 total 不给分项时，也要有一个「可用积分」包，否则 UI 空列表。
      */
+    /** 积分端点 403 退避截止时间。 */
+    @Volatile private var pointsBackoffUntil = 0L
+
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        if (System.currentTimeMillis() < pointsBackoffUntil) return@withContext null
         val url = BASE + EP_BALANCE
         try {
             val req = Request.Builder()
@@ -699,6 +703,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             val code = resp.code
             resp.close()
             if (code !in 200..299) {
+                // 403 是接入层拒绝：退避 10 分钟，期间不再打这个端点
+                if (code == 403) {
+                    pointsBackoffUntil = System.currentTimeMillis() + 10 * 60_000L
+                }
                 RLog.w("Raccoon", "积分查询 HTTP $code ${text.take(120)}")
                 return@withContext null
             }

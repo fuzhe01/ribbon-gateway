@@ -128,12 +128,13 @@ object DailyLogStore {
         reason: String = "",
         tokens: Long = 0L,
         cachedTokens: Long = 0L,
+        counted: Boolean = true,
     ) {
         val now = TimeSource.millis()
         val day = dayKey(now)
         val hour = hourOf(now)
         synchronized(lock) {
-            var cur = (days[day] ?: DayStats(day = day)).plus(provider, ok, elapsedMs)
+            var cur = (days[day] ?: DayStats(day = day)).plus(provider, ok, elapsedMs, counted)
             if (tokens > 0L || cachedTokens > 0L) {
                 cur = cur.copy(
                     tokens = cur.tokens + tokens.coerceAtLeast(0L),
@@ -248,14 +249,14 @@ data class DayStats(
     val successRate: Double
         get() = if (ok + failed == 0) 0.0 else ok * 100.0 / (ok + failed)
 
-    fun plus(provider: String, success: Boolean, elapsedMs: Long): DayStats {
+    fun plus(provider: String, success: Boolean, elapsedMs: Long, counted: Boolean = true): DayStats {
         val prev = channels[provider] ?: ChannelDay()
         return copy(
             requests = requests + 1,
             ok = if (success) ok + 1 else ok,
-            failed = if (success) failed else failed + 1,
+            failed = if (!success && counted) failed + 1 else failed,
             totalMs = totalMs + elapsedMs,
-            channels = channels + (provider to prev.plus(success, elapsedMs)),
+            channels = channels + (provider to prev.plus(success, elapsedMs, counted)),
         )
     }
 

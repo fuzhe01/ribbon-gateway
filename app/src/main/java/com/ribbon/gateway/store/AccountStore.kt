@@ -134,7 +134,11 @@ class AccountStore(
                     "额度查询未返回数据",
                 )
             }
-            pool.put(latest.copy(creditDetail = CreditSummary(failed = true, atMs = now)))
+            // 失败也记尝试时间：节流据此跳过，避免每次进页都重打上游
+            pool.put(latest.copy(
+                creditsCheckedAtMs = now,
+                creditDetail = CreditSummary(failed = true, atMs = now),
+            ))
             return
         }
         com.ribbon.gateway.channel.ChannelErrors.clearFor(
@@ -164,15 +168,25 @@ class AccountStore(
         )
     }
 
-    /** 刷新所有账号额度：内部起线程，onProgress(已完成, 总数)，onDone(完成数)。 */
+    /** 刷新所有账号额度：内部起线程，onProgress(已完成, 总数)，onDone(完成数)。
+     *  跳过 10 分钟内查过的号；同渠道连发间隔 1s 防上游限流。 */
     fun fetchAllCredits(
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         onDone: (Int) -> Unit = {},
     ) {
         Thread {
-            val accounts = pool.all().filter { it.enabled && !it.authInvalid }
+            val now = TimeSource.millis()
+            val accounts = pool.all().filter {
+                it.enabled && !it.authInvalid &&
+                    now - it.creditsCheckedAtMs >= 10 * 60_000L
+            }
             var done = 0
+            var lastProvider = ""
             for (acc in accounts) {
+                if (acc.provider == lastProvider) {
+                    runCatching { Thread.sleep(1000L) }
+                }
+                lastProvider = acc.provider
                 val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
                     as? com.ribbon.gateway.channel.CredentialChannel
                 val info = ch?.let {

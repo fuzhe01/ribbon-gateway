@@ -7,10 +7,10 @@ data class ChannelDay(
     val fail: Int = 0,
     val totalMs: Long = 0L,
 ) {
-    fun plus(success: Boolean, elapsedMs: Long): ChannelDay = copy(
+    fun plus(success: Boolean, elapsedMs: Long, counted: Boolean = true): ChannelDay = copy(
         calls = calls + 1,
         ok = if (success) ok + 1 else ok,
-        fail = if (success) fail else fail + 1,
+        fail = if (!success && counted) fail + 1 else fail,
         totalMs = totalMs + elapsedMs,
     )
 }

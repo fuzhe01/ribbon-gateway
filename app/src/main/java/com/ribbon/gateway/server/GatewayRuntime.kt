@@ -207,8 +207,12 @@ class GatewayRuntime {
             }
         }
         totalRequestsCounter.incrementAndGet()
-        if (rec.ok) successRequestsCounter.incrementAndGet()
-        else failedRequestsCounter.incrementAndGet()
+        // 中止/本地未完成/熔断跳过不是上游失败，不计入成功与失败
+        val counted = !rec.aborted && !rec.localIncomplete && !rec.breakerSkipped
+        if (counted) {
+            if (rec.ok) successRequestsCounter.incrementAndGet()
+            else failedRequestsCounter.incrementAndGet()
+        }
         totalTokensCounter.addAndGet(rec.totalTokens)
         inTokensCounter.addAndGet(rec.promptTokens)
         outTokensCounter.addAndGet(rec.completionTokens)

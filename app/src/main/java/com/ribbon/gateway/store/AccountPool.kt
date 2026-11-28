@@ -66,8 +66,16 @@ class AccountPool(private val file: File) {
         }
     }
 
-    /** 镜像最新账号到外部存储工作区，续期/登录后的凭据在 App 外也能拿到。 */
+    /** 镜像最新账号到外部存储工作区；无权限时静默跳过，只在状态变化时记一条日志。 */
+    private var mirrorFailed = false
     private fun mirrorToWorkspace(text: String) {
+        if (!android.os.Environment.isExternalStorageManager()) {
+            if (!mirrorFailed) {
+                mirrorFailed = true
+                com.ribbon.gateway.core.RLog.w("Pool", "工作区镜像未启用：请在保活页授予全部文件访问")
+            }
+            return
+        }
         runCatching {
             val dir = android.os.Environment.getExternalStorageDirectory()
             val out = File(dir, "AI工作区/ribbon-gateway/accounts-latest.json")
@@ -78,8 +86,15 @@ class AccountPool(private val file: File) {
                 tmp.copyTo(out, overwrite = true)
                 tmp.delete()
             }
+            if (mirrorFailed) {
+                mirrorFailed = false
+                com.ribbon.gateway.core.RLog.i("Pool", "工作区镜像已恢复")
+            }
         }.onFailure {
-            com.ribbon.gateway.core.RLog.w("Pool", "工作区镜像写入失败: ${it.message}")
+            if (!mirrorFailed) {
+                mirrorFailed = true
+                com.ribbon.gateway.core.RLog.w("Pool", "工作区镜像写入失败: ${it.message}")
+            }
         }
     }
 

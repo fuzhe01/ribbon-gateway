@@ -616,6 +616,9 @@ class GatewayServer(
                             reason = outcome.reason,
                             tokens = outcome.totalTokens,
                             cachedTokens = outcome.cachedTokens,
+                            counted = !outcome.aborted && !(
+                                !outcome.ok && outcome.errorKind == null &&
+                                    (outcome.committed || outcome.httpCode == 504)),
                         )
                         // 原始日志：请求走哪个渠道、哪个账号、耗时多少
                         runtime.addLog(
