@@ -63,6 +63,8 @@ fun BrowserLoginPanel(
     expectState: String = "",
     /** 上游会重写 state：校验放宽为包含/后缀匹配。 */
     stateOverwrittenByUpstream: Boolean = false,
+    /** true = poll 型：只开网页，禁止 hook/自动点击/头捕获，关页由渠道自己轮询换票。 */
+    pollOnly: Boolean = false,
 ) {
     var status by remember { mutableStateOf("正在打开内置浏览器…") }
     val context = LocalContext.current
@@ -121,7 +123,9 @@ fun BrowserLoginPanel(
                                         status = "正在完成登录…"
                                         onResult(result)
                                     } else {
-                                        status = "授权页已关闭，点「关闭」开始确认授权结果"
+                                        // 授权页关闭即视为用户已完成登录，直接开始换票轮询
+                                        status = "授权页已关闭，正在确认授权结果…"
+                                        onResult(null)
                                     }
                                 },
                             )
@@ -443,7 +447,25 @@ fun DeviceCodeLoginPanel(
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            // 有会话：按钮是「完成登录」，用户在授权页完成后点它立即换票；没有会话是「取消」
+            val s = session
+            if (s != null) {
+                Button(onClick = {
+                    scope.launch {
+                        val a = runCatching { s.poll() }.getOrNull()
+                        if (a != null) {
+                            status = "登录成功"
+                            statusBad = false
+                            onResult(a)
+                        } else {
+                            status = "还没拿到授权结果，请在授权页完成登录后再点"
+                            statusBad = true
+                        }
+                    }
+                }) { Text("完成登录") }
+            } else {
+                TextButton(onClick = onDismiss) { Text("取消") }
+            }
         },
     )
 }

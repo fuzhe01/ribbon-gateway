@@ -869,6 +869,12 @@ class WebLoginActivity : android.app.Activity() {
 
         v.findViewById<TextView>(R.id.btn_close).setOnClickListener { cancelAndFinish() }
         val btnDone = v.findViewById<TextView>(R.id.btn_done)
+        if (pollOnly) {
+            // poll 型：页内完成授权后点「确认登录」交付，换票由渠道自己轮询
+            btnDone.visibility = View.VISIBLE
+            btnDone.text = "确认登录"
+            btnDone.setOnClickListener { cancelAndFinish() }
+        }
         if (cookieEvidenceHost.isNotEmpty() && !captureMode && cookieDomain.isEmpty()) {
             btnDone.visibility = View.VISIBLE
             btnDone.text = "我已在网页登录"

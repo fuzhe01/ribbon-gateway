@@ -459,14 +459,19 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
         )
     }
 
-    /** 启动授权：云端 state + 会话材料一次生成落盘。上游不回调本机，poll 型。 */
+    /** 启动授权：云端 state + 会话材料一次生成落盘。授权页登录成功后 302 到控制面回调地址。 */
     override suspend fun start(): OAuthStart = withContext(Dispatchers.IO) {
         val state = fetchState()
         if (state.isEmpty()) throw IllegalStateException("云端 state 获取失败，请重试登录")
         val session = buildSession(state)
         synchronized(sessionLock) { pending = session }
         RLog.i("OfficeAce", "授权会话已就绪")
-        OAuthStart(authUrl = session.authUrl, callbackPrefix = "", waitForCallback = false)
+        OAuthStart(
+            authUrl = session.authUrl,
+            callbackPrefix = "$CONTROL$REDIRECT_PATH",
+            waitForCallback = true,
+            expectState = state,
+        )
     }
 
     /** 完成登录：payload 是回调 URL 时直接取 code，否则轮询 auth/code。 */
