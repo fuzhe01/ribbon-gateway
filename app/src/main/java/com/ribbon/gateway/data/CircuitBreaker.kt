@@ -90,7 +90,12 @@ class Breakers {
     private val breakers = java.util.concurrent.ConcurrentHashMap<String, CircuitBreaker>()
 
     fun breakerFor(provider: String, uid: String): CircuitBreaker =
-        breakers.getOrPut("$provider/$uid") { CircuitBreaker() }
+        breakers.getOrPut("$provider/$uid") {
+            CircuitBreaker(
+                failureThreshold = StrategyPrefs.breakerFailureThreshold,
+                openCooldownMs = StrategyPrefs.breakerOpenMs,
+            )
+        }
 
     /** 快照：key、状态、打开时间。 */
     fun snapshot(): List<Triple<String, BreakerState, Long>> =
