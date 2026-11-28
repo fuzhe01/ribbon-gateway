@@ -380,8 +380,7 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                     maxLines = 3,
                 )
                 Spacer(Modifier.height(WbTheme.dimens.sm))
-                // 控制台观感：三项摘要用横分隔线分成整齐三格（照 LogsPage StatCard
-                // 「只文字+分隔线、不套内嵌方块」的做法，PROJECT_STANDARD 玻璃套玻璃禁忌）。
+                // 三项摘要用横分隔线分成整齐三格（只文字+分隔线，不套内嵌方块）。
                 // 三行文字较长，横向三格会挤，故纵向分格 + 行间细线 + 上下间隔。
                 ChDivider(Modifier.padding(vertical = WbTheme.dimens.xs))
                 ChText(

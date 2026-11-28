@@ -386,9 +386,9 @@ internal fun CcAmbientBackdrop(tokens: ConsoleTokens) {
 
 // 「余额未获取」弹窗：结构化可滚列表，每行「中文渠道名：昵称」+ 右箭头，点击跳该账号详情。
 // 材料：弹窗外壳用实色 surface + 1dp 描边（内容卡材料）；
-// 列表项只用 Row + divider 分隔，不套玻璃卡（PROJECT_STANDARD 禁止玻璃套玻璃）。
+// 列表项只用 Row + divider 分隔，不套玻璃卡。
 // 中文名取 ChannelRegistry.of(acc)?.displayName（一个概念一份权威），不编映射表；
-// displayName 本身含英文（如「Marvis 马维斯」）保持原样。触控区 >= touchMin(44dp)。
+// displayName 本身含英文（如「腾讯 Marvis」）保持原样。触控区 >= touchMin(44dp)。
 @Composable
 internal fun CcMissingAccountsDialog(
     tokens: ConsoleTokens,
