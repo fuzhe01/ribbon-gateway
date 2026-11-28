@@ -158,6 +158,9 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     private val EP_CONFIRM: String
         get() = ChannelTuning.str(id, "epConfirm", "/v1/ops/confirm")
 
+    private val EP_MODELS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/v1/model/builtin")
+
     /** 已领取/已到账/已消耗 —— 都算「今天领过了」。 */
     private val CLAIMED_STATUSES = listOf("CLAIMED", "CONFIRMED", "CONSUMED")
 
@@ -602,6 +605,78 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         return runCatching {
             java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
         }.getOrElse { TimeSource.millis() + 86_400_000L }
+    }
+
+    /** 拉模型表并写目录。对照旧项目 CodeArtsClient.kt:1204-1241。 */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        val url = SNAP + EP_MODELS
+        val cred = credentialOf(account)
+        val headers = HuaweiSigner.sign(cred, "GET", url, ByteArray(0)) + SNAP_EXTRA
+        try {
+            val req = Request.Builder().url(url).headers(headers.toHeaders()).get().build()
+            val resp = Http.client.newCall(req).execute()
+            val text = resp.body?.string().orEmpty()
+            val ok = resp.isSuccessful
+            resp.close()
+            if (!ok) return@withContext emptyList()
+            val arr = runCatching { JSONObject(text).optJSONArray("builtinModels") }.getOrNull()
+                ?: return@withContext emptyList()
+            val out = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val mid = firstStr(m, "model_id", "modelId", "id", "model_name", "name")
+                if (mid.isEmpty()) continue
+                val o = JSONObject()
+                    .put("id", mid)
+                    .put("name", firstStr(m, "model_name", "modelName", "name", "display_name").ifEmpty { mid })
+                firstInt(m, "context_window", "contextWindow", "max_input_tokens")
+                    .takeIf { it > 0 }?.let { o.put("max_input_tokens", it) }
+                // max_output_tokens 语义无歧义在前，max_tokens 可能是总上下文同义词
+                firstInt(m, "max_output_tokens", "max_tokens", "maxTokens")
+                    .takeIf { it > 0 }?.let { o.put("max_output_tokens", it) }
+                m.opt("supports_images")?.let { if (it is Boolean && it) o.put("supports_images", true) }
+                ratioOf(m.optJSONArray("credit"))?.let { o.put("credits", "x$it") }
+                out.add(o)
+            }
+            if (out.isNotEmpty()) {
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
+            }
+            out.map { it.optString("id") }
+        } catch (e: Exception) {
+            RLog.e("CodeArts", "拉模型表失败", e)
+            emptyList()
+        }
+    }
+
+    /** 依次取第一个非空字符串字段。 */
+    private fun firstStr(o: JSONObject, vararg keys: String): String {
+        for (k in keys) o.optString(k).takeIf { it.isNotBlank() }?.let { return it.trim() }
+        return ""
+    }
+
+    /** 依次取第一个数字字段。 */
+    private fun firstInt(o: JSONObject, vararg keys: String): Int {
+        for (k in keys) { val v = o.opt(k); if (v is Number) return v.toInt() }
+        return 0
+    }
+
+    /** 取常规时段的计费倍率。对照旧项目 CodeArtsClient.kt:1252-1267。 */
+    private fun ratioOf(credit: org.json.JSONArray?): String? {
+        if (credit == null) return null
+        for (i in 0 until credit.length()) {
+            val t = credit.optJSONObject(i) ?: continue
+            val slot = t.opt("time_slot_id")
+            val regular = slot == null || slot == JSONObject.NULL ||
+                (slot is String && (slot.isEmpty() || slot == "default"))
+            if (!regular) continue
+            val raw = t.optString("ratio_display").trim()
+            if (raw.isEmpty()) continue
+            val num = Regex("^([0-9]+(?:\\.[0-9]+)?)x?$").find(raw)?.groupValues?.get(1)
+                ?: continue
+            return num
+        }
+        return null
     }
 
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
