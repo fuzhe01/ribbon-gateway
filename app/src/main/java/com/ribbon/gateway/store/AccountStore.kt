@@ -108,11 +108,11 @@ class AccountStore(
     private fun refreshCheckinStatusIfSupported(acc: Account) {
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) ?: return
         if (!ch.supportsCheckin) return
-        val status = when (ch) {
-            com.ribbon.gateway.channel.impl.OfficeAceChannel -> runCatching {
+        val status: com.ribbon.gateway.store.CheckinStatus? = when (ch) {
+            is com.ribbon.gateway.channel.impl.OfficeAceChannel -> runCatching {
                 kotlinx.coroutines.runBlocking { ch.checkinStatus(acc) }
             }.getOrNull()
-            com.ribbon.gateway.channel.impl.QoderCNChannel -> runCatching {
+            is com.ribbon.gateway.channel.impl.QoderCNChannel -> runCatching {
                 kotlinx.coroutines.runBlocking { ch.checkinStatus(acc) }
             }.getOrNull()
             else -> null
