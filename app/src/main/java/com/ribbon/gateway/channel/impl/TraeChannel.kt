@@ -1,6 +1,5 @@
 package com.ribbon.gateway.channel.impl
 
-import com.ribbon.gateway.core.ifZero
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -82,17 +81,17 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** 续期请求的 UA，与对话不同。 */
     private const val OAUTH_UA = "Trae/0.1.52"
 
-    /** 对话请求的 UA：对话认 SOLO 客户端、续期认 IDE 客户端。 */
-    private const val SOLO_UA = "TRAE-SOLO/1.0"
+    /** 对话请求的 UA：与续期同一套 IDE 客户端标识。 */
+    private const val SOLO_UA = "Trae/0.1.52"
 
     /** 市场端 UA（签到/额度那套头用它）。 */
     private const val MARKET_UA = "VSCode 1.107.1 (TRAE SOLO CN)"
 
     /** IDE 版本号。X-Ide-Version / X-Market-Client-Id / App-Version 三处共用同一值。 */
-    private const val IDE_VERSION = "1.107.1"
+    private const val IDE_VERSION = "0.1.52"
 
     /** IDE 版本构建号。与 [IDE_VERSION] 配套，上游按它判新旧。 */
-    private const val IDE_VERSION_CODE = "110701"
+    private const val IDE_VERSION_CODE = "20260811"
 
     /** 客户端平台版本，进 X-OS-Version。 */
     private const val OS_VERSION = "macOS 15.7.4"
@@ -206,7 +205,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private fun soloHeaders(account: Account, accept: String = "text/event-stream"): Map<String, String> {
         val uid = account.uid.ifEmpty { account.extra.optString("uid") }
         val machineId = account.extra.optString("machine_id")
+            .ifEmpty { fallbackId("machine", uid) }
         val deviceId = account.extra.optString("device_id")
+            .ifEmpty { fallbackId("device", uid) }
         return buildMap {
             put("Content-Type", "application/json")
             put("Accept", accept)
@@ -214,9 +215,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("Authorization", "Cloud-IDE-JWT ${account.accessToken}")
             put("X-Cloudide-Token", account.accessToken)
             put("X-Ide-Token", account.accessToken)
-            put("X-Uid", uid)
+            if (uid.isNotEmpty()) put("X-Uid", uid)
             put("X-App-Id", APP_ID)
-            put("X-App-Version", "default")
+            put("X-App-Version", IDE_VERSION)
             put("X-Ide-Version", IDE_VERSION)
             put("X-Ide-Version-Code", IDE_VERSION_CODE)
             put("X-App-Version-Code", IDE_VERSION_CODE)
@@ -228,53 +229,177 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("X-System-Type", SYSTEM_TYPE)
             put("X-Request-Id", uuidV4())
             put("Request-Traffic-Type", "prod")
-            if (machineId.isNotEmpty()) put("X-Machine-Id", machineId)
-            if (deviceId.isNotEmpty()) put("X-Device-Id", deviceId)
+            put("X-Machine-Id", machineId)
+            put("X-Device-Id", deviceId)
             if (account.enterpriseId.isNotEmpty()) put("X-Tenant-Id", account.enterpriseId)
         }
     }
 
-    /** 请求体 SOLO 变换：content 转数组、tool_calls 改 function_call、加 function/config_name。 */
-    private fun transformBody(body: JSONObject, account: Account): JSONObject {
-        val out = JSONObject(body.toString())
-        out.put("stream", true)
-        val model = out.optString("model")
-        val baseModel = if (model.contains("__")) model.split("__")[0] else model
-        val finalModel = baseModel.ifEmpty { defaultModel }
-        // function 分组：客户端显式给的优先，其次模型列表记录的映射，最后默认
-        val fn = out.optString("function").ifBlank {
-            modelFunction[account.uid + "/" + finalModel]?.takeIf { it.isNotBlank() } ?: FUNCTION
-        }
-        out.put("function", fn)
-        out.put("config_name", finalModel)
-        out.put("model", finalModel)
-        // 上游不认 prompt_cache_key（cached_tokens 恒 0），不透传
-        out.remove("prompt_cache_key")
+    /** 账号没存设备指纹时按 uid 派生稳定值。 */
+    private fun fallbackId(salt: String, uid: String): String {
+        val d = java.security.MessageDigest.getInstance("MD5")
+            .digest("$salt:$uid".toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { "%02x".format(it) }
+    }
 
-        // content 转 [{type:"text",text:...}] 数组
-        val msgs = out.optJSONArray("messages") ?: JSONArray()
-        for (i in 0 until msgs.length()) {
-            val msg = msgs.getJSONObject(i)
-            val content = msg.opt("content")
-            if (content is String) {
-                msg.put("content", JSONArray().put(JSONObject().put("type", "text").put("text", content)))
-            }
-            // assistant 的 tool_calls：function → function_call
-            if (msg.optString("role") == "assistant") {
-                val tcs = msg.optJSONArray("tool_calls")
-                if (tcs != null) {
-                    for (j in 0 until tcs.length()) {
-                        val tc = tcs.getJSONObject(j)
-                        val fn = tc.optJSONObject("function")
-                        if (fn != null) {
-                            tc.put("function_call", fn)
-                            tc.remove("function")
-                        }
-                    }
-                }
-            }
+    /** 请求体 SOLO 变换：白名单字段重建，content 转数组、tools/tool_choice 按上游形状。 */
+    private fun transformBody(body: JSONObject, account: Account): JSONObject {
+        val model = body.optString("model").substringBefore("__").ifBlank { defaultModel }
+        // function 分组：客户端显式给的优先，其次模型列表记录的映射，最后默认
+        val fn = body.optString("function").ifBlank {
+            modelFunction[account.uid + "/" + model]?.takeIf { it.isNotBlank() } ?: FUNCTION
+        }
+        val out = JSONObject()
+        out.put("model", model)
+        out.put("config_name", model)
+        out.put("function", fn)
+        out.put("stream", true)
+        out.put("messages", buildTraeMessages(body.optJSONArray("messages")))
+        buildTraeTools(body.optJSONArray("tools"))?.let { out.put("tools", it) }
+        applyTraeToolChoice(out, body)
+        for (k in listOf("temperature", "max_tokens", "stop", "reasoning_effort")) {
+            if (body.has(k)) out.put(k, body.opt(k))
         }
         return out
+    }
+
+    /** OpenAI messages → SOLO messages（system/user/assistant/tool 四角色）。 */
+    private fun buildTraeMessages(src: JSONArray?): JSONArray {
+        val out = JSONArray()
+        if (src == null) return out
+        for (i in 0 until src.length()) {
+            val m = src.optJSONObject(i) ?: continue
+            val role = m.optString("role", "user").lowercase()
+            if (role != "system" && role != "user" && role != "assistant" && role != "tool") continue
+            val nm = JSONObject().put("role", role)
+            when (role) {
+                "assistant" -> {
+                    val calls = buildAssistantToolCalls(m.optJSONArray("tool_calls"))
+                    val text = contentToText(m.opt("content"))
+                    if (text.isEmpty() && calls == null) continue
+                    nm.put("content", if (text.isEmpty()) JSONObject.NULL else textParts(text))
+                    if (calls != null) nm.put("tool_calls", calls)
+                }
+                "system" -> nm.put("content",
+                    textParts(contentToText(m.opt("content"))) ?: JSONArray())
+                "tool" -> {
+                    val id = m.optString("tool_call_id", "")
+                    if (id.isEmpty()) continue
+                    nm.put("tool_call_id", id)
+                    nm.put("content", textParts(contentToText(m.opt("content")).ifEmpty { "(no output)" }))
+                }
+                else -> {
+                    val c = buildUserContent(m.opt("content")) ?: continue
+                    nm.put("content", c)
+                }
+            }
+            out.put(nm)
+        }
+        return out
+    }
+
+    /** assistant.tool_calls → SOLO function_call 形状。 */
+    private fun buildAssistantToolCalls(raw: JSONArray?): JSONArray? {
+        if (raw == null) return null
+        val out = JSONArray()
+        for (i in 0 until raw.length()) {
+            val c = raw.optJSONObject(i) ?: continue
+            val fn = c.optJSONObject("function_call") ?: c.optJSONObject("function") ?: continue
+            val name = fn.optString("name", "")
+            if (name.isBlank()) continue
+            val args = fn.opt("arguments")
+            out.put(JSONObject()
+                .put("id", c.optString("id", ""))
+                .put("type", "function")
+                .put("function_call", JSONObject()
+                    .put("name", name)
+                    .put("arguments", when (args) {
+                        is String -> args
+                        null, JSONObject.NULL -> "{}"
+                        else -> args.toString()
+                    })))
+        }
+        return if (out.length() > 0) out else null
+    }
+
+    /** OpenAI tools → SOLO tools（parameters 是字符串形态）。 */
+    private fun buildTraeTools(raw: JSONArray?): JSONArray? {
+        if (raw == null || raw.length() == 0) return null
+        val out = JSONArray()
+        for (i in 0 until raw.length()) {
+            val t = raw.optJSONObject(i) ?: continue
+            val fn = t.optJSONObject("function") ?: continue
+            val name = fn.optString("name", "")
+            if (name.isBlank()) continue
+            val nf = JSONObject().put("name", name)
+            fn.optString("description", "").takeIf { it.isNotEmpty() }?.let { nf.put("description", it) }
+            val p = fn.opt("parameters")
+            nf.put("parameters", when (p) {
+                is JSONObject -> p.toString()
+                is String -> p
+                null, JSONObject.NULL -> "{}"
+                else -> p.toString()
+            })
+            out.put(JSONObject().put("type", t.optString("type", "function")).put("function", nf))
+        }
+        return if (out.length() > 0) out else null
+    }
+
+    /** tool_choice：none 删 tools；auto/required 传字符串；function 传名字。 */
+    private fun applyTraeToolChoice(o: JSONObject, src: JSONObject) {
+        if (!src.has("tool_choice")) return
+        when (val tc = src.opt("tool_choice")) {
+            is String -> if (tc.trim().lowercase() == "none") o.remove("tools")
+            else o.put("tool_choice", tc)
+            is JSONObject -> when (tc.optString("type").lowercase()) {
+                "none" -> o.remove("tools")
+                "auto", "required" -> o.put("tool_choice", tc.optString("type").lowercase())
+                "function" -> {
+                    val n = tc.optJSONObject("function")?.optString("name").orEmpty()
+                        .ifBlank { tc.optString("name") }
+                    o.put("tool_choice", n.ifBlank { "auto" })
+                }
+                else -> {}
+            }
+            else -> {}
+        }
+    }
+
+    /** user content：文本合并 + image_url 块保留。 */
+    private fun buildUserContent(raw: Any?): JSONArray? {
+        if (raw is String) return textParts(raw)
+        if (raw !is JSONArray) return null
+        val text = StringBuilder()
+        val images = JSONArray()
+        for (i in 0 until raw.length()) {
+            val b = raw.optJSONObject(i) ?: continue
+            when (b.optString("type")) {
+                "text" -> text.append(b.optString("text", ""))
+                "image_url" -> images.put(JSONObject()
+                    .put("type", "image_url").put("image_url", b.opt("image_url")))
+            }
+        }
+        val base = textParts(text.toString())
+        if (images.length() == 0) return base
+        val out = base ?: JSONArray()
+        for (i in 0 until images.length()) out.put(images.get(i))
+        return out
+    }
+
+    private fun textParts(text: String): JSONArray? =
+        if (text.isEmpty()) null
+        else JSONArray().put(JSONObject().put("type", "text").put("text", text))
+
+    /** 取 content 的纯文本（字符串或 text 块数组）。 */
+    private fun contentToText(raw: Any?): String {
+        if (raw is String) return raw
+        if (raw !is JSONArray) return ""
+        val sb = StringBuilder()
+        for (i in 0 until raw.length()) {
+            val b = raw.optJSONObject(i) ?: continue
+            if (b.optString("type") == "text") sb.append(b.optString("text", ""))
+        }
+        return sb.toString()
     }
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
@@ -295,7 +420,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
+                        kind = classifyTrae(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
                     )
@@ -317,6 +442,24 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 RLog.e("TRAE", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** 错误分类：TRAE 业务码优先（额度 1005/4008、模型限流 4011、参数 4001），其余走通用。 */
+    private fun classifyTrae(httpCode: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val biz = o?.let {
+            when (val c = it.opt("code")) {
+                is Number -> c.toInt()
+                is String -> c.trim().toIntOrNull() ?: -1
+                else -> it.optJSONObject("error")?.optInt("code", -1) ?: -1
+            }
+        } ?: -1
+        return when (biz) {
+            1005, 4008 -> ErrorKind.Quota
+            4011 -> ErrorKind.ModelRateLimited
+            4001 -> ErrorKind.ParamError
+            else -> ErrorClassifier.classify(httpCode, text)
         }
     }
 
@@ -397,9 +540,43 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             "output" -> {
                 val data = runCatching { JSONObject(e.data) }.getOrNull() ?: return null
                 val delta = JSONObject()
-                data.optString("response").takeIf { it.isNotEmpty() }?.let { delta.put("content", it) }
-                data.optString("reasoning_content").takeIf { it.isNotEmpty() }?.let { delta.put("reasoning_content", it) }
+                if (!data.isNull("response")) {
+                    data.optString("response").takeIf { it.isNotEmpty() && it != "null" }
+                        ?.let { delta.put("content", it) }
+                }
+                if (!data.isNull("reasoning_content")) {
+                    data.optString("reasoning_content").takeIf { it.isNotEmpty() && it != "null" }
+                        ?.let { delta.put("reasoning_content", it) }
+                }
+                data.optJSONArray("tool_calls")?.let { arr ->
+                    val outArr = JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val c = arr.optJSONObject(i) ?: continue
+                        val n = JSONObject(c.toString())
+                        c.optJSONObject("function_call")?.let { fc ->
+                            n.remove("function_call")
+                            n.put("function", fc)
+                        }
+                        outArr.put(n)
+                    }
+                    if (outArr.length() > 0) delta.put("tool_calls", outArr)
+                }
                 if (delta.length() > 0) chunk(delta, null) else null
+            }
+            "token_usage" -> {
+                val data = runCatching { JSONObject(e.data) }.getOrNull() ?: return null
+                val usage = JSONObject(data.toString())
+                if (!usage.has("total_tokens") &&
+                    usage.has("prompt_tokens") && usage.has("completion_tokens")) {
+                    usage.put("total_tokens",
+                        usage.optInt("prompt_tokens") + usage.optInt("completion_tokens"))
+                }
+                val o = JSONObject()
+                    .put("id", id).put("object", "chat.completion.chunk")
+                    .put("created", created).put("model", model)
+                    .put("choices", JSONArray())
+                    .put("usage", usage)
+                "data: $o\n\n"
             }
             "done" -> {
                 terminated = true
@@ -410,9 +587,13 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             "error" -> {
                 terminated = true
                 val data = runCatching { JSONObject(e.data) }.getOrNull()
-                val msg = data?.optString("message", "上游错误") ?: "上游错误"
+                val bizCode = data?.optInt("code", -1) ?: -1
+                val msg = data?.optString("message")?.ifEmpty { data.optString("msg") }
+                    ?.ifEmpty { "trae error" } ?: "trae error"
                 val err = JSONObject().put("error", JSONObject()
-                    .put("message", msg).put("type", "upstream_error"))
+                    .put("message", "TRAE code=$bizCode $msg")
+                    .put("type", "upstream_error")
+                    .put("code", bizCode))
                 "data: $err\n\n"
             }
             else -> null
@@ -701,7 +882,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("Accept-Language", "zh-CN")
             put("User-Agent", MARKET_UA)
             put("Authorization", "Cloud-IDE-JWT $token")
-            put("X-Market-Client-Id", "VSCode $IDE_VERSION")
+            put("X-Market-Client-Id", "VSCode $MARKET_CLIENT_VERSION")
             put("X-Market-User-Id", deriveMarketUserId(uid))
             put("X-User-Region", "CN")
             put("X-Device-Id", deriveDeviceId15(uid))
@@ -718,6 +899,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("Sec-Fetch-Site", "none")
         }
     }
+
+    /** 市场端客户端标识版本，与 IDE 版本号独立。 */
+    private const val MARKET_CLIENT_VERSION = "1.107.1"
 
     /**
      * 确定性字节流：SHA-256("${salt}:${seed} + counter")，每 32 字节一轮。

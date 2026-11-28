@@ -338,14 +338,34 @@ class GatewayServer(
                         sessionKey = pickSession,
                         strategy = effectiveStrategy,
                         groupKey = resolution.group?.id.orEmpty(),
+                        group = resolution.group,
                     ) ?: break
                     attempts++
                     tried.add(account.provider + "/" + account.uid)
 
-                    // 并发限流占槽位；占不到换下一个候选账号
+                    // 并发限流占槽位；占不到先在预算内等待重试，再换下一个候选账号。
+                    // 等待上限 = min(排队超时, 总时限剩余 - 排队预留)。
                     val gate = com.ribbon.gateway.data.Gate.gate
                     var gateKey = com.ribbon.gateway.data.Gate.key(account.provider, account.uid)
                     var acquired = gate.tryAcquire(gateKey)
+                    if (!acquired) {
+                        val cfgQueue = com.ribbon.gateway.data.StrategyPrefs.queueTimeoutMs
+                        val waitMs = if (budgetMs > 0L) {
+                            val reserve = com.ribbon.gateway.data.StrategyPrefs.queueReserveMs
+                            val left = deadlineAt -
+                                com.ribbon.gateway.core.TimeSource.millis() - reserve
+                            if (cfgQueue <= 0L) 0L else minOf(cfgQueue, left.coerceAtLeast(0L))
+                        } else cfgQueue
+                        if (waitMs > 0L) {
+                            val waitUntil = com.ribbon.gateway.core.TimeSource.millis() + waitMs
+                            while (!acquired &&
+                                com.ribbon.gateway.core.TimeSource.millis() < waitUntil
+                            ) {
+                                runCatching { Thread.sleep(200L) }
+                                acquired = gate.tryAcquire(gateKey)
+                            }
+                        }
+                    }
                     if (!acquired) {
                         for (alt in remaining) {
                             if (alt.uid == account.uid && alt.provider == account.provider) continue
@@ -423,6 +443,34 @@ class GatewayServer(
                     }
                     // 上游只认真实模型 id，写回选中账号对应的 model
                     json.put("model", model)
+                    // 该模型还在冷却期：跳过这个号换下一个候选，不发注定失败的请求。
+                    // 键按忽略大小写匹配：knownModels 与组成员 model 大小写可能不一致。
+                    val nowMs = com.ribbon.gateway.core.TimeSource.millis()
+                    val coolUntil = account.modelCooldown.entries
+                        .firstOrNull { it.key.equals(model, ignoreCase = true) && it.value > nowMs }
+                        ?.value ?: 0L
+                    if (coolUntil > nowMs) {
+                        gate.release(gateKey)
+                        lastOutcome = Forwarder.ForwardOutcome(
+                            false, 429, reason = "模型「$model」冷却中，请稍后重试")
+                        runtime.recordRequest(
+                            RequestRecord(
+                                provider = account.provider, model = model, ok = false,
+                                promptTokens = 0L, completionTokens = 0L,
+                                cachedTokens = 0L, totalTokens = 0L, elapsedMs = 0L,
+                                error = "模型冷却中",
+                                accountKey = account.provider + "/" + account.uid,
+                                groupName = resolution.group?.name.orEmpty(),
+                                detail = "模型「$model」冷却至 " +
+                                    java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                                        .format(java.util.Date(coolUntil)),
+                                localIncomplete = true,
+                                attempts = attempts, streaming = streaming,
+                            )
+                        )
+                        runtime.addLog("模型冷却跳过 " + account.provider + "/" + model)
+                        continue
+                    }
                     val flightId = runtime.beginInFlight(
                         providerId = account.provider,
                         model = model,

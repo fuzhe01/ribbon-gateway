@@ -70,7 +70,7 @@ object RoutingGroups {
         ),
         Triple(
             "balanced", "均衡",
-            "按剩余额度加权分配，额度多的多分担。需要先刷新额度。",
+            "按成员权重加权随机分配，权重高的被选中概率大。权重 0 的成员不参与。",
         ),
         Triple(
             "cost_first", "成本优先",

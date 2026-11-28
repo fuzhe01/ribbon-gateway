@@ -190,7 +190,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 resp.close()
                 ChatResult.Failed(
                     code = code,
-                    kind = ErrorClassifier.classify(code, text),
+                    kind = classifyQoder(code, text),
                     message = briefUpstreamError(code, text),
                     raw = text,
                     retryAfter = resp.header("Retry-After"),
@@ -199,6 +199,27 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         } catch (e: Exception) {
             RLog.e("QoderCN", "对话请求失败", e)
             ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
+        }
+    }
+
+    /** 错误分类：110/402 额度、10605 排队、403 签名类拒绝判限流不判凭据失效。 */
+    private fun classifyQoder(httpCode: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val biz = when (val c = o?.opt("code") ?: o?.optJSONObject("error")?.opt("code")) {
+            is Number -> c.toInt()
+            is String -> c.trim().toIntOrNull() ?: -1
+            else -> o?.optInt("statusCodeValue", -1) ?: -1
+        }
+        return when {
+            biz == 110 || biz == 402 || httpCode == 402 -> ErrorKind.Quota
+            biz == 10605 -> ErrorKind.Queued
+            biz == 401 -> ErrorKind.AuthInvalid
+            biz in setOf(418, 500, 502, 503, 504) ||
+                httpCode in setOf(418, 500, 502, 503, 504) -> ErrorKind.Unknown
+            biz == 429 || httpCode == 429 -> ErrorKind.ModelRateLimited
+            biz == 403 || httpCode == 403 -> ErrorKind.RateLimited
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            else -> ErrorClassifier.classify(httpCode, text)
         }
     }
 

@@ -381,9 +381,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = BASE + EP_CHAT
         val raw = toRaccoonBody(body).toString().toByteArray(Charsets.UTF_8)
+        // chat 用 SSE Accept；业务接口（积分/模型表）才用 json Accept
+        val h = headers(account).toMutableMap()
+        h["Accept"] = "text/event-stream"
         val req = Request.Builder()
             .url(url)
-            .headers(headers(account).toHeaders())
+            .headers(h.toHeaders())
             .post(raw.toRequestBody("application/json".toMediaType()))
             .build()
 
@@ -395,7 +398,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
+                        kind = classifyRaccoon(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
                         retryAfter = resp.header("Retry-After"),
@@ -416,6 +419,25 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 RLog.e("Raccoon", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** 错误分类：402 额度、200003 凭据过期、200108 限流；403 判 PolicyBlocked（有时限自恢复）。 */
+    private fun classifyRaccoon(httpCode: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val biz = when (val c = o?.opt("code")) {
+            is Number -> c.toInt()
+            is String -> c.trim().toIntOrNull() ?: -1
+            else -> o?.optJSONObject("error")?.optInt("code", -1) ?: -1
+        }
+        return when {
+            httpCode == 402 || biz == 402 -> ErrorKind.Quota
+            biz == 200003 -> ErrorKind.AuthInvalid
+            biz == 200108 -> ErrorKind.RateLimited
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            httpCode == 403 -> ErrorKind.PolicyBlocked
+            httpCode == 429 -> ErrorKind.RateLimited
+            else -> ErrorClassifier.classify(httpCode, text)
         }
     }
 
@@ -500,6 +522,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val hb = mutableMapOf(
             "Content-Type" to "application/json",
             "Accept" to "application/json",
+            "User-Agent" to CLIENT_UA,
+            "X-Client-Platform" to CLIENT_PLATFORM,
             "Authorization" to "Bearer " + account.accessToken,
         )
         if (account.refreshToken.contains('=')) {

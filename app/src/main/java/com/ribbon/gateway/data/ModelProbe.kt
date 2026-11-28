@@ -89,10 +89,15 @@ object ModelProbe {
         val f = file ?: return
         runCatching {
             val arr = org.json.JSONArray()
-            results.values.forEach { arr.put(it.toJson()) }
+            synchronized(lock) {
+                results.values.forEach { arr.put(it.toJson()) }
+            }
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(arr.toString(), Charsets.UTF_8)
-            tmp.renameTo(f)
+            if (!tmp.renameTo(f)) {
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            }
         }.onFailure {
             RLog.e("ModelProbe", "探测结果保存失败: ${it.message}")
         }

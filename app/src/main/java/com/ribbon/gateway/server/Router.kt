@@ -123,11 +123,23 @@ class Router(
         sessionKey: String = "",
         strategy: com.ribbon.gateway.store.RoutingGroup.Strategy? = null,
         groupKey: String = "",
+        group: com.ribbon.gateway.store.RoutingGroup? = null,
     ): Account? {
         if (candidates.isEmpty()) return null
 
         // ① 过滤：可用且不在风控/限流中；熔断放行在选定那一刻才消费（半开试探槽只有一个）
-        val alive = candidates.filter { it.isAvailable }
+        var alive = candidates.filter { it.isAvailable }
+        // 组内 weight=0 的成员不参与分配；账号还有其他非零成员模型时保留
+        if (group != null && group.members.any { it.weight <= 0 }) {
+            val activeKeys = group.members.filter { it.weight > 0 }
+                .map { it.provider + "/" + it.model.lowercase() }.toSet()
+            val filtered = alive.filter { acc ->
+                acc.knownModels.any { m ->
+                    (acc.provider + "/" + m.lowercase()) in activeKeys
+                }
+            }
+            if (filtered.isNotEmpty()) alive = filtered
+        }
         if (alive.isEmpty()) return null
 
         // ② 粘性：开关开着且之前那个号还在、熔断放行就用它
@@ -147,7 +159,7 @@ class Router(
         }
 
         // ③ 按策略排序，取第一个熔断放行的
-        val ordered = orderBy(alive, strategy, groupKey)
+        val ordered = orderBy(alive, strategy, groupKey, group)
         val picked = ordered.firstOrNull {
             breakers.breakerFor(it.provider, it.uid).allowRequest()
         }
@@ -185,15 +197,23 @@ class Router(
 
     /**
      * 按策略给候选排序。
-     * FAILOVER/null：额度降序；ROUND_ROBIN：计数器轮转；
-     * BALANCED：随机打乱；COST_FIRST：额度降序（免费额度优先用完）。
+     * FAILOVER/null：组内按成员优先级（数字小者优先），无组按额度降序+账号优先级；
+     * ROUND_ROBIN：计数器轮转；BALANCED：组内按成员权重加权随机，无组随机打乱；
+     * COST_FIRST：额度降序（免费额度优先用完）。
      */
     private fun orderBy(
         list: List<Account>,
         strategy: com.ribbon.gateway.store.RoutingGroup.Strategy?,
         groupKey: String,
+        group: com.ribbon.gateway.store.RoutingGroup? = null,
     ): List<Account> {
         if (list.size <= 1) return list
+        // 账号在组内的最优成员（priority 最小）；无组返回 null
+        fun memberOf(acc: Account): com.ribbon.gateway.store.GroupMember? =
+            group?.members?.filter { m ->
+                m.provider == acc.provider &&
+                    acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
+            }?.minByOrNull { it.priority }
         return when (strategy) {
             com.ribbon.gateway.store.RoutingGroup.Strategy.ROUND_ROBIN -> {
                 val key = groupKey.ifEmpty { list.joinToString(",") { it.provider } }
@@ -206,14 +226,48 @@ class Router(
             }
 
             com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED ->
-                list.shuffled()
+                if (group != null) {
+                    // 按成员权重加权洗牌：权重高的排前概率大
+                    val totalWeight = list.sumOf { (memberOf(it)?.weight ?: 1).coerceAtLeast(1) }
+                    var remaining = totalWeight
+                    val pool = list.toMutableList()
+                    val out = ArrayList<Account>(list.size)
+                    while (pool.isNotEmpty()) {
+                        var pickIdx = 0
+                        var roll = kotlin.random.Random.nextInt(remaining.coerceAtLeast(1))
+                        for (i in pool.indices) {
+                            roll -= (memberOf(pool[i])?.weight ?: 1).coerceAtLeast(1)
+                            if (roll < 0) { pickIdx = i; break }
+                        }
+                        val chosen = pool.removeAt(pickIdx)
+                        remaining -= (memberOf(chosen)?.weight ?: 1).coerceAtLeast(1)
+                        out.add(chosen)
+                    }
+                    out
+                } else {
+                    list.shuffled()
+                }
 
             com.ribbon.gateway.store.RoutingGroup.Strategy.COST_FIRST ->
-                // 额度高的优先（免费额度通常也高），同额度保持原顺序
-                list.sortedByDescending { creditsRankOf(it) }
+                // 额度高的优先（免费额度通常也高），同额度按账号优先级
+                list.sortedWith(
+                    compareByDescending<Account> { creditsRankOf(it) }
+                        .thenBy { it.priority }
+                )
 
-            // FAILOVER 与 null 同义：额度降序
-            else -> list.sortedByDescending { creditsRankOf(it) }
+            // FAILOVER 与 null 同义：组内按成员优先级；无组按额度降序+账号优先级
+            else -> if (group != null) {
+                list.sortedWith(
+                    compareBy<Account> { memberOf(it)?.priority ?: Int.MAX_VALUE }
+                        .thenByDescending { creditsRankOf(it) }
+                        .thenBy { it.priority }
+                )
+            } else {
+                list.sortedWith(
+                    compareByDescending<Account> { creditsRankOf(it) }
+                        .thenBy { it.priority }
+                )
+            }
         }
     }
 

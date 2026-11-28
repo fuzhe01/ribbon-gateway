@@ -545,13 +545,19 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             )
         }
 
-    /** 业务码优先的错误分类，其余交给统一分类器。 */
+    /** 业务码优先的错误分类；裸 403 无业务码不判凭据失效，其余交统一分类器。 */
     private fun kindOf(httpCode: Int, text: String): ErrorKind {
         val biz = runCatching { codeValue(JSONObject(text).opt("code")) }.getOrDefault(-1)
-        return when (biz) {
-            CODE_LOGIN_ABNORMAL, CODE_SESSION_INVALID, CODE_SESSION_EXPIRED -> ErrorKind.AuthInvalid
-            CODE_QUOTA -> ErrorKind.Quota
-            CODE_PARAM_INVALID -> ErrorKind.ParamError
+        return when {
+            biz == CODE_QUOTA || httpCode == 402 -> ErrorKind.Quota
+            biz == CODE_LOGIN_ABNORMAL || biz == CODE_SESSION_INVALID ||
+                biz == CODE_SESSION_EXPIRED -> ErrorKind.AuthInvalid
+            biz == CODE_PARAM_INVALID -> ErrorKind.ParamError
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            httpCode == 403 && biz < 0 -> ErrorKind.Unknown
+            httpCode == 403 -> ErrorKind.AuthInvalid
+            httpCode == 429 || biz == 429 -> ErrorKind.RateLimited
+            httpCode == 400 || httpCode == 422 -> ErrorKind.ParamError
             else -> ErrorClassifier.classify(httpCode, text)
         }
     }

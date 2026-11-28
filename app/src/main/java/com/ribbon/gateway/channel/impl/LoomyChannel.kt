@@ -140,7 +140,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = code,
-                        kind = ErrorClassifier.classify(code, text),
+                        kind = classifyLoomy(code, text),
                         message = "HTTP $code: ${text.take(200)}",
                         raw = text,
                     )
@@ -175,6 +175,21 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 RLog.e("Loomy", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** 错误分类：字符串业务码 100002 凭据失效、402 额度；裸 403/429 判限流。 */
+    private fun classifyLoomy(httpCode: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val raw = o?.optString("code").orEmpty()
+        val biz = if (raw == CODE_AUTH_FAIL) 100002 else raw.toIntOrNull() ?: -1
+        return when {
+            httpCode == 402 || biz == 402 -> ErrorKind.Quota
+            biz == 100002 -> ErrorKind.AuthInvalid
+            biz == 429 || httpCode == 429 -> ErrorKind.RateLimited
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            httpCode == 403 -> ErrorKind.RateLimited
+            else -> ErrorClassifier.classify(httpCode, text)
         }
     }
 

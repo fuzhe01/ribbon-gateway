@@ -44,7 +44,7 @@ import java.util.UUID
  * | 用户信息 | `qwenwork.cn` | `/user/info` |
  *
  * 鉴权走 cosy 协议，细节见 [QwenworkCosy]。
- * 该渠道不续期、不查额度、不签到。
+ * 该渠道不续期、不签到；额度走网页端 /user/balance。
  */
 object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     CookieLoginChannel, OAuthProtocol {
@@ -52,7 +52,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val capabilities = ChannelCapabilities(
         checkin = null,
         refresh = RefreshCapability(supported = false),
-        supportsCredits = false,
+        supportsCredits = true,
         supportsStreaming = true,
         supportsModelList = true,
         supportsTools = true,

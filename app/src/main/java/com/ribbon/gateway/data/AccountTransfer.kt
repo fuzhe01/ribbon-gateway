@@ -122,8 +122,16 @@ object AccountTransfer {
             channels[acc.provider] = (channels[acc.provider] ?: 0) + 1
         }
 
-        // 导入的号统一挂上自动续期调度。
-        if (added + updated > 0) store.armAll()
+        // 导入的号统一挂上自动续期调度，并把 knownModels 灌进模型目录供裸名路由。
+        if (added + updated > 0) {
+            store.armAll()
+            for (acc in pool.all()) {
+                if (acc.knownModels.isEmpty()) continue
+                runCatching {
+                    ModelCatalog.putIds(ModelCatalog.beginFetch(acc.provider), acc.knownModels)
+                }
+            }
+        }
 
         return ImportResult(
             total = arr.length(),

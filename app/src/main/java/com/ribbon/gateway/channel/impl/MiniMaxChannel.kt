@@ -252,7 +252,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
-    /** base_resp.status_code / code 业务码优先，其余交统一分类器。 */
+    /** base_resp.status_code / code 业务码优先；裸 403 判限流不判凭据失效。 */
     private fun classifyBiz(http: Int, text: String): ErrorKind {
         val o = runCatching { JSONObject(text) }.getOrNull()
         val biz = o?.optJSONObject("base_resp")?.optInt("status_code", -1)
@@ -260,8 +260,9 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         return when {
             biz == 402 || http == 402 -> ErrorKind.Quota
             biz == 2013 -> ErrorKind.ParamError
-            biz == 429 -> ErrorKind.RateLimited
-            biz == 401 -> ErrorKind.AuthInvalid
+            biz == 429 || http == 429 -> ErrorKind.RateLimited
+            biz == 401 || http == 401 -> ErrorKind.AuthInvalid
+            http == 403 -> ErrorKind.RateLimited
             else -> ErrorClassifier.classify(http, text)
         }
     }

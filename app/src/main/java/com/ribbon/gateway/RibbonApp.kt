@@ -64,6 +64,16 @@ class RibbonApp : Application() {
         )
         com.ribbon.gateway.GatewayService.attach(runtime, gateway)
         com.ribbon.gateway.GatewayService.attachSticky(sticky)
+        // 启动时把已存账号的 knownModels 灌进模型目录：/v1/models 重启后不空表
+        runCatching {
+            for (acc in pool.all()) {
+                if (acc.knownModels.isEmpty()) continue
+                com.ribbon.gateway.data.ModelCatalog.putIds(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(acc.provider),
+                    acc.knownModels,
+                )
+            }
+        }.onFailure { RLog.w("App", "模型目录预热失败: ${it.message}") }
         com.ribbon.gateway.GatewayService.start(this)
 
         // 启动自动续期：用进程级作用域，后台/切页面时不中断

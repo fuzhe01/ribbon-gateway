@@ -460,6 +460,14 @@ private fun GroupDetailScreen(
                     },
                     onPickContext = { capPicker = CapPicker(isContext = true, member = m) },
                     onPickOutput = { capPicker = CapPicker(isContext = false, member = m) },
+                    onWeightChange = { w ->
+                        val next = m.copy(weight = w.coerceIn(0, 100))
+                        val ok = saveMembers(
+                            context, group,
+                            group.members.map { if (it.key == m.key) next else it },
+                        )
+                        if (!ok) chToast(context, "保存失败：权重改动未生效") else onChanged()
+                    },
                 )
             }
         }
@@ -682,12 +690,14 @@ private fun MemberCard(
     onRemove: () -> Unit,
     onPickContext: () -> Unit,
     onPickOutput: () -> Unit,
+    onWeightChange: (Int) -> Unit,
 ) {
     val chName = ChannelRegistry.byId(member.provider)?.displayName ?: member.provider
     val entry = ModelCatalog.entryOf(member.provider, member.model)
     val displayName = entry?.name?.takeIf { it.isNotBlank() } ?: member.model
     val modelCtx = entry?.maxInputTokens ?: 0
     val modelOut = entry?.maxOutputTokens ?: 0
+    var weightDialog by remember { mutableStateOf(false) }
 
     ChCard {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -785,8 +795,47 @@ private fun MemberCard(
                 },
                 onClick = onPickOutput,
             )
+            ChRow(
+                title = "权重",
+                subtitle = if (member.weight == 0) "0 = 不参与均衡分配"
+                else "均衡策略按权重加权随机，越大被选中概率越高",
+                value = member.weight.toString(),
+                onClick = { weightDialog = true },
+            )
             // 展开区不显示「上游模型 id · 倍率」行：
             // 排障要看真实 id 去日志页的请求详情（那里有完整请求体），不在配置页堆技术细节。
+        }
+    }
+
+    if (weightDialog) {
+        var w by remember(member.key) {
+            androidx.compose.runtime.mutableIntStateOf(member.weight)
+        }
+        ChDialog(
+            title = "成员权重",
+            message = "均衡策略按权重加权随机分配。0 表示这个成员不参与分配。",
+            onDismiss = { weightDialog = false },
+            confirmText = "保存",
+            onConfirm = {
+                weightDialog = false
+                onWeightChange(w)
+            },
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ChTextButton(text = "-10", onClick = { w = (w - 10).coerceAtLeast(0) })
+                ChTextButton(text = "-1", onClick = { w = (w - 1).coerceAtLeast(0) })
+                ChText(
+                    text = w.toString(),
+                    style = WbTheme.type.title,
+                    weight = FontWeight.Medium,
+                )
+                ChTextButton(text = "+1", onClick = { w = (w + 1).coerceAtMost(100) })
+                ChTextButton(text = "+10", onClick = { w = (w + 10).coerceAtMost(100) })
+            }
         }
     }
 }

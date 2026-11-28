@@ -1169,21 +1169,20 @@ private fun durationAndTokens(rec: RequestRecord): String {
 }
 
 private fun totalTokensOf(rec: RequestRecord): Long? {
+    // 0 = 上游没给 usage，不显示「0 tok」；有计数才显示。
     val total = rec.totalTokens
-    if (total != null) return total.toLong()
-    val prompt = rec.promptTokens
-    val completion = rec.completionTokens
-    if (prompt != null && completion != null) return prompt.toLong() + completion.toLong()
-    return null
+    if (total > 0L) return total
+    val sum = rec.promptTokens + rec.completionTokens
+    return if (sum > 0L) sum else null
 }
 
 private fun usageLines(rec: RequestRecord): List<Pair<String, String>> {
     val out = ArrayList<Pair<String, String>>()
     val p = if (rec.usageEstimated) "≈" else ""
-    rec.promptTokens?.let { out.add("输入" to p + formatTokens(it.toDouble())) }
-    rec.completionTokens?.let { out.add("输出" to p + formatTokens(it.toDouble())) }
-    rec.cachedTokens?.let { out.add("缓存" to formatTokens(it.toDouble())) }
-    rec.reasoningTokens?.let { out.add("推理" to p + formatTokens(it.toDouble())) }
+    if (rec.promptTokens > 0L) out.add("输入" to p + formatTokens(rec.promptTokens.toDouble()))
+    if (rec.completionTokens > 0L) out.add("输出" to p + formatTokens(rec.completionTokens.toDouble()))
+    if (rec.cachedTokens > 0L) out.add("缓存" to formatTokens(rec.cachedTokens.toDouble()))
+    if (rec.reasoningTokens > 0L) out.add("推理" to p + formatTokens(rec.reasoningTokens.toDouble()))
     totalTokensOf(rec)?.let { out.add("总计" to p + formatTokens(it.toDouble())) }
     // 免费额度行：true 才显示，判据与文案在 FreeQuotaLine.kt
     freeQuotaLine(rec.freeQuota)?.let { out.add(it) }

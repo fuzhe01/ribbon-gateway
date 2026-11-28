@@ -195,7 +195,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
+                        kind = classifyAutoClaw(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
                     )
@@ -215,6 +215,26 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                 RLog.e("AutoClawCN", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** 错误分类：410000/400000/401001 凭据失效；810001 付费墙不定性；405 指纹被拒。 */
+    private fun classifyAutoClaw(httpCode: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val biz = when (val c = o?.opt("code")) {
+            is Number -> c.toInt()
+            is String -> c.trim().toIntOrNull() ?: -1
+            else -> -1
+        }
+        return when {
+            biz == 410000 || biz == 400000 || biz == 401001 -> ErrorKind.AuthInvalid
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            biz == 810001 -> ErrorKind.Unknown
+            httpCode == 403 -> ErrorKind.PolicyBlocked
+            httpCode == 405 -> ErrorKind.ClientFingerprint
+            httpCode == 429 -> ErrorKind.ModelRateLimited
+            httpCode == 402 -> ErrorKind.Quota
+            else -> ErrorClassifier.classify(httpCode, text)
         }
     }
 

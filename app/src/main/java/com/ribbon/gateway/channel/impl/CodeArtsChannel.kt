@@ -468,20 +468,35 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }
     }
 
-    /** 华为云错误码分类：结构化 error_code 优先，其余交统一分类器。 */
+    /** 华为云错误码分类：结构化 error_code / 响应体关键词优先，其余交统一分类器。 */
     private fun classifyFailure(httpCode: Int, text: String): ErrorKind {
-        val ec = runCatching { JSONObject(text).optString("error_code") }.getOrDefault("")
-            .lowercase()
+        val l = text.lowercase()
         return when {
-            // 签名校验失败是请求级可恢复错误，不标凭据失效
-            ec.contains("apig.0301") || ec.contains("apigw.0301") -> ErrorKind.Unknown
-            // 临时凭据过期：续期可救，不是长期凭据失效
-            ec.contains("apig.0602") || ec.contains("apigw.0602") -> ErrorKind.Unknown
-            // 无权调用该模型：模型级错误
-            ec.contains("tm.000010051") || ec.contains("tm.000010001") -> ErrorKind.ModelGone
-            ec.contains("001001020") -> ErrorKind.ModelGone
-            ec.contains("001001005") -> ErrorKind.ParamError
-            ec.contains("00001041") -> ErrorKind.RateLimited
+            // 签名校验失败是请求级可恢复错误，不标凭据失效（先于 401 兜底）
+            "apig.0301" in l || "apigw.0301" in l -> ErrorKind.Unknown
+            // STS 临时凭据过期：可续期恢复，不标凭据失效（authInvalid 会挡掉自动续期）
+            "apig.0602" in l || "apigw.0602" in l || "security token has expired" in l ->
+                ErrorKind.Unknown
+            // 无权调用该模型
+            "tm.000010051" in l || "tm.000010001" in l ||
+                "inferhub.4004.200" in l || "benefit not found" in l -> ErrorKind.ModelGone
+            // 额度用尽 / 套餐限制
+            "14018" in text || httpCode == 402 || "4291" in l ||
+                ("insufficient" in l && "quota" in l) ||
+                Regex("\"code\"\\s*:\\s*\"?1005\"?").containsMatchIn(text) -> ErrorKind.Quota
+            "001001020" in l || "not multimodal" in l -> ErrorKind.ParamError
+            "001001005" in l || "param is invalid" in l -> ErrorKind.ParamError
+            "00001041" in l || "81111" in l || "tpm" in l || "rate limit" in l ||
+                "throttl" in l || "too many requests" in l -> ErrorKind.ModelRateLimited
+            // 401 多半是 STS 过期（可续期），不标死；真失效由续期链的 TokenExpired 判
+            httpCode == 401 -> ErrorKind.Unknown
+            // token expired 可续期；signature fail 是请求级问题——都不标死
+            httpCode == 403 && ("token expired" in l || "signature fail" in l) ->
+                ErrorKind.Unknown
+            httpCode == 403 && ("invalid token" in l ||
+                "token is invalid" in l || "unauthorized" in l) ->
+                ErrorKind.AuthInvalid
+            httpCode == 403 || httpCode == 429 -> ErrorKind.ModelRateLimited
             else -> ErrorClassifier.classify(httpCode, text)
         }
     }

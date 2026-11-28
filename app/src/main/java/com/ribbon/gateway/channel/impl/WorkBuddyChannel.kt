@@ -264,7 +264,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
+                        kind = classifyBuddy(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
                     )
@@ -284,6 +284,27 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 RLog.e("WorkBuddy", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** 错误分类：CodeBuddy 业务码优先，裸 403/429 判限流不判凭据失效。 */
+    private fun classifyBuddy(httpCode: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val biz = when (val c = o?.opt("code")) {
+            is Number -> c.toInt()
+            is String -> c.trim().toIntOrNull() ?: -1
+            else -> -1
+        }
+        return when {
+            biz == 14018 -> ErrorKind.Quota
+            biz == 11140 -> ErrorKind.PolicyBlocked
+            biz == 11128 -> ErrorKind.ClientFingerprint
+            biz == 6004 || biz == 14003 -> ErrorKind.ModelRateLimited
+            biz == 11102 -> ErrorKind.ModelGone
+            biz == 11101 -> ErrorKind.ParamError
+            httpCode == 401 -> ErrorKind.AuthInvalid
+            httpCode == 403 || httpCode == 429 -> ErrorKind.RateLimited
+            else -> ErrorClassifier.classify(httpCode, text)
         }
     }
 
@@ -322,23 +343,48 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
         val data = o.optJSONObject("data")
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
-        // 响应字段为驼峰：accessToken / refreshToken / expiresIn
+        // 响应字段为驼峰：accessToken / refreshToken / expiresAt / expiresIn
         val newToken = data.optString("accessToken")
         if (newToken.isEmpty()) {
             throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 accessToken")
         }
-        val expiresIn = data.optString("expiresIn").toLongOrNull() ?: 0L
+        val expMs = parseRefreshExpiry(data)
         account.copy(
             accessToken = newToken,
             refreshToken = data.optString("refreshToken").ifEmpty { account.refreshToken },
-            expiresAtMs = if (expiresIn > 0) {
-                TimeSource.millis() + expiresIn * 1000
-            } else {
-                jwtExpiresAt(newToken) ?: account.expiresAtMs
-            },
+            expiresAtMs = expMs.takeIf { it > 0L }
+                ?: jwtExpiresAt(newToken) ?: account.expiresAtMs,
             issuedAtMs = TimeSource.millis(),
             authInvalid = false,
         )
+    }
+
+    /** 续期到期时间：expiresAt 绝对秒/毫秒/日期串 → expiresIn 相对秒。 */
+    private fun parseRefreshExpiry(data: JSONObject): Long {
+        val abs = data.optString("expiresAt")
+        if (abs.isNotEmpty()) {
+            abs.toLongOrNull()?.let { return if (it > 1_000_000_000_000L) it else it * 1000 }
+            for (p in listOf(
+                "yyyy-MM-dd'T'HH:mm:ss.SSSXXX", "yyyy-MM-dd'T'HH:mm:ssXXX",
+                "yyyy-MM-dd'T'HH:mm:ss", "yyyy-MM-dd HH:mm:ss",
+            )) {
+                runCatching {
+                    return java.text.SimpleDateFormat(p, java.util.Locale.US).parse(abs)?.time ?: 0L
+                }
+            }
+        }
+        val rel = data.optString("expiresIn").toLongOrNull()
+        if (rel != null && rel > 0) return TimeSource.millis() + rel * 1000
+        return 0L
+    }
+
+    /** 数值字段：优先 <key>Precise 高精度形态，退回原键。 */
+    private fun preciseNum(o: JSONObject, key: String): Double {
+        when (val p = o.opt(key + "Precise")) {
+            is Number -> if (p.toDouble().isFinite()) return p.toDouble()
+            is String -> p.trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.let { return it }
+        }
+        return o.optDouble(key, 0.0).takeIf { it.isFinite() } ?: 0.0
     }
 
     /** 从 JWT 的 payload.exp 读过期时间（毫秒）。 */
@@ -484,15 +530,15 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 val active = !isExpiredStatus &&
                     !(expiredAt > 0 && TimeSource.millis() >= expiredAt) &&
                     !(deductionEnd > 0 && TimeSource.millis() >= deductionEnd)
-                val remaining = item.optDouble("CycleCapacityRemain", 0.0)
-                val amount = item.optDouble("CycleCapacitySize", 0.0)
+                val remaining = preciseNum(item, "CycleCapacityRemain")
+                val amount = preciseNum(item, "CycleCapacitySize")
                 if (active && remaining > 0) total += remaining
                 packages.add(
                     CreditPackage(
                         name = name,
                         remaining = remaining,
                         total = amount,
-                        used = item.optDouble("CycleCapacityUsed", 0.0),
+                        used = preciseNum(item, "CycleCapacityUsed"),
                         unit = unit.ifEmpty { "credit" },
                     )
                 )
