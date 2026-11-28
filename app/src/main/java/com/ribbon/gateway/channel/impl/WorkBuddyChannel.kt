@@ -352,6 +352,85 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     }
 
     /**
+     * 模型列表：GET /console/enterprises/personal/models + /v3/config 两路合并。
+     * agents[cli/craft].models 优先排序，内部/图像/视频模型过滤。
+     */
+    override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        val ids = LinkedHashSet<String>()
+        for (path in listOf("/console/enterprises/personal/models", "/v3/config")) {
+            val data = modelData(account, BASE + path) ?: continue
+            val metaIds = LinkedHashSet<String>()
+            data.optJSONArray("models")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val id = m.optString("id")
+                    if (id.isNotEmpty() && !hiddenModel(id, m)) metaIds.add(id)
+                }
+            }
+            data.optJSONArray("agents")?.let { agents ->
+                for (want in listOf("cli", "craft")) {
+                    var found = false
+                    for (i in 0 until agents.length()) {
+                        val a = agents.optJSONObject(i) ?: continue
+                        if (a.optString("name") != want) continue
+                        a.optJSONArray("models")?.let { arr ->
+                            for (j in 0 until arr.length()) {
+                                val id = arr.optString(j)
+                                if (id.isNotEmpty() && !hiddenModel(id, null)) ids.add(id)
+                            }
+                        }
+                        found = true
+                        break
+                    }
+                    if (found) break
+                }
+            }
+            ids.addAll(metaIds)
+        }
+        ids.toList()
+    }
+
+    /** 模型接口 GET：code=0 取 data，失败返回 null。 */
+    private fun modelData(account: Account, url: String): JSONObject? {
+        val h = headers(account).toMutableMap()
+        h["Accept"] = "application/json"
+        val req = Request.Builder().url(url).headers(h.toHeaders()).get().build()
+        return try {
+            Http.client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    RLog.w("WorkBuddy", "模型列表 HTTP ${resp.code} ${text.take(120)}")
+                    return null
+                }
+                val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+                if (root.optInt("code", -1) != 0) {
+                    RLog.w("WorkBuddy", "模型列表业务码 ${root.opt("code")}")
+                    return null
+                }
+                root.optJSONObject("data")
+            }
+        } catch (e: Exception) {
+            RLog.w("WorkBuddy", "模型列表请求失败: ${e.message}")
+            null
+        }
+    }
+
+    /** 内部路由名与图像/视频模型不进列表。 */
+    private fun hiddenModel(id: String, m: JSONObject?): Boolean {
+        val low = id.lowercase()
+        if (low in setOf("auto", "default", "fast-model", "balanced-model", "deep-model", "nes-gf", "hy4-preview")) return true
+        if (listOf("codewise-", "nes-", "completion-").any { low.startsWith(it) }) return true
+        if (listOf("image", "video").any { low.contains(it) }) return true
+        if (m == null) return false
+        if (m.optBoolean("disabled", false)) return true
+        val tags = m.optJSONArray("tags") ?: return false
+        for (i in 0 until tags.length()) {
+            if (tags.optString(i) in setOf("text-to-image", "image-to-image", "text-to-video", "image-to-video")) return true
+        }
+        return false
+    }
+
+    /**
      * 积分余额。
      *
      * 端点：POST /v2/billing/meter/get-user-resource

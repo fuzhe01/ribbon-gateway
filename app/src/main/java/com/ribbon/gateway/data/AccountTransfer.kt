@@ -26,7 +26,7 @@ object AccountTransfer {
         val error: String = "",
     )
 
-    /** 从 SAF URI 导入。支持 JSON 文件与 zip 包（取包内第一个 .json）。 */
+    /** 从 SAF URI 导入。支持本应用 JSON、旧项目 zip（manifest+accounts/*.json）与裸数组。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
         val bytes = runCatching {
             ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -35,36 +35,59 @@ object AccountTransfer {
         } ?: return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
         if (bytes.isEmpty()) return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
 
-        // zip 魔数 PK\x03\x04：解包取第一个 .json 条目；其余按 UTF-8 JSON 文本
-        val text = if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
-            val extracted = runCatching {
+        // zip 魔数 PK\x03\x04：收集全部 .json 条目（旧项目包是 manifest.json + accounts/每号一个文件）
+        val arr = if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            val collected = JSONArray()
+            var plainWrapper: JSONObject? = null
+            val ok = runCatching {
                 java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         if (!entry.isDirectory && entry.name.endsWith(".json", ignoreCase = true)) {
-                            return@use zis.readBytes().toString(Charsets.UTF_8)
+                            val text = zis.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF").trim()
+                            val o = runCatching { JSONObject(text) }.getOrNull()
+                            if (o != null) {
+                                when {
+                                    entry.name.equals("manifest.json", ignoreCase = true) -> Unit
+                                    o.has("accounts") -> plainWrapper = o
+                                    o.optString("uid").isNotEmpty() -> collected.put(o)
+                                }
+                            } else {
+                                val a = runCatching { JSONArray(text) }.getOrNull()
+                                if (a != null) for (i in 0 until a.length()) {
+                                    a.optJSONObject(i)?.let { collected.put(it) }
+                                }
+                            }
                         }
                         entry = zis.nextEntry
                     }
-                    null
                 }
-            }.getOrElse { e ->
-                return ImportResult(0, 0, 0, 0, emptyMap(), "zip 解包失败：${e.message}")
+            }.isSuccess
+            if (!ok) return ImportResult(0, 0, 0, 0, emptyMap(), "zip 解包失败")
+            plainWrapper?.optJSONArray("accounts")?.let { inner ->
+                for (i in 0 until inner.length()) inner.optJSONObject(i)?.let { collected.put(it) }
             }
-            extracted ?: return ImportResult(0, 0, 0, 0, emptyMap(),
-                "zip 包里没有 .json 账号文件；请选导出的 JSON 文件或含它的 zip")
+            if (collected.length() == 0) {
+                return ImportResult(0, 0, 0, 0, emptyMap(),
+                    "zip 包里没有账号条目；请选导出的账号文件")
+            }
+            collected
         } else {
-            // 去掉 UTF-8 BOM：部分编辑器保存的 JSON 带 BOM，会让解析失败。
-            bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
-        }
-
-        val arr = runCatching {
-            val trimmed = text.trim()
-            if (trimmed.startsWith("[")) JSONArray(trimmed)
-            else JSONObject(trimmed).optJSONArray("accounts") ?: JSONArray()
-        }.getOrElse {
-            return ImportResult(0, 0, 0, 0, emptyMap(),
-                "解析失败：不是账号 JSON（需要 {\"accounts\":[...]} 或裸数组）")
+            val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+            runCatching {
+                val trimmed = text.trim()
+                when {
+                    trimmed.startsWith("[") -> JSONArray(trimmed)
+                    else -> {
+                        val o = JSONObject(trimmed)
+                        o.optJSONArray("accounts")
+                            ?: if (o.optString("uid").isNotEmpty()) JSONArray().put(o) else JSONArray()
+                    }
+                }
+            }.getOrElse {
+                return ImportResult(0, 0, 0, 0, emptyMap(),
+                    "解析失败：不是账号 JSON（需要 {\"accounts\":[...]}、裸数组或单账号对象）")
+            }
         }
         if (arr.length() == 0) {
             return ImportResult(0, 0, 0, 0, emptyMap(), "文件里没有账号条目")

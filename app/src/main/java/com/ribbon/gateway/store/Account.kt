@@ -198,7 +198,13 @@ data class Account(
             } ?: emptyMap(),
             lastKnownPageUrl = o.optString("last_known_page_url"),
             enterpriseId = o.optString("enterprise_id"),
-            extra = o.optJSONObject("extra") ?: JSONObject(),
+            extra = o.optJSONObject("extra") ?: JSONObject().apply {
+                // 旧项目导出把 machine_id/device_id 放顶层；收进 extra 供渠道续期用
+                val mid = o.optString("machine_id")
+                val did = o.optString("device_id")
+                if (mid.isNotEmpty()) put("machine_id", mid)
+                if (did.isNotEmpty()) put("device_id", did)
+            },
         )
     }
 }

@@ -126,11 +126,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     /** 对话请求头。 */
     private fun headers(account: Account): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
-        "Accept" to "text/event-stream",
+        "Accept" to "application/json",
         "Authorization" to "Bearer ${account.accessToken}",
         "X-Org-Code" to account.enterpriseId,
         "X-Raccoon-Language" to "zh",
         "X-Client-Platform" to CLIENT_PLATFORM,
+        "X-Client-Version" to CLIENT_VERSION,
         "User-Agent" to CLIENT_UA,
     )
 
@@ -629,11 +630,16 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             val text = resp.body?.string().orEmpty()
             val code = resp.code
             resp.close()
-            if (code !in 200..299) return@withContext null
+            if (code !in 200..299) {
+                RLog.w("Raccoon", "积分查询 HTTP $code ${text.take(120)}")
+                return@withContext null
+            }
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            // 成功判据：数字 code:0 且字符串 biz_code:"OK"（HTTP 200 不代表业务成功）
-            if (o.optInt("code", -1) != 0) return@withContext null
-            if (o.optString("biz_code") != "OK") return@withContext null
+            // 成功判据：数字 code:0（HTTP 200 不代表业务成功）
+            if (o.optInt("code", -1) != 0) {
+                RLog.w("Raccoon", "积分业务码 ${o.opt("code")} ${o.optString("msg").take(80)}")
+                return@withContext null
+            }
             val data = o.optJSONObject("data") ?: return@withContext null
             val available = data.optDouble("available_points", -1.0)
             if (available < 0) return@withContext null
