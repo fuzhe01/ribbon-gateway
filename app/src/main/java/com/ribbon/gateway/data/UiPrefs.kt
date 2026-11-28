@@ -3,11 +3,7 @@ package com.ribbon.gateway.data
 import android.content.Context
 import android.content.SharedPreferences
 
-/**
- * UI 偏好。
- *
- * 对照旧项目 UiPrefs，只保留 UI 用到的键。
- */
+/** UI 偏好（日志页 tab、筛选、搜索、统计范围）。 */
 object UiPrefs {
     private const val FILE = "ui"
 
@@ -21,10 +17,7 @@ object UiPrefs {
     private fun sp(ctx: Context): SharedPreferences =
         ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
-    // ── 通用存取 ────────────────────────────────────────────────────
-    //
-    // UI 有些偏好是临时的（哪个 tab、筛选档位），不值得各开一个具名方法。
-    // 这些通用方法按 key 直接读写，类型由调用方保证。
+    // ── 通用存取：按 key 直接读写，类型由调用方保证 ──────────────────
 
     fun getBool(ctx: Context, key: String, def: Boolean = false): Boolean =
         sp(ctx).getBoolean(key, def)
@@ -67,11 +60,7 @@ object UiPrefs {
     }
 }
 
-/**
- * 模型偏好（可见性、免费额度标记）。
- *
- * 对照旧项目 ModelPrefs，只保留 UI 用到的成员。
- */
+/** 模型偏好（可见性、下线标记、免费额度标记）。 */
 object ModelPrefs {
     /** 免费额度的缓存有效期（毫秒）。过期后重新确认。 */
     const val FREE_TTL_MS = 6 * 60 * 60 * 1000L

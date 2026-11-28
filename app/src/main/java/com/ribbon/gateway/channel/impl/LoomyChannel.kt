@@ -28,21 +28,13 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Loomy（科大讯飞星火）。
- *
- * ## 端点
- * - 对话：`POST https://loomyad.xunfei.cn/api/v1/chat/completions`
- * - 账号：`https://account.xfinfr.com`
- *
- * ## 关键约束
- * 1. **业务码**：`code == "000000"` 才是成功，`100002` 是鉴权失败
- * 2. **双 token 头**：`Authorization: Bearer <token>` + `token: <token>`
- * 3. **模型名带倍率**：如 `GLM-5.3-Flash (x0.5)`，要拆出真实 id
+ * Loomy（科大讯飞星火）：对话走 loomyad.xunfei.cn，账号走 account.xfinfr.com。
+ * 业务码 "000000" 为成功；鉴权用 Authorization Bearer + token 双头；模型名带倍率需拆分。
  */
 object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
-        // 无每日签到：checkin() 恒 null，623 条流水里没有周期性发放。
+        // 无每日签到与续期端点
         checkin = null,
         refresh = null,
         supportsCredits = true,
@@ -239,10 +231,10 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    /** 无每日签到：623 条流水里没有周期性发放，dailyBalance 由服务端按天重置。 */
+    /** 无每日签到端点，dailyBalance 由服务端按天重置。 */
     override suspend fun checkin(account: Account): CheckinResult? = null
 
-    /** 模型名拆可读名与倍率。旧项目 LoomyClient.kt:293 splitNameAndRate。 */
+    /** 模型名拆可读名与倍率。 */
     private fun splitNameAndRate(rawName: String, fallbackId: String): Pair<String, String> {
         val src = rawName.trim()
         val tail = Regex("[（(]\\s*[xX]\\s*(\\d+(?:\\.\\d+)?)\\s*[)）]\\s*$")
@@ -264,7 +256,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         return (src.ifEmpty { fallbackId }) to ""
     }
 
-    /** 模型列表：GET /models，只取 type == chat；元数据写 ModelCatalog。旧项目 LoomyClient.kt:231-291。 */
+    /** 模型列表：GET /models，只取 type == chat；元数据写 ModelCatalog。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
@@ -290,7 +282,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 if (type.isNotEmpty() && type != "chat") continue
                 val modelId = m.optString("id")
                 if (modelId.isEmpty()) continue
-                // 元数据映射照旧项目 LoomyClient.kt:259-285。
+                // 元数据映射：名字拆倍率，capabilities 转 supports_* 字段
                 val rawName = m.optString("name", modelId)
                 val (name, credits) = splitNameAndRate(rawName, modelId)
                 val caps = m.optJSONObject("capabilities")
@@ -326,20 +318,20 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    // ── 积分与邀请（旧项目 LoomyClient.kt）────────────────────────────
+    // ── 积分与邀请 ────────────────────────────────────────────────────
 
-    /** 业务接口请求头：Accept + token + UA。旧项目 LoomyClient.kt:87-91 bizHeadersWithToken。 */
+    /** 业务接口请求头：Accept + token + UA。 */
     private fun bizHeaders(account: Account): Map<String, String> = mapOf(
         "Accept" to "application/json",
         "token" to account.accessToken,
         "User-Agent" to UA,
     )
 
-    /** 业务接口写请求头：多一个 Content-Type。旧项目 LoomyClient.kt:614-619/:670-675。 */
+    /** 业务接口写请求头：多一个 Content-Type。 */
     private fun bizPostHeaders(account: Account): Map<String, String> =
         bizHeaders(account) + mapOf("Content-Type" to "application/json")
 
-    /** GET 业务接口，返回 data 对象；HTTP/业务码失败返回 null。旧项目 LoomyClient.kt:769 bizCall。 */
+    /** GET 业务接口，返回 data 对象；HTTP/业务码失败返回 null。 */
     private fun bizGet(account: Account, path: String): JSONObject? {
         return try {
             val req = Request.Builder()
@@ -360,14 +352,14 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    /** 数字或数字字符串转 Double，非数字返回 null。旧项目 LoomyClient.kt:850 numOrNull。 */
+    /** 数字或数字字符串转 Double，非数字返回 null。 */
     private fun numOrNull(v: Any?): Double? = when (v) {
         is Number -> v.toDouble().takeIf { it.isFinite() }
         is String -> v.toDoubleOrNull()?.takeIf { it.isFinite() }
         else -> null
     }
 
-    /** 新手任务 key → 中文名。旧项目 LoomyClient.kt:433 TASK_DEFS。 */
+    /** 新手任务 key → 中文名。 */
     private val TASK_DEFS = listOf(
         "first_message" to "首次对话",
         "pick_skill" to "选择技能",
@@ -379,7 +371,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         "share_soul" to "分享人格",
     )
 
-    /** 新手任务状态：key → (中文名, 是否完成)。旧项目 LoomyClient.kt:452 TaskState。 */
+    /** 新手任务状态：key → (中文名, 是否完成)。 */
     data class TaskState(
         val done: LinkedHashMap<String, Pair<String, Boolean>>,
         val earned: Double,

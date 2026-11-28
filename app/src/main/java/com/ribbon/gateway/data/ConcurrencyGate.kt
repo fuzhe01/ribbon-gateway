@@ -5,14 +5,8 @@ import java.util.concurrent.atomic.AtomicInteger
 import com.ribbon.gateway.core.TimeSource
 
 /**
- * 并发限流器。
- *
- * ## 概念照搬，实现重写
- * 旧项目的 `ConcurrencyGate` 带一套复杂的等待队列（Waiter / lock.withLock /
- * 饱和加法），但它是**静态全局单例**，测试无法隔离。
- *
- * 这里保留核心能力（全局/单账号并发上限、在途计数），去掉等待队列的复杂度 ——
- * 等待队列由上层协程调度负责，限流器只做「能不能放行」的判断。
+ * 并发限流器：全局/单账号并发上限、最小间隔与在途计数。
+ * 只做「能不能放行」的判断，等待由上层协程调度负责。
  */
 class ConcurrencyGate(
     /** 全局并发上限。0 = 不限制。 */
@@ -33,11 +27,7 @@ class ConcurrencyGate(
     fun inFlightOf(accountKey: String): Int =
         accountInFlight[accountKey]?.get() ?: 0
 
-    /**
-     * 尝试占一个并发槽位。
-     *
-     * 不阻塞。占不到返回 null，由调用方决定等还是换账号。
-     */
+    /** 非阻塞占一个并发槽位；占不到返回 false，由调用方决定等或换账号。 */
     fun tryAcquire(accountKey: String): Boolean {
         // 单账号间隔
         if (minIntervalMs > 0) {
@@ -87,11 +77,7 @@ class ConcurrencyGate(
     }
 }
 
-/**
- * 网关实例。
- *
- * 对照旧项目 `Gate`。旧项目用静态可变字段做单例，这里改为延迟创建但不可变引用。
- */
+/** 网关限流器单例，延迟创建、不可变引用。 */
 object Gate {
     @Volatile private var inst: ConcurrencyGate? = null
 

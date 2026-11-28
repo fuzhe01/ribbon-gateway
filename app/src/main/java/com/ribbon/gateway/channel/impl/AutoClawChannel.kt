@@ -28,22 +28,9 @@ import java.security.MessageDigest
 import com.ribbon.gateway.channel.CreditPackage
 
 /**
- * AutoClaw（智谱 OpenClaw）。
- *
- * ## 端点
- * - 对话：`POST /autoclaw-proxy/proxy/autoclaw/v1/chat/completions`
- * - 模型表：`GET /autoclaw-proxy/proxy/autoclaw-model-config`
- * - 钱包：`GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw`
- * - 签到：`POST /autoclaw-proxy/proxy/autoclaw-task-complete`
- * - 续期：`POST /userapi/v1/refresh`
- * - 发码：`POST /userapi/v1/agent-send-code`
- * - 短信登录：`POST /userapi/v1/agent-login`
- *
- * ## 关键约束（实测）
- * 1. **两套签名**：chat 路径用 SHA-256 + 秒时间戳；/userapi/v1 用 MD5 + 毫秒时间戳
- * 2. **身份前缀**：首条 system 必须以 IDENTITY_PREFIX 开头，否则 406
- * 3. **max_tokens ≥ 10000**：低于此值上游回 406 空 body
- * 4. **UA 固定**：`autoglm_app/1.0`
+ * AutoClaw（智谱 OpenClaw，国际）。短信登录。
+ * 上游约束：chat 路径 SHA-256+秒签名、/userapi/v1 MD5+毫秒签名；
+ * 首条 system 必须带 IDENTITY_PREFIX；max_tokens ≥ 10000；UA 固定 autoglm_app/1.0。
  */
 object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
 
@@ -63,7 +50,6 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override val displayName = "AutoClaw"
     override val vendor = "智谱 · 国际"
     override val brandColor = 0xFFFC5D1E
-    // 短信登录：旧项目 AutoClawClient.kt:46 声明 SMS，实现在 :713 / :739。
     override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
@@ -107,7 +93,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     /** chat 路径的客户端版本。 */
     private const val CHAT_VERSION = "1.18.5"
 
-    // 官方 system 身份前缀（逐字照抄，缺它 → 406）
+    // 官方 system 身份前缀，缺它上游回 406
     private const val IDENTITY_PREFIX =
         "You are a personal assistant running inside OpenClaw.\n\n" +
         "## Tooling\n" +
@@ -166,7 +152,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         )
     }
 
-    /** 模型目录名 → X-Request-Model 路由 ID（旧项目 AutoClawClient.kt:240-253）。 */
+    /** 模型目录名 → X-Request-Model 路由 ID。 */
     private fun resolveRouteId(model: String): String {
         val m = model.trim()
         if (m.isEmpty()) return defaultModel
@@ -188,15 +174,13 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             return ChatResult.Failed(code = 401, kind = ErrorKind.AuthInvalid, message = "AutoClaw 未登录")
         }
         val payload = JSONObject(body.toString())
-        // 旧项目 AutoClawClient.kt:272-275：model 缺省补默认值，user 字段上游不认。
+        // model 缺省补默认值；user 字段上游不认，删掉
         val model = payload.optString("model").ifEmpty { defaultModel }
         payload.put("model", model)
         payload.remove("user")
 
-        // 身份前缀：上游要求首条 system 以 IDENTITY_PREFIX 开头，否则 406。
-        // 首条已是 system 但没带身份句 → 前置身份句、原内容保留在后（旧项目 :308-324）。
-        // 完全没有 system → 重建数组把身份句插最前。
-        // 注意：org.json 的 JSONArray.put(0, x) 是【覆盖第 0 条】不是插入，所以必须重建。
+        // 首条 system 必须带身份前缀：已有 system 则前置，没有则重建数组插最前
+        // （JSONArray.put(0, x) 是覆盖不是插入）
         val msgs = payload.optJSONArray("messages") ?: org.json.JSONArray()
         val first = msgs.optJSONObject(0)
         val firstIsSystem = first != null &&
@@ -214,13 +198,12 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             payload.put("messages", withSystem)
         }
 
-        // 流式请求要带 include_usage，否则拿不到 usage（旧项目 :326-328）。
+        // 流式请求带 include_usage 才有 usage
         if (payload.optBoolean("stream", false) && !payload.has("stream_options")) {
             payload.put("stream_options", JSONObject().put("include_usage", true))
         }
 
-        // max_tokens 下限兜底：< 10000 上游回 406。
-        // 归一化：Number / 字符串数字都处理；0 和负数也抬（上游同样拒）。
+        // max_tokens 下限 10000（低于上游回 406），Number/字符串数字都归一化
         val mtRaw = payload.opt("max_tokens")
         val mtVal = when (mtRaw) {
             is Number -> mtRaw.toLong()
@@ -275,7 +258,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         }
     }
 
-    // ── 短信登录（旧项目 AutoClawClient.kt:713 sendSmsCode / :739 smsLogin）────────
+    // ── 短信登录 ──────────────────────────────────────────────────────
 
     /** 发码时生成的 device_id，提交验证码时要原样带回。 */
     @Volatile
@@ -285,7 +268,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     @Volatile
     private var pendingPhone: String = ""
 
-    /** 上游业务码。缺失返回 -1，与真正的 code=0 区分（旧项目 :809）。 */
+    /** 上游业务码。缺失返回 -1，与真正的 code=0 区分。 */
     private fun codeOf(root: JSONObject?): Int {
         if (root == null || !root.has("code")) return -1
         return when (val c = root.opt("code")) {
@@ -470,7 +453,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         if (newToken.isEmpty()) {
             throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
         }
-        // 实测 refresh 的 data 没有 expires_at，回落到 JWT exp（旧项目 :689-694）
+        // refresh 响应无 expires_at 时回落到 JWT exp
         val expiresMs = expiresMsOf(data.opt("expires_at"))
             .takeIf { it > 0L } ?: jwtExpMs(newToken)
         account.copy(
@@ -631,15 +614,13 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             if (completeO.optInt("code") != 0) {
                 return@withContext CheckinResult.Failed("业务码 ${completeO.optInt("code")}")
             }
-            // 实测领取响应：
-            // {"data":{"already_completed":false,"reward_points":200,
-            //           "success":true,"task_id":"daily_signin"}}
+            // 领取响应：data.already_completed / reward_points / success / task_id
             val cdata = completeO.optJSONObject("data") ?: completeO
             val cmsg = cdata.optString("msg")
                 .ifEmpty { completeO.optString("msg") }
                 .ifEmpty { cdata.optString("message") }
                 .ifEmpty { completeO.optString("message") }
-            // 上游拒绝客户端代触发（旧项目 :580-582）
+            // 上游拒绝客户端代触发
             if (cmsg.contains("不支持客户端触发")) {
                 return@withContext CheckinResult.Failed("这个任务要在客户端里操作，App 代不了")
             }
@@ -665,9 +646,9 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             "X-Authorization" to account.accessToken,
         )
 
-    // ── 一次性任务（旧项目 AutoClawClient.kt）──────────────────────────
+    // ── 一次性任务 ────────────────────────────────────────────────────
 
-    /** 任务条目。旧项目 AutoClawClient.kt:483 TaskItem。 */
+    /** 任务条目。 */
     data class TaskItem(
         val id: String,
         val title: String,
@@ -688,14 +669,14 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     var lastTaskError: String = ""
         private set
 
-    /** 数字或数字字符串转 Double，非数字返回 null。旧项目 AutoClawClient.kt:820 numOf。 */
+    /** 数字或数字字符串转 Double，非数字返回 null。 */
     private fun numOf(v: Any?): Double? = when (v) {
         is Number -> v.toDouble().takeIf { it.isFinite() }
         is String -> v.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
         else -> null
     }
 
-    /** input 数组含 image 即支持图片输入。旧项目 AutoClawClient.kt:826 supportsImageInput。 */
+    /** input 数组含 image 即支持图片输入。 */
     private fun supportsImageInput(e: JSONObject): Boolean {
         val arr = e.optJSONArray("input") ?: return false
         for (i in 0 until arr.length()) {
@@ -705,7 +686,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         return false
     }
 
-    /** availability.from 未到的模型不展示。旧项目 AutoClawClient.kt:835 availabilityOpen。 */
+    /** availability.from 未到的模型不展示。 */
     private fun availabilityOpen(e: JSONObject): Boolean {
         val a = e.optJSONObject("availability") ?: return true
         val raw = a.optString("from").trim()
@@ -719,7 +700,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         return TimeSource.millis() >= fromMs
     }
 
-    /** 模型列表：GET model-config；元数据写 ModelCatalog。旧项目 AutoClawClient.kt:364-436 fetchModels。 */
+    /** 模型列表：GET model-config；元数据写 ModelCatalog。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
@@ -737,7 +718,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 }
                 val root = runCatching { JSONObject(text) }.getOrNull()
                     ?: return@withContext emptyList()
-                // 成功响应顶层只有 {"models":[...]} 没有 code；只有明确带 code 且非 0 才是错误（旧项目 :385）。
+                // 成功响应顶层只有 models 数组；明确带 code 且非 0 才是错误
                 if (root.has("code") && codeOf(root) != 0) {
                     com.ribbon.gateway.channel.ChannelErrors.reportFor(
                         id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
@@ -798,7 +779,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         }
     }
 
-    /** 拉取任务列表（含每日与一次性）。旧项目 AutoClawClient.kt:498 fetchTasks。 */
+    /** 拉取任务列表（含每日与一次性）。 */
     suspend fun fetchTasks(account: Account): List<TaskItem>? = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
@@ -863,7 +844,7 @@ object AutoClawChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         }
     }
 
-    /** 领取任务奖励。旧项目 AutoClawClient.kt:562 claimTask。 */
+    /** 领取任务奖励。 */
     suspend fun claimTask(account: Account, taskId: String): CheckinResult =
         withContext(Dispatchers.IO) {
             if (taskId.isEmpty()) return@withContext CheckinResult.Failed("任务 id 为空")

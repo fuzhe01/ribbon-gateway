@@ -42,14 +42,14 @@ import java.security.MessageDigest
  *
  * 双域名：`agent.minimax.cn` 走对话 / 额度 / 签到，`account.minimax.cn` 走设备码与续期。
  * 对话走 Anthropic Messages 协议，请求体由 OpenAI 格式转换，响应流转回 OpenAI chunk。
- * 登录是设备码 + PKCE（旧项目 MiniMaxClient.kt:30 声明为 OAUTH，:578-690 是设备码实现）。
+ * 登录是设备码 + PKCE，对外按 OAUTH 暴露。
  */
 object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
-        // 寿命 12 小时（旧项目 MiniMaxClient.kt:22 = 43200000L），refresh_token 一次性
+        // token 寿命 12 小时，refresh_token 一次性
         refresh = RefreshCapability(
             supported = true, oneShot = true,
             lifespanMs = 43_200_000L, renewAtPercent = 50,
@@ -122,12 +122,9 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     /** mavis 网关的 agent id（对应请求头 X-Mavis-Agent-Id）。 */
     private const val MAVIS_AGENT_ID = "main"
 
-    /** mavis 网关的 x-api-key。 */
-    private const val MAVIS_API_KEY = "sk-xxx"
-
     private const val DEFAULT_MAX_TOKENS = 8192
 
-    /** 对话默认模型（旧项目 MiniMaxClient.kt:26）。 */
+    /** 对话默认模型。 */
     private val FALLBACK_MODEL = "MiniMax-M3"
 
     /** 强制开思考的模型前缀。 */
@@ -179,7 +176,6 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         "X-Mavis-Agent-Id" to MAVIS_AGENT_ID,
         "X-Mavis-Timezone-Offset" to tzOffsetSeconds(),
         "X-Mavis-Session-Id" to sessionId,
-        "x-api-key" to MAVIS_API_KEY,
     )
 
     /** 对话请求头。 */
@@ -259,7 +255,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     private fun isSse(contentType: String?): Boolean =
         contentType?.lowercase()?.contains("text/event-stream") == true
 
-    /** OpenAI 请求体 → Anthropic Messages 请求体（旧项目 AnthropicBridge.toAnthropic）。 */
+    /** OpenAI 请求体 → Anthropic Messages 请求体。 */
     private fun buildAnthropicBody(openai: JSONObject, model: String): JSONObject {
         val out = JSONObject()
         out.put("model", model)
@@ -410,7 +406,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         out.put("tool_choice", choice)
     }
 
-    /** 按模型把 reasoning_effort 翻成 thinking / output_config（旧项目 applyThinking）。 */
+    /** 按模型把 reasoning_effort 翻成 thinking / output_config。 */
     private fun applyThinking(out: JSONObject, model: String, req: JSONObject) {
         val requested = req.optString("reasoning_effort")
         val declared = EFFORT_OPTIONS[model]

@@ -2,11 +2,7 @@ package com.ribbon.gateway.ui
 
 import java.util.Locale
 
-/**
- * 界面数字格式化工具。
- *
- * 对照旧项目 `ap-aggregator-open` 的 `Ui` 对象，只保留 UI 用到的三个格式化函数。
- */
+/** 界面数字格式化：万/亿缩写、精确两位小数、上下文容量 K/M。 */
 object Ui {
     fun formatNum(v: Double): String {
         val abs = Math.abs(v)

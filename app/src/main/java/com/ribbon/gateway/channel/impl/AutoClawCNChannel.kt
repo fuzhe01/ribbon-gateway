@@ -55,7 +55,6 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val displayName = "AutoClaw"
     override val vendor = "智谱 · 国内"
     override val brandColor = 0xFF60A5FA
-    // 旧项目 AutoClawClient.kt:46 loginKind = SMS，sendSmsCode/smsLogin 在 :713/:739。
     override val loginKind = Channel.LoginKind.SMS
     override val defaultModel = "zai_auto"
 
@@ -105,7 +104,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 
-    /** 无账号接口的头：SHA-256 签名 + 秒时间戳（旧项目 baseHeaders）。 */
+    /** 无账号接口的头：SHA-256 签名 + 秒时间戳。 */
     private fun baseHeaders(): Map<String, String> {
         val ts = (TimeSource.millis() / 1000L).toString()
         return mapOf(
@@ -193,8 +192,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val url = BASE + EP_REFRESH
         val ts = TimeSource.millis().toString()
-        // 实测：这套头缺一个就 400001 Request data error
-        // device_id 用登录时落盘的那个，没有才现生成 32 位 hex（旧项目 randomHex(32)）
+        // 这套头缺一个上游回 400001；device_id 用登录时落盘的，没有才现生成 32 位 hex
         val deviceId = account.extra.optString("device_id")
             .ifEmpty { Crypto.randomHex(16) }
         val headers = mapOf(
@@ -397,12 +395,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         }
     }
 
-    /**
-     * 带鉴权的请求头。
-     *
-     * 对齐旧项目 userHeaders：baseHeaders + Authorization + X-Authorization。
-     * 钱包和任务都在 /autoclaw-proxy 下，用 SHA-256 秒级签名。
-     */
+    /** 带鉴权的请求头：baseHeaders + Authorization / X-Authorization（SHA-256 秒级签名）。 */
     private fun authHeaders(account: Account): Map<String, String> = baseHeaders() + mapOf(
         "Authorization" to account.accessToken,
         "X-Authorization" to account.accessToken,
@@ -420,17 +413,12 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     @Volatile
     private var pendingPhone: String = ""
 
-    /**
-     * 发送短信验证码。
-     *
-     * 端点：POST /userapi/v1/agent-send-code
-     * 请求体：`{phone, source_id, device_id}`
-     */
+    /** 发送短信验证码：POST /userapi/v1/agent-send-code，体为 phone/source_id/device_id。 */
     override suspend fun sendCode(phone: String) {
         withContext(Dispatchers.IO) {
             val p = phone.trim()
             if (p.isEmpty()) throw IllegalStateException("请填写手机号")
-            // 旧项目 randomHex(32) 是 32 位 hex
+            // device_id：32 位 hex
             val deviceId = Crypto.randomHex(16)
             val body = JSONObject()
                 .put("phone", p)
@@ -550,7 +538,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         else -> null
     }
 
-    /** input 数组含 image 即支持图片输入。旧项目 AutoClawClient.kt:826 supportsImageInput。 */
+    /** input 数组含 image 即支持图片输入。 */
     private fun supportsImageInput(e: JSONObject): Boolean {
         val arr = e.optJSONArray("input") ?: return false
         for (i in 0 until arr.length()) {
@@ -560,7 +548,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         return false
     }
 
-    /** availability.from 未到的模型不展示。旧项目 AutoClawClient.kt:835 availabilityOpen。 */
+    /** availability.from 未到的模型不展示。 */
     private fun availabilityOpen(e: JSONObject): Boolean {
         val a = e.optJSONObject("availability") ?: return true
         val raw = a.optString("from").trim()
@@ -574,7 +562,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         return TimeSource.millis() >= fromMs
     }
 
-    /** 模型列表：GET model-config；元数据写 ModelCatalog。旧项目 AutoClawClient.kt:364-436 fetchModels。 */
+    /** 模型列表：GET model-config；元数据写 ModelCatalog。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
@@ -592,7 +580,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                 }
                 val root = runCatching { JSONObject(text) }.getOrNull()
                     ?: return@withContext emptyList()
-                // 成功响应顶层只有 {"models":[...]} 没有 code；只有明确带 code 且非 0 才是错误（旧项目 :385）。
+                // 成功响应顶层只有 models 数组；明确带 code 且非 0 才是错误
                 if (root.has("code") && codeOf(root) != 0) {
                     com.ribbon.gateway.channel.ChannelErrors.reportFor(
                         id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
@@ -660,7 +648,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     var lastTaskError: String = ""
         private set
 
-    /** 拉取任务列表（含每日与一次性）。旧项目 AutoClawClient.kt:498 fetchTasks。 */
+    /** 拉取任务列表（含每日与一次性）。 */
     suspend fun fetchTasks(account: Account): List<AutoClawChannel.TaskItem>? =
         withContext(Dispatchers.IO) {
             try {
@@ -726,7 +714,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             }
         }
 
-    /** 领取任务奖励。旧项目 AutoClawClient.kt:562 claimTask。 */
+    /** 领取任务奖励。 */
     suspend fun claimTask(account: Account, taskId: String): CheckinResult =
         withContext(Dispatchers.IO) {
             if (taskId.isEmpty()) return@withContext CheckinResult.Failed("任务 id 为空")

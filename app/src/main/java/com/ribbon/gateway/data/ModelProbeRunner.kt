@@ -8,12 +8,8 @@ import com.ribbon.gateway.store.AccountPool
 import org.json.JSONObject
 
 /**
- * 模型探测执行器。
- *
- * 对照旧项目 ModelProbeRunner，只保留 UI 用到的 [Blocked] / [Outcome]。
- *
- * 探测流程：取账号 → 找渠道 → 发最小请求 → 记录结果。
- * 任何一步不满足就返回 [Blocked]，不产生探测结果。
+ * 模型探测执行器：取账号 → 找渠道 → 发最小请求 → 记录结果。
+ * 任何一步不满足返回 [Blocked]，不产生探测结果。
  */
 object ModelProbeRunner {
 
@@ -41,13 +37,7 @@ object ModelProbeRunner {
     /** 校验结果弹窗的单行：模型名 + 状态 + 原因。 */
     data class ProbeRow(val name: String, val state: ModelProbe.State, val reason: String)
 
-    /**
-     * 把探测结果压成一句话给用户看。
-     *
-     * 只报**有用的结论**：可用几个、不可用分别是什么原因。
-     * 全可用时说「全部可用」，全不可用时按原因归类，
-     * 而不是把每个模型的 state 逐个念一遍 —— 那对用户没有信息量。
-     */
+    /** 把探测结果压成一句话：可用几个、不可用按原因归类计数。 */
     fun summarize(results: List<ModelProbe.Result>): String {
         if (results.isEmpty()) return "没有探测到任何模型"
         val ok = results.count { it.state == ModelProbe.State.OK }
@@ -74,17 +64,7 @@ object ModelProbeRunner {
         ModelProbe.State.UNCLASSIFIED -> "无法判定"
     }
 
-    /**
-     * 界面入口：校验指定渠道的一批模型。
-     *
-     * 与 [probe] 的分工：[probe] 是「该渠道有哪些模型」自动取，
-     * 这个接受调用方给定的模型清单（界面勾选后只校验选中的）。
-     *
-     * @param ctx Android Context，用来取账号池。
-     * @param provider 渠道 id。
-     * @param models 要校验的模型 id 列表。
-     * @param onProgress 每完成一个模型回调一次（用于界面进度条）。
-     */
+    /** 校验调用方给定的模型清单；[onProgress] 每完成一个模型回调一次。 */
     suspend fun run(
         ctx: android.content.Context,
         provider: String,
@@ -99,7 +79,7 @@ object ModelProbeRunner {
             ?: return Outcome.Stop(Blocked.NoAccount)
         val results = mutableListOf<ModelProbe.Result>()
         for ((idx, m) in models.withIndex()) {
-            // 串行 + 间隔，避免探测本身触发限流。旧项目 ModelProbeRunner.kt:74-78。
+            // 串行 + 间隔，避免探测本身触发限流。
             if (idx > 0) runCatching { Thread.sleep(400) }
             val r = probeOne(channel, account, m)
             results += r
@@ -109,13 +89,7 @@ object ModelProbeRunner {
         return Outcome.Done(results)
     }
 
-    /**
-     * 对某渠道的所有模型做一次探测。
-     *
-     * @param pool 账号池。
-     * @param provider 渠道 id。
-     * @return 探测结果或阻止原因。
-     */
+    /** 对某渠道的所有已知模型做一次探测。 */
     suspend fun probe(pool: AccountPool, provider: String): Outcome {
         val channel = ChannelRegistry.byId(provider) as? ChatChannel
             ?: return Outcome.Stop(Blocked.NoChannel)
@@ -147,8 +121,8 @@ object ModelProbeRunner {
      * 探测请求本身失败 → UNCLASSIFIED（不误判为 NO_ACCESS）。
      */
     private suspend fun probeOne(channel: ChatChannel, account: Account, model: String): ModelProbe.Result {
-        // max_tokens=10000 + stream=true。旧项目 ModelProbeRunner.kt:106-121：
-        // AutoClaw 对 <10000 直接回 406；按实际产出计费，代价可忽略。
+        // max_tokens=10000 + stream=true：AutoClaw 对 <10000 直接回 406；
+        // 按实际产出计费，代价可忽略。
         val body = JSONObject()
             .put("model", model)
             .put("messages", org.json.JSONArray().put(
@@ -187,9 +161,8 @@ object ModelProbeRunner {
     }
 
     /**
-     * 读 SSE 流的第一个 data 事件并判定。旧项目 ModelProbeRunner.kt:155-185。
-     * 错误 JSON / 业务码报错按 [com.ribbon.gateway.channel.ErrorClassifier] 分类；
-     * 拿到 choices 才判 OK；最多读 8 行 / 2KB，读不到可辨识事件记 UNCLASSIFIED。
+     * 读 SSE 流的第一个 data 事件并判定：拿到 choices 判 OK，错误帧按分类器归类；
+     * 最多读 8 行 / 2KB，读不到可辨识事件记 UNCLASSIFIED。
      */
     private fun firstEventVerdict(
         provider: String,
@@ -213,8 +186,7 @@ object ModelProbeRunner {
                 }
                 if (isErrorEvent(o)) {
                     val msg = errorTextOf(o)
-                    // 通用分类器认不出的业务码帧按「未开通」记（旧项目 classify 对
-                    // TM.000010051 / inferhub.4004.200 的口径），带原因供用户核对。
+                    // 分类器认不出的业务码错误帧按「未开通」记，带原因供用户核对。
                     val kind = com.ribbon.gateway.channel.ErrorClassifier.classify(200, payload)
                     val state = if (kind == com.ribbon.gateway.channel.ErrorKind.Unknown) {
                         ModelProbe.State.NO_ACCESS

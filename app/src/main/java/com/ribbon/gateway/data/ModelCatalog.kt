@@ -4,15 +4,8 @@ import org.json.JSONObject
 import com.ribbon.gateway.core.TimeSource
 
 /**
- * 模型目录。
- *
- * 对照旧项目 ModelCatalog，只保留 UI 用到的成员：
- * - `allKeys()`：列出所有已缓存的模型 key
- * - `entryOf(provider, model)`：查单个模型的展示信息
- * - `beginFetch(provider)` / `put(ticket, models)`：异步拉取模型表
- *
- * 数据源是各渠道的 knownModels（Account.knownModels）。
- * 这里做一层缓存，避免每次 UI 刷新都重新拼。
+ * 模型目录缓存：列出模型 key、查展示信息、登记异步拉取结果。
+ * 数据源是各渠道的 knownModels，缓存避免每次 UI 刷新重新拼。
  */
 object ModelCatalog {
 
@@ -37,7 +30,7 @@ object ModelCatalog {
     /** 各渠道最近一次拉取成功的时刻（毫秒）。用于 [isFresh] 判 TTL。 */
     private val fetchedAt = mutableMapOf<String, Long>()
 
-    /** 模型表缓存有效期。上游加新模型不会让旧的失效，过期只是「可能已变」。 */
+    /** 模型表缓存有效期；过期只标「可能已变」，旧列表仍可用。 */
     private val TTL_MS = 6 * 60 * 60 * 1000L
 
     /** 模型 key 格式：`provider/model`。 */
@@ -49,12 +42,7 @@ object ModelCatalog {
         entries["$provider/$model"]
     }
 
-    /**
-     * 开始拉取某渠道的模型表。
-     *
-     * 返回 ticket，拉到结果后调 [put] 写入。
-     * 拉取本身在渠道层做，这里只做缓存管理。
-     */
+    /** 开始拉取某渠道的模型表；拉取在渠道层做，结果用 [put] 写入。 */
     fun beginFetch(provider: String): FetchTicket = FetchTicket(provider)
 
     /** 写入拉取结果。 */
@@ -82,13 +70,7 @@ object ModelCatalog {
         }
     }
 
-    /**
-     * 写入模型 id 列表（只有 id，没有元数据）。
-     *
-     * 与 [put] 的分工：那个吃上游返回的完整 JSON（有名字/上下文长度等）；
-     * 这个只登记 id —— 有些渠道的模型列表接口只给 id 数组。
-     * 已有条目的元数据保留，只补新 id；否则会把渠道写入的名字/费率抹掉。
-     */
+    /** 只登记模型 id（无元数据的渠道用）；已有条目的元数据保留。 */
     fun putIds(ticket: FetchTicket, ids: List<String>): Boolean {
         synchronized(lock) {
             var any = false
@@ -111,22 +93,13 @@ object ModelCatalog {
         }
     }
 
-    /**
-     * 某渠道已拉到的模型列表：model → Entry。
-     *
-     * 与 [allKeys] 的区别：这个按渠道分组，界面按渠道展开时用。
-     */
+    /** 某渠道已拉到的模型列表：model → Entry，按渠道分组供界面展开。 */
     fun entriesOf(provider: String): Map<String, Entry> = synchronized(lock) {
         entries.filterKeys { it.startsWith("$provider/") }
             .mapKeys { it.key.removePrefix("$provider/") }
     }
 
-    /**
-     * 某渠道的模型列表是否还新鲜（在 TTL 内）。
-     *
-     * 过期的列表仍可用，只是标记为「可能已变」——
-     * 上游加新模型不会让旧的失效，只是少了新的。
-     */
+    /** 某渠道的模型列表是否在 TTL 内；过期仍可用，只标「可能已变」。 */
     fun isFresh(provider: String): Boolean {
         val at = fetchedAt[provider] ?: return false
         return com.ribbon.gateway.core.TimeSource.millis() - at < TTL_MS

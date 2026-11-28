@@ -3,18 +3,9 @@ package com.ribbon.gateway.data
 import android.content.Context
 import android.content.SharedPreferences
 
-/**
- * 网络与网关偏好。
- *
- * 对照旧项目 NetworkPrefs，只保留 UI 实际用到的成员。
- */
+/** 网络与网关偏好（端口、局域网开关）。 */
 object NetworkPrefs {
-    /**
-     * 界面上显示的访问地址。
-     *
-     * 允许局域网时给真实 IP，否则给 127.0.0.1 ——
-     * 用户拿这个地址填到别的客户端里，显示错了就连不上。
-     */
+    /** 界面显示的访问地址：允许局域网给真实 IP，否则给 127.0.0.1。 */
     fun displayHost(ctx: android.content.Context): String =
         if (allowLan(ctx)) LanAddress.realIp().ifEmpty { "127.0.0.1" } else "127.0.0.1"
 
@@ -41,37 +32,21 @@ object NetworkPrefs {
     }
 }
 
-/**
- * API Key 存储。
- *
- * 对照旧项目 ApiKeyStore，只保留 UI 用到的 `get` / `isNoKey`。
- *
- * 空 key = 不校验（方便本地调试）。用户设置了 key 才校验。
- */
+/** API Key 存储。空 key = 不校验，设置了 key 才校验。 */
 object ApiKeyStore {
-    /**
-     * 重新生成一个随机 key。
-     *
-     * 用于「怀疑 key 泄露了」的场景 —— 换掉之后旧客户端立刻 401。
-     */
+    /** 重新生成随机 key，旧 key 立即失效。 */
     fun regenerate(ctx: Context): String {
         val key = "rg-" + com.ribbon.gateway.net.Crypto.randomHex(24)
         set(ctx, key, noKey = false)
         return key
     }
 
-    /** 设为「不校验 key」（局域网内图省事）。 */
+    /** 设为「不校验 key」。 */
     fun setNoKey(ctx: Context) {
         set(ctx, key = "", noKey = true)
     }
 
-    /**
-     * 开关「不校验 key」。界面用这个双向版本。
-     *
-     * 关掉时如果当前 key 是空的，自动生成一个新的 ——
-     * 否则会落到「noKey=false 且 key 为空」的状态，
-     * 而空 key 的语义就是「不校验」，开关看起来打开了其实没生效。
-     */
+    /** 开关「不校验 key」；关闭时若当前 key 为空则自动生成新 key。 */
     fun setNoKey(ctx: Context, enabled: Boolean) {
         if (enabled) {
             set(ctx, key = "", noKey = true)
@@ -98,17 +73,12 @@ object ApiKeyStore {
     }
 }
 
-/**
- * 获取本机局域网 IP。
- *
- * 对照旧项目 LanAddress。
- */
+/** 获取本机局域网 IP，读不到返回空串。 */
 object LanAddress {
     fun realIp(): String {
         try {
             val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
             if (ifaces == null) return ""
-            // Java Enumeration 的判定方法叫 hasMoreElements，不是 hasElements
             while (ifaces.hasMoreElements()) {
                 val nif = ifaces.nextElement()
                 if (!nif.isUp || nif.isLoopback) continue
@@ -118,7 +88,7 @@ object LanAddress {
                 }
             }
         } catch (e: Exception) {
-            // 读不到就返回空，UI 会显示「未检测到」
+            // 读不到返回空串，UI 显示「未检测到」
         }
         return ""
     }

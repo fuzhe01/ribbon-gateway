@@ -31,10 +31,8 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * AStudio（科大讯飞）。
- *
- * 协议对照旧项目 XfyunClient（同为科大讯飞 AStudio，agent.xfyun.cn）：
- * 网页登录取 cookie，用 cookie 换模型配置里的 api_key 当 Bearer 发对话。
+ * AStudio（科大讯飞，agent.xfyun.cn）：网页登录取 cookie，
+ * 用 cookie 换模型配置里的 api_key 当 Bearer 发对话。
  */
 object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     CookieLoginChannel {
@@ -58,10 +56,10 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val vendor = "科大讯飞"
     override val brandColor = 0xFF1E6FFF
 
-    /** cookie 登录：网页登录后用 cookie 换 api_key。旧项目 XfyunClient.kt:33。 */
+    /** cookie 登录：网页登录后用 cookie 换 api_key。 */
     override val loginKind = Channel.LoginKind.COOKIE
 
-    /** 默认模型取 configs 里 is_current 的那条。旧项目 XfyunClient.kt:25。 */
+    /** 默认模型取 configs 里 is_current 的那条。 */
     override val defaultModel = "astronclaw-auto"
 
     /** 星辰工作台：额度 / 会员 / 模型配置 / 弹窗。 */
@@ -90,7 +88,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     private const val UA = "AStudio/3.4.4"
 
-    /** cookie 寿命。旧项目 XfyunClient.kt:102 COOKIE_TTL_MS。 */
+    /** cookie 寿命。 */
     private const val COOKIE_TTL_MS = 365L * 24L * 60L * 60L * 1000L
 
     /** 成功码是数字 0，配合 flag=true。 */
@@ -161,7 +159,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         "User-Agent" to UA.ifEmpty { "AStudio/3.4.4" },
     )
 
-    /** 弹窗类接口的头。旧项目 XfyunClient.kt:284 desktopHeaders。 */
+    /** 弹窗类接口的头。 */
     private fun popupHeaders(cookie: String): Map<String, String> = mapOf(
         "Accept" to "application/json",
         "Cookie" to cookie,
@@ -292,8 +290,8 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             report(account.uid, ChannelErrors.MODELS, "模型配置为空")
             return@withContext emptyList()
         }
-        // 元数据映射照旧项目 XfyunClient.kt:440-467：name/display_name 取可读名，
-        // 非默认模型加「· 按套餐可用」后缀，point_multiplier → credits（x倍数）。
+        // 元数据映射：name/display_name 取可读名，非默认模型加「· 按套餐可用」后缀，
+        // point_multiplier → credits（x倍数）。
         val bases = HashMap<String, String>()
         val rows = ArrayList<Pair<Boolean, JSONObject>>(list.size)
         for (m in list) {
@@ -328,11 +326,8 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     // ── 登录 ──────────────────────────────────────────────────────────
 
     /**
-     * 网页登录拿到的 cookie → 可用账号。
-     *
-     * cookie → `/bot/models/configs` 取 api_key 当 Bearer，整串 cookie 存 refreshToken；
-     * 昵称取 `/userInfo`。取不到 api_key 返回 null。
-     * 对照旧项目 XfyunClient.kt:390 accountFromCookie。
+     * cookie → 可用账号：configs 取 api_key 当 Bearer，整串 cookie 存 refreshToken，
+     * 昵称取 /userInfo；取不到 api_key 返回 null。
      */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
         withContext(Dispatchers.IO) {
@@ -517,7 +512,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val biz = runCatching { codeValue(JSONObject(text).opt("code")) }.getOrDefault(-1)
         return when (biz) {
             CODE_LOGIN_ABNORMAL, CODE_SESSION_INVALID, CODE_SESSION_EXPIRED -> ErrorKind.AuthInvalid
-            // 11200（无有效订单/额度）归 Quota。旧项目 XfyunClient.kt:938、:942。
+            // 11200（无有效订单/额度）归 Quota
             CODE_QUOTA -> ErrorKind.Quota
             CODE_PARAM_INVALID -> ErrorKind.ParamError
             else -> ErrorClassifier.classify(httpCode, text)
@@ -668,10 +663,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     // ── 续期 ──────────────────────────────────────────────────────────
 
-    /**
-     * 续期：cookie 仍有效就重取 api_key 并顺延有效期。
-     * 对照旧项目 XfyunClient.kt:727 refresh。
-     */
+    /** 续期：cookie 仍有效就重取 api_key 并顺延有效期。 */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) {

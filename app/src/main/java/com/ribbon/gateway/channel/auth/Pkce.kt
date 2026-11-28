@@ -5,10 +5,8 @@ import java.security.SecureRandom
 import java.util.Base64
 
 /**
- * PKCE（RFC 7636）code_verifier / code_challenge 生成。
- *
- * 对照参考项目 `generatePkcePair`：verifier = base64url(随机 48 字节)，
- * challenge = base64url(SHA-256(verifier))，都不带 padding。
+ * PKCE（RFC 7636）生成：verifier = base64url(随机 48 字节)，
+ * challenge = base64url(SHA-256(verifier))，均无 padding。
  */
 object Pkce {
 

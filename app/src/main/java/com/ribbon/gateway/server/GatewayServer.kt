@@ -12,24 +12,8 @@ import java.util.concurrent.Executors
 import org.json.JSONObject
 
 /**
- * 本地 OpenAI 兼容网关。
- *
- * ## 职责边界
- * - **收**：HTTP 请求（ServerSocket）
- * - **鉴权**：API Key 校验
- * - **分发**：按路径交给对应的 handler
- * - **回**：写响应
- *
- * 不做的事：路由选号（那是 [Router] 的）、上游转发（那是 [Forwarder] 的）、
- * 模型表聚合（那是 [ModelCatalog] 的）。
- *
- * ## 与旧项目的区别
- * 旧项目（`GatewayServer` 3673 行）把 HTTP 服务、路由、转发、统计、模型表、限流
- * 全塞在一个类里。这里拆成四个：
- * - [GatewayServer]：只收请求、鉴权、分发
- * - [Router]：选账号、熔断、会话粘性
- * - [Forwarder]：转发到上游、SSE 拆帧、错误归一
- * - [ModelCatalog]：模型表聚合与缓存
+ * 本地 OpenAI 兼容网关：收 HTTP 请求、API Key 鉴权、按路径分发、写响应。
+ * 路由选号在 [Router]，上游转发在 [Forwarder]，模型表聚合在 ModelCatalog。
  */
 class GatewayServer(
     private val pool: AccountPool,
@@ -50,12 +34,7 @@ class GatewayServer(
         /** 默认请求超时（毫秒）。 */
         const val DEFAULT_REQUEST_TIMEOUT_MS = 120_000L
 
-        /**
-         * 串行发车用的锁。
-         *
-         * 按 渠道+模型 分桶：只对声明 serializeUpstream 的渠道生效，
-         * 同一渠道同一模型排队，避免撞上游并发限流。
-         */
+        /** 串行发车锁，按渠道+模型分桶，只对 serializeUpstream 渠道生效。 */
         private val serialLocks =
             java.util.concurrent.ConcurrentHashMap<
                 String, java.util.concurrent.locks.ReentrantLock
@@ -68,21 +47,11 @@ class GatewayServer(
             }
         }
 
-        /**
-         * 最大重试次数。从偏好读取，未设时用默认值。
-         *
-         * 与旧项目 GatewayServer 一致：这是**故障转移**时的重试次数，
-         * 不是单次请求的超时。
-         */
+        /** 故障转移的最大重试次数，从偏好读取。 */
         val maxAttempts: Int
             get() = com.ribbon.gateway.data.StrategyPrefs.maxAttempts
 
-        /**
-         * 请求超时（毫秒）。
-         *
-         * 控制单次上游请求的最长等待时间。流式响应不受此约束
-         * （已在 OkHttp 的 readTimeout 里单独设了 60s）。
-         */
+        /** 单次上游请求超时（毫秒）；流式响应由 OkHttp readTimeout 单独控制。 */
         val requestTimeoutMs: Long
             get() = com.ribbon.gateway.data.StrategyPrefs.requestTimeoutMs
 
@@ -98,11 +67,7 @@ class GatewayServer(
                 ctx, (ms / 1000).coerceAtLeast(1))
         }
 
-        /**
-         * 模型名 → 渠道 id。
-         *
-         * 用于日志页显示请求实际走的渠道。裸名时返回空串（路由时才知道）。
-         */
+        /** 模型名 → 渠道 id；裸名返回空串（路由时才确定）。 */
         fun providerOfModel(model: String): String {
             val idx = model.indexOf('/')
             if (idx > 0) return model.substring(0, idx)
@@ -182,7 +147,7 @@ class GatewayServer(
                     return
                 }
 
-                // 读请求体。上限 32MB：恶意大 Content-Length 会直接 OOM。
+                // 读请求体，上限 32MB
                 val contentLength = headers["content-length"]?.toLongOrNull() ?: 0L
                 if (contentLength > MAX_BODY_BYTES) {
                     writeJson(output, 413, errorJson("payload_too_large",
@@ -232,8 +197,7 @@ class GatewayServer(
                 // 路由选号
                 val resolution = router.resolve(modelRaw, sessionKey)
                 if (resolution.candidates.isEmpty()) {
-                    // provider 为 null = 没有任何渠道能提供这个模型 → 404；
-                    // provider 非空 = 渠道存在但账号全不可用 → 503，别报 404。
+                    // 无渠道提供该模型 → 404；有渠道但账号全不可用 → 503
                     if (resolution.provider == null) {
                         writeJson(out, 404, errorJson("model_not_found", "没有渠道提供模型「$modelRaw」"))
                     } else {
@@ -242,8 +206,7 @@ class GatewayServer(
                     }
                     return
                 }
-                // 策略和计数器 key 都来自路由组：组内共用一个轮询计数器，
-                // 不同组互不干扰。没有组时传 null，pick 内按 FAILOVER 处理。
+                // 策略与计数器 key 来自路由组：组内共用轮询计数器，无组按 FAILOVER
                 var account = router.pick(
                     candidates = resolution.candidates,
                     sessionKey = sessionKey,
@@ -254,12 +217,7 @@ class GatewayServer(
                     return
                 }
 
-                // 并发限流：占槽位。
-                //
-                // 三条限制来自 StrategyPrefs（全局并发 / 单账号并发 / 最小间隔）。
-                // 全为 0 时 tryAcquire 立即返回 true，开销只是一次 CAS。
-                //
-                // 占不到就换下一个候选账号 —— 硬等会让客户端超时，换号更快。
+                // 并发限流占槽位；占不到换下一个候选账号
                 val gate = com.ribbon.gateway.data.Gate.gate
                 var gateKey = com.ribbon.gateway.data.Gate.key(account.provider, account.uid)
                 var acquired = gate.tryAcquire(gateKey)
@@ -277,10 +235,8 @@ class GatewayServer(
                     }
                 }
                 if (!acquired) {
-                    // 所有候选都占不到槽位 → 429。
-                    // 不用 503：那会让客户端以为服务坏了；429 才表示「稍后重试」。
+                    // 所有候选都占不到槽位 → 429（稍后重试）
                     writeJson(out, 429, errorJson("rate_limited", "并发已满，请稍后重试"))
-                    // 本机没排上队，属于 WARN 不是上游故障
                     runtime.recordRequest(
                         RequestRecord(
                             provider = resolution.provider.orEmpty(),
@@ -299,10 +255,7 @@ class GatewayServer(
                     runtime.addLog("并发已满 " + resolution.model + " uid=" + account.uid.take(8))
                     return
                 }
-                // 槽位必须释放，用 finally 保证上游异常/客户端断开都不漏 ——
-                // 漏一次就永久占死一个槽位，跑久了并发上限会归零。
-                // 串行锁的声明必须在 try 之外：Kotlin 的 try 是块作用域，
-                // try 内声明的局部变量在 finally 里不可见。
+                // finally 保证槽位与串行锁必释放；serialLock 声明在 try 外供 finally 可见
                 var serialLock: java.util.concurrent.locks.ReentrantLock? = null
                 try {
                     // 找渠道实现
@@ -313,8 +266,7 @@ class GatewayServer(
                             "渠道「${account.provider}」不支持对话"))
                         return
                     }
-                    // 模型名写回：用户可能写 provider/model 或友好名，
-                    // 上游只认真实模型 id —— Router 解析出的 resolution.model 必须覆盖。
+                    // 上游只认真实模型 id，用 Router 解析结果覆盖请求里的 model
                     json.put("model", resolution.model)
                     // 声明串行发车的渠道，同模型必须排队，否则撞上游并发限流
                     serialLock = if (channel.serializeUpstream) {
@@ -389,9 +341,7 @@ class GatewayServer(
                 }
             }
             path == "/v1/models" && method == "GET" -> {
-                // 从 ModelCatalog 汇总所有已知模型。
-                // 这里给的是 OpenAI 兼容的 /v1/models 形状，
-                // 客户端（如各种 IDE 插件）靠它列模型。
+                // 汇总 ModelCatalog，输出 OpenAI 兼容的 /v1/models 形状
                 val arr = org.json.JSONArray()
                 for (key in com.ribbon.gateway.data.ModelCatalog.allKeys()) {
                     arr.put(JSONObject().put("id", key).put("object", "model"))

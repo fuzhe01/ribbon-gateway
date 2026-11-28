@@ -7,21 +7,8 @@ import com.ribbon.gateway.server.RequestRecord
 import com.ribbon.gateway.core.TimeSource
 
 /**
- * 网关门面（UI 兼容层）。
- *
- * ## 这不是旧项目的 GatewayService
- * 旧项目 `GatewayService` 是 Android `Service` + 25 个静态可变字段 + 日志 + 统计
- * + 启停逻辑全塞一个类。这里**只做转发**：
- *
- * | UI 读的东西 | 实际来源 |
- * |---|---|
- * | `isRunning` / `port` / `startedAt` / `lastError` | [GatewayRuntime] |
- * | `records` / `failedRecords` / `accountHits` / 各类统计 | [GatewayRuntime] |
- * | `log()` / `logW()` / `logE()` | [RLog]（唯一日志入口） |
- * | `start()` / `stop()` | [com.ribbon.gateway.server.GatewayServer] |
- *
- * 好处：UI 一行不用改，但状态不再散在 Service 的静态字段上，
- * 测试时可以塞一个假的 [GatewayRuntime] 进来。
+ * 网关门面：状态与统计只读转发 [GatewayRuntime]，启停走 GatewayServer，
+ * 日志统一走 [RLog]。
  */
 object GatewayService {
 
@@ -32,11 +19,7 @@ object GatewayService {
     /** 网关实例引用（启停用）。 */
     private var gateway: com.ribbon.gateway.server.GatewayServer? = null
 
-    /**
-     * 状态变化监听器。UI 在 DisposableEffect 里 add/remove。
-     *
-     * 状态是全局单例，UI 通过它感知刷新，所以注册也是全局的。
-     */
+    /** 状态变化监听器，UI 在 DisposableEffect 里 add/remove。 */
     val stateListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
     /** 通知所有监听器状态变了。 */
@@ -77,7 +60,7 @@ object GatewayService {
     fun inFlightSnapshot(): List<com.ribbon.gateway.server.InFlight> =
         runtime.inFlightSnapshot()
 
-    /** token 采样。旧项目 UI 用它画趋势，这里从 records 现算。 */
+    /** token 采样：最近 60 条记录的 totalTokens，供趋势图。 */
     val tokenSamples: List<Long>
         get() = runtime.records.take(60).map { it.totalTokens }.reversed()
 
@@ -103,12 +86,7 @@ object GatewayService {
         start(context)
     }
 
-    /**
-     * 应用 WiFi 锁设置。
-     *
-     * WiFi 锁是保活手段之一，防止息屏后网关被系统冻结。
-     * 这里只记录设置，实际的锁获取在保活模块里做。
-     */
+    /** 记录 WiFi 锁设置；实际加锁在保活模块。 */
     fun applyWifiLockSetting(context: Context, enabled: Boolean) {
         com.ribbon.gateway.data.KeepAlivePrefs.setBool(
             context,
@@ -147,12 +125,7 @@ object GatewayService {
         RLog.i("Gate", msg)
     }
 
-    /**
-     * 记录/清空最近一次启动错误。
-     *
-     * [lastError] 是 [GatewayRuntime] 的只读派生属性，外部只能通过这个入口写。
-     * 传空串即清空（启动成功后调用，避免上次的失败原因一直挂在界面上）。
-     */
+    /** 记录/清空最近一次启动错误；传空串即清空。 */
     fun recordError(msg: String) = runtime.recordError(msg)
     fun logT(tag: String, body: String) = RLog.i(tag, body)
     fun logW(tag: String, body: String) = RLog.w(tag, body)

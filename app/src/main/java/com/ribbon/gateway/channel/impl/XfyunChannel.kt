@@ -31,33 +31,15 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * 讯飞星辰（xfyun）。
- *
- * ## 端点
- *
- * | 用途 | 域名 | 路径 |
- * |---|---|---|
- * | 额度 | `agent.xfyun.cn/xingchen-studio` | `/points/balance` |
- * | 会员 / 续期探活 | 同上 | `/membership/me` |
- * | 模型配置（含 api_key） | 同上 | `/bot/models/configs` |
- * | 用户信息 | 同上 | `/userInfo` |
- * | 待领弹窗 / 领取 | 同上 | `/client-popups/pending`、`/client-popups/complete` |
- * | 每日额配置 | 同上 | `/membership/plan-config` |
- * | 积分明细 | 同上 | `/points/details` |
- * | 下载奖励 | 同上 | `/client-download-reward/claim` |
- * | 对话 | `maas-api.cn-huabei-1.xf-yun.com` | `/v1/chat/completions` |
- *
- * ## 鉴权
- *
- * - 工作台接口只认 `Cookie: sso_sessionid=...`，Bearer-only 返回 `code=80000 登录异常`。
- * - 对话的 Bearer 是模型配置里的 `api_key`，不是 cookie；cookie 一并带上。
- * - `refreshToken` 存整串 cookie，`accessToken` 存 api_key。
+ * 讯飞星辰（xfyun）：工作台接口走 agent.xfyun.cn/xingchen-studio（cookie 鉴权），
+ * 对话走 MAAS 网关（Bearer = 模型配置里的 api_key，cookie 一并带上）。
+ * refreshToken 存整串 cookie，accessToken 存 api_key。
  */
 object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
-        // 每日登录积分走待领弹窗，一天一次。旧项目 XfyunClient.kt:744 fetchCheckin。
+        // 每日登录积分走待领弹窗，一天一次
         checkin = CheckinCapability(daily = true, repeatable = false),
         refresh = RefreshCapability(
             supported = true,
@@ -76,10 +58,10 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val vendor = "讯飞 · 星辰"
     override val brandColor = 0xFF1E6FFF
 
-    /** cookie 登录：网页登录后用 cookie 换 api_key。旧项目 XfyunClient.kt:33。 */
+    /** cookie 登录：网页登录后用 cookie 换 api_key。 */
     override val loginKind = Channel.LoginKind.COOKIE
 
-    /** 默认模型取 configs 里 is_current 的那条。旧项目 XfyunClient.kt:25。 */
+    /** 默认模型取 configs 里 is_current 的那条。 */
     override val defaultModel = "astronclaw-auto"
 
     /** 星辰工作台：额度 / 会员 / 模型配置 / 弹窗。 */
@@ -114,7 +96,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     private const val UA = "AStudio/3.4.4"
 
-    /** cookie 寿命。旧项目 XfyunClient.kt:102 COOKIE_TTL_MS。 */
+    /** cookie 寿命。 */
     private const val COOKIE_TTL_MS = 365L * 24L * 60L * 60L * 1000L
 
     /** 成功码是数字 0，配合 flag=true。 */
@@ -185,7 +167,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         "User-Agent" to UA.ifEmpty { "AStudio/3.4.4" },
     )
 
-    /** 弹窗类接口的头。旧项目 XfyunClient.kt:284 desktopHeaders。 */
+    /** 弹窗类接口的头。 */
     private fun popupHeaders(cookie: String): Map<String, String> = mapOf(
         "Accept" to "application/json",
         "Cookie" to cookie,
@@ -335,11 +317,8 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     // ── 登录 ──────────────────────────────────────────────────────────
 
     /**
-     * 网页登录拿到的 cookie → 可用账号。
-     *
-     * cookie → `/bot/models/configs` 取 api_key 当 Bearer，整串 cookie 存 refreshToken；
-     * 昵称取 `/userInfo`。取不到 api_key 返回 null。
-     * 对照旧项目 XfyunClient.kt:390 accountFromCookie。
+     * cookie → 可用账号：configs 取 api_key 当 Bearer，整串 cookie 存 refreshToken，
+     * 昵称取 /userInfo；取不到 api_key 返回 null。
      */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
         withContext(Dispatchers.IO) {
@@ -680,7 +659,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         val claimed: Boolean?,
     )
 
-    /** 一次性任务列表：客户端下载奖励。旧项目 XfyunClient.kt:871 fetchTasks。 */
+    /** 一次性任务列表：客户端下载奖励。 */
     suspend fun rewardTasks(account: Account): List<RewardTask>? = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) {
@@ -711,7 +690,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         )
     }
 
-    /** 领一次性任务。旧项目 XfyunClient.kt:895 claimTask。 */
+    /** 领一次性任务，按领取前后余额差判定结果。 */
     suspend fun claimReward(account: Account, key: String): CheckinResult =
         withContext(Dispatchers.IO) {
             if (key != "download_reward") {
@@ -745,7 +724,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             }
         }
 
-    /** 每日可领积分，按当前套餐取。旧项目 XfyunClient.kt:838 dailyPointsOf。 */
+    /** 每日可领积分，按当前套餐取。 */
     suspend fun dailyPoints(account: Account): Int = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) return@withContext 0
@@ -772,10 +751,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     // ── 续期 ──────────────────────────────────────────────────────────
 
-    /**
-     * 续期：cookie 仍有效就重取 api_key 并顺延有效期。
-     * 对照旧项目 XfyunClient.kt:727 refresh。
-     */
+    /** 续期：cookie 仍有效就重取 api_key 并顺延有效期。 */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) {

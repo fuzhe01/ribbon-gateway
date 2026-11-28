@@ -8,15 +8,7 @@ import java.util.Date
 import java.util.Locale
 import org.json.JSONObject
 
-/**
- * 每日请求统计。
- *
- * 对照旧项目 DailyLogStore / DayStats，只保留 UI 用到的成员。
- *
- * ## 与旧项目的区别
- * 旧项目把统计打点和查询混在一个 object 里。这里只做**查询**，
- * 打点由网关在请求完成时调 [record]。
- */
+/** 每日请求统计的存储与查询；打点由网关在请求完成时调 [record]。 */
 object DailyLogStore {
 
     private const val FILE = "daily_stats.json"
@@ -24,23 +16,13 @@ object DailyLogStore {
     private val days = mutableMapOf<String, DayStats>()
     private val lock = Any()
 
-    /**
-     * 统计日志文件占用字节数。
-     *
-     * 只算主文件（daily_stats.json）—— 那是唯一持久化文件。
-     * 未 attach 或文件不存在时返回 0。
-     */
+    /** 统计主文件（daily_stats.json）占用字节数；未 attach 或不存在返回 0。 */
     fun statsBytes(): Long {
         val f = file ?: return 0L
         return runCatching { if (f.exists()) f.length() else 0L }.getOrDefault(0L)
     }
 
-    /**
-     * 字节数转人类可读。
-     *
-     * 用 1024 进制，保留一位小数；小于 1KB 显示整数 B。
-     * 例：0 → "0 B"，512 → "512 B"，2048 → "2.0 KB"，5242880 → "5.0 MB"
-     */
+    /** 字节数转人类可读（1024 进制，一位小数；小于 1KB 显示整数 B）。 */
     fun formatSize(bytes: Long): String {
         if (bytes < 1024) return bytes.toString() + " B"
         val units = arrayOf("KB", "MB", "GB")
@@ -53,15 +35,7 @@ object DailyLogStore {
         return String.format(java.util.Locale.US, "%.1f %s", v, units[i])
     }
 
-    /**
-     * 清空详细记录，保留按天汇总。
-     *
-     * 「详细记录」指小时桶和失败原因明细 —— 它们体积大且只用于当日分析。
-     * 按天汇总（tokens / 请求数）保留，因为那是趋势图的数据源。
-     *
-     * @return 落盘成功 true。落盘失败返回 false 且**不标记完成**，
-     *         避免界面显示「已清理」但下次启动数据又回来了。
-     */
+    /** 清空小时桶与失败原因明细，保留按天汇总；落盘成功才返回 true。 */
     fun cleanDetail(): Boolean = synchronized(lock) {
         hourBuckets.clear()
         days.keys.toList().forEach { k ->
@@ -126,12 +100,7 @@ object DailyLogStore {
         }
     }
 
-    /**
-     * 小时桶：day → (hour → 请求数)。
-     *
-     * 与 [days] 分开存：天粒度统计用于趋势图，小时粒度用于今日分布图。
-     * 两者都从 [record] 打点，但聚合维度不同。
-     */
+    /** 小时桶：day → (hour → 请求数)，供今日分布图。 */
     private val hourBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
 
     /** 记录一次请求。 */
@@ -154,11 +123,7 @@ object DailyLogStore {
         return cal.get(java.util.Calendar.HOUR_OF_DAY)
     }
 
-    /**
-     * 最近 n 天的汇总。**今天在前**。
-     *
-     * 按日历天切分，不是滚动 24 小时。
-     */
+    /** 最近 n 天的汇总，今天在前，按日历天切分。 */
     fun rangeStats(n: Int): DayStats {
         synchronized(lock) {
             val keys = (0 until n).map { dayKey(TimeSource.millis() - it * 86_400_000L) }
@@ -167,12 +132,7 @@ object DailyLogStore {
         }
     }
 
-    /**
-     * 最近 n 天的明细。**今天在前**。
-     *
-     * 缺失的天补零 —— 不补的话柱状图只画有数据的几天，
-     * 用户看到「只有两根柱子」会以为统计坏了。
-     */
+    /** 最近 n 天的明细，今天在前；缺失的天补零。 */
     fun recentDays(n: Int): List<DayStats> {
         synchronized(lock) {
             return (0 until n).map { i ->
@@ -182,16 +142,7 @@ object DailyLogStore {
         }
     }
 
-    /**
-     * 今日 24 小时分布。
-     *
-     * 返回 24 个槽位（00:00 → 23:00），每个是小时内的请求数。
-     * 跨天时按日历天切分，不是滚动 24 小时 ——
-     * 用户看到「今日」就是今天 0 点到现在。
-     *
-     * 空槽也要返回 0（不省略），否则柱状图只画有数据的小时，
-     * 用户看到「只有两根柱子」会以为统计坏了。
-     */
+    /** 今日 24 小时分布（00:00 → 23:00），按日历天切分，空槽返回 0。 */
     fun todayHours(): List<Int> {
         val today = dayKey(TimeSource.millis())
         synchronized(lock) {
@@ -201,16 +152,8 @@ object DailyLogStore {
     }
 
     /**
-     * 今日按小时的三元组：`(小时起始时间戳, 请求数, 成功数)`。
-     *
-     * 给 [com.ribbon.gateway.ui.screen.logs.StatsView] 的 TrendCard 用 ——
-     * 它要的是 `List<Triple<Long, Int, Int>>`，而 [todayHours] 只给请求数。
-     *
-     * ⚠️ **成功数当前恒为 0**：小时桶只累计请求数（`hourBuckets` 是
-     * `Map<Int,Int>`），历史数据里没有按小时的成败拆分。
-     * 要显示真实成功数，得把桶结构升级成 `Map<Int, Pair<Int,Int>>` 并
-     * 迁移旧数据（旧数据无法反推，只能从升级当天开始准）。
-     * 这里先如实返回 0，不拿请求数冒充成功数。
+     * 今日按小时的三元组：(小时起始时间戳, 请求数, 成功数)。
+     * 成功数恒为 0：小时桶只累计请求数，无按小时成败拆分。
      */
     fun todayHourTriples(nowMs: Long = TimeSource.millis()): List<Triple<Long, Int, Int>> {
         val today = dayKey(nowMs)
@@ -229,11 +172,7 @@ object DailyLogStore {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
 }
 
-/**
- * 一天的统计。
- *
- * 字段对齐旧项目 DayStats：requests / ok / failed / avgMs / tokens。
- */
+/** 一天的统计：requests / ok / failed / avgMs / tokens 及渠道、失败原因分布。 */
 data class DayStats(
     val day: String,
     val requests: Int = 0,
@@ -243,7 +182,6 @@ data class DayStats(
     val tokens: Long = 0,
     /** 缓存命中 token 数（用于算命中率）。 */
     val cachedTokens: Long = 0,
-    /** 各渠道请求数：provider → 次数。 */
     /** 各渠道当日统计：provider → ChannelDay。 */
     val channels: Map<String, ChannelDay> = emptyMap(),
     /** 失败原因分布：原因 → 次数。 */
@@ -256,7 +194,7 @@ data class DayStats(
     val cacheHitPercent: Int
         get() = if (tokens <= 0) 0 else ((cachedTokens * 100) / tokens).toInt()
 
-    /** 平均耗时。分母是 ok + failed（中止的不代表上游性能）。 */
+    /** 平均耗时，分母是 ok + failed。 */
     val avgMs: Long get() = if (ok + failed == 0) 0 else totalMs / (ok + failed)
 
     /** 成功率 0..100。 */
