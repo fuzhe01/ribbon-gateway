@@ -487,8 +487,9 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * 响应 {code:0, data:{access_token|token, refresh_token}}；token 未过期时 access_token 不变、refresh_token 换新。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        // 续期值优先级：raccoon_refresh_token 键 → accessToken
+        // 续期值优先级：raccoon_refresh_token 键 → 首段 cookie 的值 → accessToken
         val fromCookie = cookieValue(account.refreshToken, "raccoon_refresh_token")
+            .ifEmpty { account.refreshToken.substringBefore(';').substringAfter('=', "") }
         val refreshValue = fromCookie.ifEmpty { account.accessToken }
         if (refreshValue.isEmpty()) return@withContext null
 

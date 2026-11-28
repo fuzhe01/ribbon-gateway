@@ -923,15 +923,11 @@ object ZCodeChannel :
         if (root.optInt("code", -1) != 0) return@withContext PollResult.Pending
         val data = root.optJSONObject("data") ?: return@withContext PollResult.Pending
 
-        when (data.optString("status")) {
+        when (val s = data.optString("status")) {
             "pending" -> return@withContext PollResult.Pending
             "failed" -> return@withContext PollResult.Fail("用户拒绝了授权或授权失败")
             "ready" -> Unit
-            else -> {
-                val s = data.optString("status")
-                if (s.isEmpty()) return@withContext PollResult.Pending
-                return@withContext PollResult.Fail("轮询响应状态无法识别：$s")
-            }
+            else -> return@withContext PollResult.Fail("轮询响应状态无法识别：$s")
         }
 
         val jwt = data.optString("token")

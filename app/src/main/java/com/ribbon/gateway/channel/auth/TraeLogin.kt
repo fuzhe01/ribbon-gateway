@@ -439,7 +439,7 @@ object TraeLogin {
             expireAt > 1_000_000_000_000L -> expireAt
             expireAt > 0 -> expireAt * 1000
             expireDur > 0 -> TimeSource.millis() + expireDur * 1000
-            else -> 0L
+            else -> jwtExpMs(accessToken)
         }
 
         var uid = data.userId
@@ -553,4 +553,18 @@ object TraeLogin {
     }
 
     private fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8")
+
+    /** 从 JWT payload 取 exp（毫秒）；解不出返回 0。 */
+    private fun jwtExpMs(token: String): Long {
+        val parts = token.split(".")
+        if (parts.size < 2) return 0L
+        return runCatching {
+            val p = parts[1]
+            val padded = p + "=".repeat((4 - p.length % 4) % 4)
+            val payload = JSONObject(String(android.util.Base64.decode(padded,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)))
+            val sec = payload.optLong("exp", 0L)
+            if (sec > 0) sec * 1000L else 0L
+        }.getOrDefault(0L)
+    }
 }

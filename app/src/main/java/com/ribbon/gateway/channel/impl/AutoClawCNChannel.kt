@@ -261,14 +261,34 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         if (o.optInt("code") != 0) throw com.ribbon.gateway.channel.RefreshFailure.Other("业务码 ${o.optInt("code")}")
         val data = o.optJSONObject("data")
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
-        val newToken = data.optString("access_token")
+        val newToken = data.optString("access_token").ifEmpty { data.optString("token") }
         if (newToken.isEmpty()) throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 access_token")
+        // refresh 响应通常不带 expires_at，用新票 JWT 的 exp 定到期
+        val expiresMs = expiresMsOf(data.opt("expires_at")).takeIf { it > 0L }
+            ?: jwtExpMs(newToken).takeIf { it > 0L } ?: account.expiresAtMs
         account.copy(
             accessToken = newToken,
             refreshToken = data.optString("refresh_token", account.refreshToken),
-            expiresAtMs = expiresMsOf(data.opt("expires_at")).takeIf { it > 0L } ?: account.expiresAtMs,
+            expiresAtMs = expiresMs,
             issuedAtMs = TimeSource.millis(),
         )
+    }
+
+    /** 从 JWT payload 取 exp（毫秒）。解不出返回 0。 */
+    private fun jwtExpMs(token: String): Long {
+        val parts = token.trim().removePrefix("Bearer ").split(".")
+        if (parts.size < 2) return 0L
+        return runCatching {
+            val p = parts[1]
+            val padded = p + "=".repeat((4 - p.length % 4) % 4)
+            val payload = String(
+                android.util.Base64.decode(
+                    padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP),
+                Charsets.UTF_8,
+            )
+            val sec = JSONObject(payload).optLong("exp", 0L)
+            if (sec > 0) sec * 1000L else 0L
+        }.getOrDefault(0L)
     }
 
     /** expires_at 单位判定：>1e12 当毫秒，>0 当秒乘 1000，否则 0。 */

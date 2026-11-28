@@ -188,10 +188,41 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         body: JSONObject?,
         headers: Map<String, String>,
     ): JSONObject {
+        val post = method == "POST"
+        var last: WsError? = null
+        // GET 先 Cookie 鉴权，被拒再换 Authorization 头重试；POST 只用 Cookie
+        for (mode in listOf("cookie", "header")) {
+            if (post && mode == "header") break
+            val h = if (mode == "cookie") headers
+                else headers - "Cookie" + ("Authorization" to cookie)
+            when (val r = wsCallOnce(path, method, body, h)) {
+                is WsOutcome.Ok -> return r.root
+                is WsOutcome.Err -> {
+                    last = r.error
+                    if (!authRejected(r.error)) break
+                }
+            }
+        }
+        throw last ?: WsError(-1, -1, "上游没有返回可用数据")
+    }
+
+    /** 单次工作台请求的结果。 */
+    private sealed class WsOutcome {
+        data class Ok(val root: JSONObject) : WsOutcome()
+        data class Err(val error: WsError) : WsOutcome()
+    }
+
+    /** 单次请求；成功 Ok，失败 Err。 */
+    private fun wsCallOnce(
+        path: String,
+        method: String,
+        body: JSONObject?,
+        headers: Map<String, String>,
+    ): WsOutcome {
         val builder = try {
             Request.Builder().url(WORKSPACE + path).headers(headers.toHeaders())
         } catch (e: Exception) {
-            throw WsError(-1, -1, "请求构造失败：" + (e.message ?: e.javaClass.simpleName))
+            return WsOutcome.Err(WsError(-1, -1, "请求构造失败：" + (e.message ?: e.javaClass.simpleName)))
         }
         if (method == "POST") {
             builder.post((body ?: JSONObject()).toString().toRequestBody(JSON_TYPE))
@@ -203,20 +234,19 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 resp.code to resp.body?.string().orEmpty()
             }
         } catch (e: Exception) {
-            throw WsError(-1, -1, "网络请求失败：" + (e.message ?: e.javaClass.simpleName))
+            return WsOutcome.Err(WsError(-1, -1, "网络请求失败：" + (e.message ?: e.javaClass.simpleName)))
         }
         val (httpCode, text) = got
         if (httpCode !in 200..299) {
-            throw WsError(httpCode, -1, "HTTP $httpCode " + text.take(120))
+            return WsOutcome.Err(WsError(httpCode, -1, "HTTP $httpCode " + text.take(120)))
         }
         val root = runCatching { JSONObject(text) }.getOrNull()
-            ?: throw WsError(httpCode, -1, "响应不是 JSON：" + text.take(120))
+            ?: return WsOutcome.Err(WsError(httpCode, -1, "响应不是 JSON：" + text.take(120)))
         val biz = codeValue(root.opt("code"))
-        if (biz != OK_CODE) throw WsError(httpCode, biz, descOf(root))
-        if (root.has("flag") && !root.optBoolean("flag", true)) {
-            throw WsError(httpCode, biz, descOf(root))
+        if (biz != OK_CODE || (root.has("flag") && !root.optBoolean("flag", true))) {
+            return WsOutcome.Err(WsError(httpCode, biz, descOf(root)))
         }
-        return root
+        return WsOutcome.Ok(root)
     }
 
     private fun wsGet(cookie: String, path: String): JSONObject =
