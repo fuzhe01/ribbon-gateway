@@ -170,7 +170,12 @@ data class Account(
     companion object {
         fun fromJson(o: JSONObject): Account = Account(
             uid = o.optString("uid"),
-            provider = o.optString("provider"),
+            // 渠道 id 别名归一
+            provider = when (val p = o.optString("provider")) {
+                "autoclaw" -> "autoclaw-cn"
+                "qoder" -> "qodercn"
+                else -> p
+            },
             nickname = o.optString("nickname"),
             accessToken = o.optString("access_token"),
             refreshToken = o.optString("refresh_token"),
@@ -199,7 +204,7 @@ data class Account(
             lastKnownPageUrl = o.optString("last_known_page_url"),
             enterpriseId = o.optString("enterprise_id"),
             extra = o.optJSONObject("extra") ?: JSONObject().apply {
-                // 旧项目导出把 machine_id/device_id 放顶层；收进 extra 供渠道续期用
+                // 顶层 machine_id/device_id 收进 extra 供渠道续期用
                 val mid = o.optString("machine_id")
                 val did = o.optString("device_id")
                 if (mid.isNotEmpty()) put("machine_id", mid)

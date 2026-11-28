@@ -318,6 +318,19 @@ class AccountStore(
         val renewed = try {
             ch.refresh(acc)
         } catch (e: Exception) {
+            // 一次性票渠道续期失败（非网络）：票已作废，标失效停重试。
+            if (ch.refreshPolicy().oneShot &&
+                e !is com.ribbon.gateway.channel.RefreshFailure.Network
+            ) {
+                val latest = pool.get(acc.provider, acc.uid) ?: acc
+                pool.put(
+                    latest.copy(
+                        authInvalid = true,
+                        lastErrorKind = "AuthInvalid",
+                        lastErrorMsg = "续期票已作废（一次性 refresh_token），请重新登录",
+                    )
+                )
+            }
             com.ribbon.gateway.channel.ChannelErrors.reportFor(
                 acc.provider, acc.uid,
                 com.ribbon.gateway.channel.ChannelErrors.REFRESH,

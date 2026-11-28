@@ -26,7 +26,7 @@ object AccountTransfer {
         val error: String = "",
     )
 
-    /** 从 SAF URI 导入。支持本应用 JSON、旧项目 zip（manifest + accounts 目录每号一文件）与裸数组。 */
+    /** 从 SAF URI 导入。支持 JSON 文件、zip 账号包（manifest + accounts 目录每号一文件）与裸数组。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
         val bytes = runCatching {
             ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -35,7 +35,7 @@ object AccountTransfer {
         } ?: return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
         if (bytes.isEmpty()) return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
 
-        // zip 魔数 PK\x03\x04：收集全部 .json 条目（旧项目包是 manifest.json + accounts/每号一个文件）
+        // zip 魔数 PK\x03\x04：收集全部 .json 账号条目（manifest.json 跳过）
         val arr = if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
             val collected = JSONArray()
             var plainWrapper: JSONObject? = null
