@@ -232,7 +232,10 @@ fun StLoginDialog(
                 else -> BrowserLoginPanel(
                     channel = channel,
                     url = s.authUrl,
-                    useOAuthCallback = s.waitForCallback,
+                    // 双协议渠道（Dumate/QwenOffice）waitForCallback=false 但靠 cookie
+                    // 捕获换票：强制走 cookie 分支，不能落 poll 纯开网页分支。
+                    useOAuthCallback = s.waitForCallback &&
+                        com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) == null,
                     callbackPrefix = s.callbackPrefix,
                     // cookie 捕获先经渠道真实换票校验，访客态不交付
                     cookieValidator = oauthCookieValidator(channel),

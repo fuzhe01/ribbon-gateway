@@ -1010,4 +1010,20 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
 
     /** 本进程今日已成功签到的账号（防重复领取）。 */
     private val claimedTodayUids = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /** 只读签到状态：GET subscription 的 bonus_skus 判今日是否已领，不 POST claim。 */
+    suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+        withContext(Dispatchers.IO) {
+            val sub = subscription(account) ?: return@withContext null
+            val now = TimeSource.millis()
+            val d = dailyBonus(sub, includeExpired = true)
+                ?: return@withContext com.ribbon.gateway.store.CheckinStatus(
+                    active = false, todayCheckedIn = false, atMs = now,
+                )
+            val eff = isoSec(d.optString("effective_time"))
+            val isToday = eff > 0 && beijingDay(eff) == todayBeijing()
+            com.ribbon.gateway.store.CheckinStatus(
+                active = true, todayCheckedIn = isToday, atMs = now,
+            )
+        }
 }

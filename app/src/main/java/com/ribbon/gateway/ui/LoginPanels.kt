@@ -88,8 +88,8 @@ fun BrowserLoginPanel(
                             return@Button
                         }
                         status = "正在跳转…"
-                        // 有真实回调前缀走 loopback 拦截；poll 型（前缀空）开
-                        // cookie 登录模式抓网页登录态，交付即换票，关窗兜底轮询
+                        // 有真实回调前缀走 loopback 拦截；poll 型（前缀空）只开网页，
+                        // 换票由弹窗「关闭」触发 complete(null) 轮询，不做 cookie 探测
                         if (useOAuthCallback && callbackPrefix.isNotEmpty()) {
                             WebLoginActivity.start(
                                 host = activity,
@@ -104,6 +104,23 @@ fun BrowserLoginPanel(
                                         onResult(result)
                                     } else {
                                         status = "未拿到凭据，请重试"
+                                    }
+                                },
+                            )
+                        } else if (useOAuthCallback) {
+                            // poll 型：只开网页，不做 cookie 探测（访客 cookie 会被误交付）。
+                            // 换票由 Compose 弹窗「关闭」触发 complete(null) 轮询。
+                            WebLoginActivity.start(
+                                host = activity,
+                                url = url,
+                                title = channel.displayName,
+                                callbackPrefix = "",
+                                onResult = { result ->
+                                    if (result != null) {
+                                        status = "正在完成登录…"
+                                        onResult(result)
+                                    } else {
+                                        status = "授权页已关闭，点「关闭」开始确认授权结果"
                                     }
                                 },
                             )

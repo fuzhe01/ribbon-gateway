@@ -99,8 +99,23 @@ class AccountStore(
                 kotlinx.coroutines.runBlocking { ch.credits(acc) }
             }.getOrNull()
             writeCreditResult(acc, info, reportError = !silent)
+            refreshCheckinStatusIfSupported(acc)
             mainHandler.post { onDone(info) }
         }.start()
+    }
+
+    /** 额度刷新顺带查一次只读签到状态；渠道没提供只读接口就跳过，不发领取请求。 */
+    private fun refreshCheckinStatusIfSupported(acc: Account) {
+        val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) ?: return
+        if (!ch.supportsCheckin) return
+        val status = when (ch) {
+            com.ribbon.gateway.channel.impl.OfficeAceChannel -> runCatching {
+                kotlinx.coroutines.runBlocking { ch.checkinStatus(acc) }
+            }.getOrNull()
+            else -> null
+        } ?: return
+        val latest = pool.get(acc.provider, acc.uid) ?: acc
+        pool.put(latest.copy(checkinInfo = status))
     }
 
     /** 额度查询结果写回账号：成功写标量 + 快照并清错误，失败落 failed 快照。 */

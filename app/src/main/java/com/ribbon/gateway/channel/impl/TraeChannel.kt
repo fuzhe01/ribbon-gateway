@@ -514,12 +514,14 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /**
      * 积分余额。
      *
-     * 端点：GET /trae/api/v2/pay/ide_user_ent_usage
-     * 用 SOLO 头（Cloud-IDE-JWT）认证。
+     * 端点：POST /trae/api/v2/pay/ide_user_ent_usage（市场端头）。
+     * 判据是 user_entitlement_pack_list：缺数组或空数组 = 查不到；
+     * total_balance 缺失不判失败，按各包剩余量求和。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val url = UG_HOST + EP_CREDITS
         val uid = account.uid.ifEmpty { account.extra.optString("uid") }
+        if (uid.isEmpty()) return@withContext null
         val headers = checkinHeaders(uid, account.accessToken)
         // POST 且必须带 body，GET 回 404
         val body = JSONObject()
@@ -536,51 +538,63 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val text = resp.body?.string().orEmpty()
             val code = resp.code
             resp.close()
-            if (code !in 200..299) return@withContext null
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            // 业务码在顶层 code，0 = 成功
-            if (o.optInt("code", -1) != 0) return@withContext null
-
-            // 响应字段：total_balance / balance_summary / usage_summary(consumed_amount,
-            // total_amount) / user_entitlement_pack_list
-            val total = o.optDouble("total_balance", -1.0)
-            if (total < 0) return@withContext null
-
-            val used = o.optJSONObject("usage_summary")?.optDouble("consumed_amount", 0.0) ?: 0.0
-            val cap = o.optJSONObject("usage_summary")?.optDouble("total_amount", 0.0) ?: 0.0
-
-            val packages = mutableListOf<CreditPackage>()
-            packages.add(
-                CreditPackage(
-                    name = "账户余额",
-                    remaining = total,
-                    total = if (cap > 0) cap else total + used,
-                    used = used,
-                    unit = "credit",
-                )
-            )
-            // 权益包：额度在 entitlement_base_info.quota.credits_limit，已用在本项 usage.credits_amount
-            o.optJSONArray("user_entitlement_pack_list")?.let { arr ->
-                for (i in 0 until arr.length()) {
-                    val item = arr.optJSONObject(i) ?: continue
-                    val base = item.optJSONObject("entitlement_base_info") ?: continue
-                    val limit = base.optJSONObject("quota")?.optDouble("credits_limit", 0.0) ?: 0.0
-                    if (limit <= 0) continue
-                    val pkgUsed = item.optJSONObject("usage")?.optDouble("credits_amount", 0.0) ?: 0.0
-                    val name = base.optString("display_desc")
-                        .ifEmpty { item.optString("display_desc") }
-                        .ifEmpty { "资源包" }
-                    packages.add(
-                        CreditPackage(
-                            name = name,
-                            remaining = (limit - pkgUsed).coerceAtLeast(0.0),
-                            total = limit,
-                            used = pkgUsed,
-                            unit = "credit",
-                        )
-                    )
-                }
+            if (code !in 200..299) {
+                RLog.w("TRAE", "额度查询 HTTP $code ${text.take(120)}")
+                return@withContext null
             }
+            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+            // 业务码在顶层 code，0 = 成功；数字与字符串形态都认
+            val bizRaw = o.opt("code")
+            val biz = when (bizRaw) {
+                is Number -> bizRaw.toInt()
+                is String -> bizRaw.trim().toIntOrNull() ?: -1
+                null -> 0
+                else -> -1
+            }
+            if (biz != 0) {
+                RLog.w("TRAE", "额度查询业务码 $biz ${o.optString("message").take(80)}")
+                return@withContext null
+            }
+
+            val arr = o.optJSONArray("user_entitlement_pack_list")
+            if (arr == null || arr.length() == 0) {
+                RLog.w("TRAE", "额度响应缺少 user_entitlement_pack_list")
+                return@withContext null
+            }
+            val now = TimeSource.millis()
+            val packages = mutableListOf<CreditPackage>()
+            var remainSum = 0.0
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val base = item.optJSONObject("entitlement_base_info") ?: continue
+                val limit = base.optJSONObject("quota")?.optDouble("credits_limit", 0.0) ?: 0.0
+                if (limit <= 0) continue
+                // expire_time 秒级；已过期包不计
+                val expireSec = item.optLong("expire_time", 0L)
+                if (expireSec > 0 && expireSec * 1000 <= now) continue
+                val pkgUsed = item.optJSONObject("usage")?.optDouble("credits_amount", 0.0) ?: 0.0
+                val remain = (limit - pkgUsed).coerceAtLeast(0.0)
+                val name = base.optString("display_desc")
+                    .ifEmpty { item.optString("display_desc") }
+                    .ifEmpty { "资源包" }
+                packages.add(
+                    CreditPackage(
+                        name = name,
+                        remaining = remain,
+                        total = limit,
+                        used = pkgUsed,
+                        unit = "credit",
+                    )
+                )
+                remainSum += remain
+            }
+            if (packages.isEmpty()) {
+                RLog.w("TRAE", "额度响应里没有可用的额度包")
+                return@withContext null
+            }
+            // total_balance 有就用，没有按各包剩余求和
+            val total = o.optDouble("total_balance", -1.0)
+                .takeIf { it >= 0 } ?: remainSum
             Credits(total = total, unit = "credit", packages = packages)
         } catch (e: Exception) {
             RLog.e("TRAE", "查询积分失败", e)
@@ -696,7 +710,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             put("X-Lscbd-Aid", "787976")
             put("X-Lscbd-Platform", "windows")
             put("App-Version", IDE_VERSION)
-            put("X-Tt-Trace-Id", "00-${randomHex(16)}-01")
+            put("X-Tt-Trace-Id", "00-${randomHex(32)}-01")
             put("Vscode-Sessionid", deriveSessionId(uid))
             put("X-Request-Id", uuidV4())
             put("Sec-Fetch-Dest", "empty")

@@ -420,7 +420,7 @@ internal fun infoLineOf(acc: Account, now: Long): String {
     if (ch?.supportsCheckin == true && (ci != null || ch.checkinActivityScoped)) {
         // 活动制渠道未下发活动时不显示签到文案；状态文案统一走 CheckinStatus.displayText()
         val streak = when {
-            ci == null -> "签到状态获取失败"
+            ci == null -> "签到状态未知"
             !ci.active && ch.checkinActivityScoped -> ""
             else -> ci.displayText()
         }
