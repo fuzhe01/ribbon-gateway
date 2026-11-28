@@ -1999,10 +1999,6 @@ class WebLoginActivity : android.app.Activity() {
                 "copilot.tencent.com", "www.workbuddy.cn", "www.codebuddy.cn",
                 "workbuddy.cn", "codebuddy.cn", "tencent.com",
             ),
-            // Cline：官网 cline.bot，接口 api.cline.bot
-            "cline.bot" to listOf(
-                "api.cline.bot", "app.cline.bot", "cline.bot", "www.cline.bot",
-            ),
             // MiniMax：国内 minimax.cn / minimaxi.com 两套域
             "minimax.cn" to listOf(
                 "account.minimax.cn", "agent.minimax.cn", "minimax.cn",
@@ -2028,11 +2024,6 @@ class WebLoginActivity : android.app.Activity() {
             "autoglm.ai" to listOf(
                 "autoglm.ai", "www.autoglm.ai", "autoglm-api.autoglm.ai",
                 "open.bigmodel.cn", "bigmodel.cn", "zhipuai.cn",
-            ),
-            // 有道：LobsterAI 登录页与业务接口都在 youdao 域
-            "lobsterai.com" to listOf(
-                "lobsterai.youdao.com", "lobsterai-server.youdao.com",
-                "www.lobsterai.youdao.com",
             ),
             // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
             "xiaohuanxiong.com" to listOf(
