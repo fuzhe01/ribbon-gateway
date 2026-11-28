@@ -125,12 +125,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     /** 阿里云滑块验证码参数，发码前由界面写入。 */
     @Volatile
-    var captchaParam: String = ""
+    var captchaParamValue: String = ""
 
     override val requiresCaptcha: Boolean get() = true
 
     override fun setCaptchaParam(param: String) {
-        captchaParam = param
+        captchaParamValue = param
     }
 
     /** 各任务的满额积分。上游不返回，按旧项目默认值。 */
@@ -295,7 +295,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     /** 发送短信验证码。上游要滑块参数，空串会被判 100006。 */
     override suspend fun sendCode(phone: String): Unit = withContext(Dispatchers.IO) {
         val body = JSONObject()
-            .put("captcha_param", captchaParam)
+            .put("captcha_param", captchaParamValue)
             .put("nation_code", "86")
             .put("phone", encryptPhone(phone))
             .toString()
