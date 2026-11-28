@@ -123,9 +123,25 @@ object BuddyLogin {
             Http.client.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    return Start.Fail("HTTP ${resp.code}：${text.take(120)}")
+                    // 非 2xx 时透出业务码与消息，指导下一步
+                    val o = runCatching { JSONObject(text) }.getOrNull()
+                    val biz = o?.optInt("code", -1) ?: -1
+                    val msg = o?.optString("msg").orEmpty()
+                        .ifEmpty { o?.optString("message").orEmpty() }
+                    return Start.Fail(
+                        "获取授权地址失败 HTTP ${resp.code}" +
+                            (if (biz >= 0) " code=$biz" else "") +
+                            (if (msg.isNotEmpty()) "：$msg" else "，请检查网络后重试")
+                    )
                 }
-                val data = JSONObject(text).optJSONObject("data")
+                val root = runCatching { JSONObject(text) }.getOrNull()
+                    ?: return Start.Fail("上游响应不是 JSON，请稍后重试")
+                val biz = root.optInt("code", 0)
+                if (biz != 0) {
+                    val msg = root.optString("msg").ifEmpty { root.optString("message") }
+                    return Start.Fail("获取授权地址被拒 code=$biz $msg".trim())
+                }
+                val data = root.optJSONObject("data")
                     ?: return Start.Fail("响应缺少 data")
                 val state = data.optString("state")
                 val authUrl = data.optString("authUrl")
@@ -309,12 +325,14 @@ object BuddyLogin {
     private fun platformOf(provider: String): String =
         PLATFORM_BY_PROVIDER[provider] ?: PLATFORM_DEFAULT
 
-    /** 按 provider 取 User-Agent，表里没有用兜底值。 */
+    /** 按 provider 取 User-Agent，与渠道调参页同源。 */
     private fun userAgentOf(provider: String): String =
-        UA_BY_PROVIDER[provider] ?: UA_DEFAULT
+        ChannelTuning.str(provider, ChannelTuning.K_UA,
+            UA_BY_PROVIDER[provider] ?: UA_DEFAULT)
 
     private fun endpointOf(provider: String): String =
-        ChannelTuning.str(provider, ChannelTuning.K_HOST, ENDPOINT_DEFAULT)
+        ChannelTuning.str(provider, ChannelTuning.K_HOST,
+            ENDPOINT_BY_PROVIDER[provider] ?: ENDPOINT_DEFAULT)
 
     private fun domainOf(provider: String): String = runCatching {
         java.net.URI(endpointOf(provider)).host.orEmpty()

@@ -583,20 +583,21 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         if (merged.isEmpty()) return null
         val cap = CookieCredential.split(merged)
 
+        // 依次扫三段里的 JWT，跳过访客态与无用户标识的票
         var jwt = ""
         if (cap.requests.isNotEmpty()) {
-            JWT.find(cap.requests)?.let { jwt = it.value }
+            jwt = firstUsableJwt(cap.requests)
         }
         if (jwt.isEmpty()) {
             for (line in cap.storage.split("\n")) {
                 val v = line.substringAfter("=", "").trim()
                 if (v.isEmpty()) continue
-                if (isJwt(v)) {
+                if (isJwt(v) && isUserJwt(v)) {
                     jwt = v
                     break
                 }
                 if (v.startsWith("{") && v.contains("eyJ")) {
-                    JWT.find(v)?.let { jwt = it.value }
+                    jwt = firstUsableJwt(v)
                     if (jwt.isNotEmpty()) break
                 }
             }
@@ -604,7 +605,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         if (jwt.isEmpty()) {
             for (kv in cap.cookie.split(";")) {
                 val v = kv.substringAfter("=", "").trim()
-                if (isJwt(v)) {
+                if (isJwt(v) && isUserJwt(v)) {
                     jwt = v
                     break
                 }
@@ -627,6 +628,35 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             expiresAtMs = jwtExpiresAt(jwt),
         )
     }
+
+    /** 文本里第一个可用的用户 JWT；没有返回空串。 */
+    private fun firstUsableJwt(text: String): String {
+        for (m in JWT.findAll(text)) {
+            if (isUserJwt(m.value)) return m.value
+        }
+        return ""
+    }
+
+    /** 用户态 JWT：有 user_id/sub，且不是访客票、未过期。 */
+    private fun isUserJwt(jwt: String): Boolean {
+        val payload = jwtPayloadOf(jwt) ?: return false
+        if (payload.optString("owner_type") == "visitors") return false
+        val uid = payload.optString("user_id").ifEmpty { payload.optString("sub") }
+        if (uid.isEmpty()) return false
+        val exp = payload.optLong("exp", 0L)
+        if (exp > 0 && exp * 1000L <= System.currentTimeMillis()) return false
+        return true
+    }
+
+    /** JWT payload JSON；解析失败返回 null。 */
+    private fun jwtPayloadOf(jwt: String): JSONObject? = runCatching {
+        val parts = jwt.split(".")
+        if (parts.size < 2) return null
+        val p = parts[1]
+        val padded = p + "=".repeat((4 - p.length % 4) % 4)
+        JSONObject(String(android.util.Base64.decode(
+            padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)))
+    }.getOrNull()
 
     /** 三段都是 JWT 形状才算。 */
     private fun isJwt(s: String): Boolean {
@@ -659,10 +689,13 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         waitForCallback = false,
     )
 
-    /** 捕获体换账号。 */
+    /** 捕获体换账号。换不到用户态 JWT 时抛出可指导重试的原因。 */
     override suspend fun complete(payload: String?): Account? {
         val raw = payload.orEmpty()
-        if (raw.isEmpty()) return null
+        if (raw.isEmpty()) {
+            throw IllegalStateException("没有拿到网页登录态，请在授权页完成登录后再试")
+        }
         return loginFromCookie(raw, "")
+            ?: throw IllegalStateException("网页里还没有登录成功的凭据（访客态不算），请完成登录后重试")
     }
 }

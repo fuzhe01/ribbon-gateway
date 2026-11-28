@@ -44,6 +44,7 @@ fun StLoginDialog(
                 channel = channel,
                 url = browserUrl,
                 useOAuthCallback = false,
+                cookieValidator = oauthCookieValidator(channel),
                 onResult = { result ->
                     if (result != null) {
                         scope.launch {
@@ -51,6 +52,12 @@ fun StLoginDialog(
                             if (account != null) {
                                 saveAccount(context, account)
                                 onDone()
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    channel.displayName + " 登录失败：网页登录态换不到凭据，请确认已登录后重试",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
                             }
                         }
                     }
@@ -121,6 +128,7 @@ fun StLoginDialog(
                 channel = channel,
                 url = url,
                 useOAuthCallback = false,
+                cookieValidator = oauthCookieValidator(channel),
                 onResult = { result ->
                     if (result != null) {
                         scope.launch {
@@ -128,6 +136,12 @@ fun StLoginDialog(
                             if (account != null) {
                                 saveAccount(context, account)
                                 onDone()
+                            } else {
+                                android.widget.Toast.makeText(
+                                    context,
+                                    channel.displayName + " 登录失败：网页登录态换不到凭据，请确认已登录后重试",
+                                    android.widget.Toast.LENGTH_LONG,
+                                ).show()
                             }
                         }
                     }
@@ -144,58 +158,110 @@ fun StLoginDialog(
                 androidx.compose.runtime.mutableStateOf<
                     com.ribbon.gateway.channel.auth.OAuthStart?>(null)
             }
-            var failed by remember(channel.id) { androidx.compose.runtime.mutableStateOf(false) }
-            var busy by remember(channel.id) { androidx.compose.runtime.mutableStateOf(false) }
+            var startError by remember(channel.id) { mutableStateOf("") }
+            var finishError by remember(channel.id) { mutableStateOf("") }
+            var busy by remember(channel.id) { mutableStateOf(false) }
+            // 换票失败过一次后，关窗直接关闭，不再触发第二次换票
+            var finishTried by remember(channel.id) { mutableStateOf(false) }
 
-            /** 换票。payload 为空表示 poll 型，由渠道自己轮询。 */
+            /** 换票。payload 为空表示 poll 型，由渠道自己轮询。失败原因显示在面板里。 */
             fun finish(payload: String?) {
                 val p = proto ?: return
                 if (busy) return
                 busy = true
+                finishTried = true
+                finishError = ""
                 scope.launch {
-                    val account = runCatching { p.complete(payload) }.getOrNull()
+                    val result = runCatching { p.complete(payload) }
                     busy = false
+                    val account = result.getOrNull()
                     if (account != null) {
                         saveAccount(context, account)
                         onDone()
+                    } else {
+                        val err = result.exceptionOrNull()
+                        finishError = err?.message?.takeIf { it.isNotBlank() }
+                            ?: "没有拿到登录凭据，请确认已在网页完成登录后重试"
                     }
                 }
             }
 
             LaunchedEffect(channel.id) {
                 if (proto == null) {
-                    failed = true
+                    startError = channel.displayName + " 未实现授权登录协议"
                     return@LaunchedEffect
                 }
-                start = runCatching { proto.start() }.getOrNull()
-                if (start == null) failed = true
+                val result = runCatching { proto.start() }
+                start = result.getOrNull()
+                if (start == null) {
+                    startError = result.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }
+                        ?: "启动授权失败，请重试"
+                }
             }
 
-            if (failed) {
-                LaunchedEffect(Unit) {
-                    android.widget.Toast.makeText(
-                        context,
-                        channel.displayName + " 的授权流程还没接上",
-                        android.widget.Toast.LENGTH_LONG,
-                    ).show()
-                    onDismiss()
+            val s = start
+            when {
+                startError.isNotEmpty() -> {
+                    // 启动失败：Toast 具体原因后关窗，用户可重新点登录
+                    LaunchedEffect(startError) {
+                        android.widget.Toast.makeText(
+                            context,
+                            channel.displayName + " 登录失败：" + startError,
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                        onDismiss()
+                    }
                 }
-            } else {
-                val s = start
-                if (s == null) {
-                    BusyLoginPanel(channel.displayName, "正在准备授权…")
-                } else BrowserLoginPanel(
+                s == null -> BusyLoginPanel(
+                    title = "登录 " + loginTitleOf(channel),
+                    status = "正在准备授权…",
+                    onDismiss = onDismiss,
+                )
+                else -> BrowserLoginPanel(
                     channel = channel,
                     url = s.authUrl,
                     useOAuthCallback = s.waitForCallback,
                     callbackPrefix = s.callbackPrefix,
+                    // cookie 捕获先经渠道真实换票校验，访客态不交付
+                    cookieValidator = oauthCookieValidator(channel),
+                    busy = busy,
+                    errorText = finishError,
                     onResult = { result -> finish(result) },
                     onDismiss = {
-                        // poll 型渠道没有回调 URL，关页时必须换票
-                        if (!s.waitForCallback) finish(null)
+                        // poll 型渠道没有回调 URL，关页时必须换票；换票中不许关。
+                        // cookie 捕获型（实现了 CookieLoginChannel）交付走 onResult，
+                        // 关页只关窗，complete(null) 对它们只会失败。
+                        if (busy) return@BrowserLoginPanel
+                        val cookieCapture = com.ribbon.gateway.channel.auth
+                            .CookieLoginChannel.of(channel) != null
+                        if (!s.waitForCallback && !cookieCapture && !finishTried) {
+                            finish(null)
+                        } else {
+                            onDismiss()
+                        }
                     },
                 )
             }
+        }
+    }
+}
+
+/** 弹窗标题：产品名 + 厂商/区服，同产品两区服靠它区分。 */
+private fun loginTitleOf(channel: Channel): String =
+    if (channel.vendor.isBlank()) channel.displayName
+    else channel.displayName + " · " + channel.vendor
+
+/**
+ * OAUTH cookie 捕获的换票校验器。
+ *
+ * 实现了 CookieLoginChannel 的渠道用 loginFromCookie 真换票，换不到账号不交付；
+ * 其余 poll 型渠道（complete 内部轮询）不做 cookie 校验，返回 null。
+ */
+private fun oauthCookieValidator(channel: Channel): ((String) -> Boolean)? {
+    val impl = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) ?: return null
+    return { raw ->
+        kotlinx.coroutines.runBlocking {
+            runCatching { impl.loginFromCookie(raw, channel.displayName) }.getOrNull() != null
         }
     }
 }
@@ -205,31 +271,24 @@ private fun loginUrlOf(channel: Channel): String {
     val domain = when (channel.id) {
         "trae" -> "https://www.trae.cn"
         "doubao" -> "https://www.doubao.com/chat/"
-        "gemini" -> "https://antigravity.dev"
-        "workbuddy" -> "https://www.workbuddy.ai"
         "buddy" -> "https://copilot.tencent.com"
         "loomy" -> "https://loomyad.xunfei.cn"
         "raccoon" -> "https://xiaohuanxiong.com"
         "qoder" -> "https://qoder.com"
         "qodercn" -> "https://qoder.com.cn"
         "magicrew" -> "https://letsmagic.cn"
-        "magicrew-intl" -> "https://magicrew.ai"
         "monkeycode" -> "https://monkeycode-ai.com/login"
-        "monkeycode-intl" -> "https://monkeycode-ai.net/login"
-        "accio" -> "https://www.accio-ai.com"
         "astudio" -> "https://agent.xfyun.cn"
         "marvis" -> "https://yybadaccess.3g.qq.com"
         "codearts" -> "https://www.huaweicloud.com/codearts"
         "autoclaw" -> "https://autoglm.ai"
         "autoclaw-cn" -> "https://autoglm.cn"
-        "cline" -> "https://api.cline.bot"
         "minimax" -> "https://www.minimaxi.com"
         "zcode" -> "https://zcode.z.ai"
         "dumate" -> "https://dumate.baidu.com"
         "xfyun" -> "https://agent.xfyun.cn/xingchen-studio"
         "meoo" -> "https://meoo.com"
         "qwen_office" -> "https://qwenwork.cn"
-        "lobsterai" -> "https://lobsterai.youdao.com/portal"
         else -> ""
     }
     // vendor 是中文，不能拼域名

@@ -292,8 +292,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             iv + enc, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
     }
 
-    /** 发送短信验证码。上游要滑块参数，空串会被判 100006。 */
+    /** 发送短信验证码。报文对齐参考项目 pack.js:49160（captcha_param + nation_code + 加密手机号）。 */
     override suspend fun sendCode(phone: String): Unit = withContext(Dispatchers.IO) {
+        // 空滑块结果前置拦截，不发必失败的请求
+        if (captchaParamValue.isBlank()) {
+            error("请先完成滑块验证并填入结果，再发送验证码")
+        }
         val body = JSONObject()
             .put("captcha_param", captchaParamValue)
             .put("nation_code", "86")
@@ -308,11 +312,21 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val text = resp.body?.string().orEmpty()
         val httpCode = resp.code
         resp.close()
-        if (httpCode !in 200..299) error("发送失败 HTTP $httpCode")
-        val o = runCatching { JSONObject(text) }.getOrNull() ?: error("响应不是 JSON")
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        if (httpCode !in 200..299) {
+            // 非 2xx 也读响应体业务码与消息
+            val biz = o?.optInt("code", -1) ?: -1
+            val msg = o?.optString("message").orEmpty()
+            error(when {
+                biz == 100006 -> "滑块验证校验失败，请重新完成滑块验证"
+                msg.isNotEmpty() -> "发送失败：$msg（HTTP $httpCode）"
+                else -> "发送失败 HTTP $httpCode，请稍后重试"
+            })
+        }
+        if (o == null) error("响应不是 JSON")
         val biz = o.optInt("code", -1)
         if (biz != 0) {
-            error(if (biz == 100006) "图形验证码校验失败，请重新完成滑块验证"
+            error(if (biz == 100006) "滑块验证校验失败，请重新完成滑块验证"
                   else o.optString("message").ifEmpty { "发送失败 code=$biz" })
         }
     }
@@ -336,8 +350,18 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             .mapNotNull { it.substringBefore(';').takeIf { c -> c.contains('=') } }
             .filterNot { it.startsWith("INGRESSCOOKIE=", ignoreCase = true) }
         resp.close()
-        if (httpCode !in 200..299) error("登录失败 HTTP $httpCode")
-        val o = runCatching { JSONObject(text) }.getOrNull() ?: error("响应不是 JSON")
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        if (httpCode !in 200..299) {
+            // 非 2xx 也读响应体业务码与消息
+            val biz = o?.optInt("code", -1) ?: -1
+            val msg = o?.optString("message").orEmpty()
+            error(when {
+                biz == 200003 -> "登录态已过期，请重新登录"
+                msg.isNotEmpty() -> "登录失败：$msg（HTTP $httpCode）"
+                else -> "登录失败 HTTP $httpCode，请稍后重试"
+            })
+        }
+        if (o == null) error("响应不是 JSON")
         val biz = o.optInt("code", -1)
         if (biz != 0) {
             error(o.optString("message").ifEmpty { "登录失败 code=$biz" })

@@ -34,6 +34,11 @@ private fun hostOf(url: String): String = runCatching {
  * 而且格式各渠道不同，界面上做一堆粘贴框比直接登录更乱。
  */
 
+/** 弹窗标题：产品名 + 厂商/区服，同产品两区服靠它区分。 */
+private fun loginTitleOf(channel: Channel): String =
+    if (channel.vendor.isBlank()) channel.displayName
+    else channel.displayName + " · " + channel.vendor
+
 /**
  * 浏览器登录面板。
  *
@@ -49,16 +54,29 @@ fun BrowserLoginPanel(
     useOAuthCallback: Boolean = false,
     /** 回调前缀。OAuth loopback 用渠道自己的地址，其余用 ribbon://login。 */
     callbackPrefix: String = "ribbon://login",
+    /** cookie 捕获的换票校验；返回 false 表示还没登录成功，页面保持打开。 */
+    cookieValidator: ((String) -> Boolean)? = null,
+    /** 换票进行中（complete 轮询期间为 true），期间不允许关窗触发第二次换票。 */
+    busy: Boolean = false,
+    /** 换票失败原因，显示在面板里供重试。 */
+    errorText: String = "",
 ) {
     var status by remember { mutableStateOf("正在打开内置浏览器…") }
     val context = LocalContext.current
 
     AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("登录 ${channel.displayName}") },
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("登录 ${loginTitleOf(channel)}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(status, style = MaterialTheme.typography.bodyMedium)
+                if (errorText.isNotEmpty()) {
+                    Text(
+                        errorText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 Button(
                     onClick = {
                         val activity = context as? Activity
@@ -75,7 +93,7 @@ fun BrowserLoginPanel(
                                 callbackPrefix = callbackPrefix,
                                 onResult = { result ->
                                     if (result != null) {
-                                        status = "登录成功"
+                                        status = "正在完成登录…"
                                         onResult(result)
                                     } else {
                                         status = "未拿到凭据，请重试"
@@ -89,9 +107,10 @@ fun BrowserLoginPanel(
                                 title = channel.displayName,
                                 cookieDomain = com.ribbon.gateway.channel.auth.CookieCredential
                                     .cookieDomainOf(channel.id).ifEmpty { hostOf(url) },
+                                validator = cookieValidator,
                                 onCaptured = { result ->
                                     if (result != null && result.isNotEmpty()) {
-                                        status = "已获取登录凭据"
+                                        status = "正在确认登录状态…"
                                         onResult(result)
                                     } else {
                                         status = "未拿到凭据，请确认已登录后重试"
@@ -100,12 +119,13 @@ fun BrowserLoginPanel(
                             )
                         }
                     },
+                    enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text("打开浏览器") }
+                ) { Text(if (busy) "正在完成登录…" else "打开浏览器") }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") }
         },
     )
 }
@@ -138,7 +158,7 @@ fun SmsLoginPanel(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("手机号登录 ${channel.displayName}") },
+        title = { Text("手机号登录 ${loginTitleOf(channel)}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // 手机号输入
@@ -173,8 +193,10 @@ fun SmsLoginPanel(
                     OutlinedTextField(
                         value = captcha,
                         onValueChange = { captcha = it; onCaptcha(it) },
-                        label = { Text("图形验证码结果") },
-                        singleLine = true,
+                        label = { Text("滑块验证结果（captcha_param）") },
+                        supportingText = {
+                            Text("在官网登录页完成滑块验证后，把验证结果参数粘贴到这里")
+                        },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -183,6 +205,11 @@ fun SmsLoginPanel(
                     Button(
                         onClick = {
                             if (sending) return@Button
+                            if (requiresCaptcha && captcha.isBlank()) {
+                                status = "请先完成滑块验证并填入结果"
+                                statusBad = true
+                                return@Button
+                            }
                             sending = true
                             status = "正在发送…"
                             statusBad = false
@@ -193,7 +220,8 @@ fun SmsLoginPanel(
                                 sending = false
                             }
                         },
-                        enabled = phone.length >= 11 && !sending,
+                        enabled = phone.length >= 11 && !sending &&
+                            (!requiresCaptcha || captcha.isNotBlank()),
                     ) { Text(if (sending) "发送中…" else "发送验证码") }
                     // 提交
                     Button(
@@ -270,7 +298,7 @@ fun DeviceCodeLoginPanel(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("设备码登录 ${channel.displayName}") },
+        title = { Text("设备码登录 ${loginTitleOf(channel)}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 // 设备码显示
@@ -345,14 +373,16 @@ fun DeviceCodeLoginPanel(
 }
 
 /**
- * 等待提示面板。授权地址还没拿到时显示。
+ * 等待提示面板。授权地址还没拿到时显示，可关闭。
  */
 @Composable
-fun BusyLoginPanel(title: String, status: String) {
+fun BusyLoginPanel(title: String, status: String, onDismiss: () -> Unit = {}) {
     AlertDialog(
-        onDismissRequest = {},
+        onDismissRequest = onDismiss,
         title = { Text(title) },
         text = { Text(status, style = MaterialTheme.typography.bodyMedium) },
-        confirmButton = {},
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
     )
 }
