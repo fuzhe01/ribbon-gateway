@@ -51,10 +51,10 @@ internal data class ChannelStats(
  *
  * **`usable` 的口径**：`isAvailable && pool.isCredentialUsable`，与网关真实可达性一致。
  * 只算 `isAvailable` 会把「续期被隔离 / AT 已过期 / 空 token」的号也算成可用，
- * 而网关 GatewayServer:1424 会把它们全部挡掉 —— 界面数字会比实际能用的多。
+ * 而网关会把它们全部挡掉 —— 界面数字会比实际能用的多。
  *
- * 同一个口径的其它四处（2026-11-25 现查）：GatewayServer /health:436、/status:505、
- * FloatingService:594、ConsolePage:144。改这里时那四处要一起看。
+ * 同一个口径的其它使用处：GatewayServer /health、/status、
+ * FloatingService、ConsolePage。改这里时那几处要一起看。
  *
  * [pool] 收的是账号池接口而不是 AccountStore：本函数是 Compose 之外的纯函数，
  * 传接口便于测试替身，也避免 UI 层直接依赖具体实现。
@@ -179,8 +179,7 @@ internal fun ChannelCard(
                 )
             }
             // 熔断标识：熔断器按「渠道」和「渠道/模型」两级计，不按账号计，
-            // 所以账号卡片上不会有它——用户实测反馈「熔断了但卡片没任何标识」。
-            // 这里在渠道卡片上把 OPEN/HALF_OPEN 显式标出来。
+            // 所以账号卡片上不会有它。这里在渠道卡片上把 OPEN/HALF_OPEN 显式标出来。
             val breakerOpen = remember(channel.id) {
                 com.ribbon.gateway.data.Breakers.default.snapshot().any { (k, st, _) ->
                     st != com.ribbon.gateway.data.BreakerState.CLOSED &&
@@ -262,7 +261,7 @@ internal data class StatusView(val text: String, val tone: ChTone)
 /**
  * 凭据是否已死（只能重新登录）。
  *
- * 判定只读结构化结果，不解析上游文案（AGENTS.md 第十一节规则 1）：
+ * 判定只读结构化结果，不解析上游文案：
  * 1. [Account.authInvalid] 是网关已下的硬判定，权威，短路返回；
  * 2. 否则读 [Account.lastErrorKind]，只认 AuthInvalid；
  * 3. 都没有就是「没判定过」——返回 false，界面显示「正常」是**没判断过**，不是判断为正常。
@@ -332,7 +331,7 @@ internal fun failureReason(acc: Account, now: Long): String {
         }
     }
     val dead = isCredentialDead(acc, now)
-    // 渠道能力读能力标记，不写死 id（AGENTS.md 第十一节规则 3）。
+    // 渠道能力读能力标记，不写死 id。
     val canRefresh = channelSupportsRefresh(acc.provider)
     val reason = if (dead) {
         if (canRefresh) "登录已过期，请回本渠道重新登录这个号"
@@ -348,16 +347,10 @@ internal fun failureReason(acc: Account, now: Long): String {
 
 internal data class CreditView(val value: String, val note: String, val tone: ChTone)
 
-// 【creditAgoText 已删除 · 2026-11-27】唯一读者是 creditOf 里的 Marvis 估算分支，
-// 该分支随 Marvis 渠道一起移除，函数成了零调用死代码。
-
 internal fun creditOf(acc: Account, now: Long): CreditView {
     val d = acc.creditDetail
-    // 【Marvis 估算分支已删除 · 2026-11-27】
-    // 原先这里对 marvis 特判：读 acc.credits（本地扣减后的估算值）而不是 creditDetail
-    // （上游实测快照），并标注「估算 · 上次实测 X」。Marvis 渠道整体移除后该分支恒不命中，
-    // 且本地扣减入口（deductTokensOnSuccess）也已一并删除 —— 现在所有渠道的 credits
-    // 都只在上游实测时更新，直接展示 creditDetail 即可，不存在「估算值」这种状态。
+    // 所有渠道的 credits 都只在上游实测时更新，直接展示 creditDetail，
+    // 不存在本地扣减的「估算值」状态。
     // total < 0 是「未知」哨兵（CreditSummary 默认 -1.0），不当余额显示。
     if (d != null && d.total >= 0) {
         val usable = d.packages.filter { it.remaining > 0 }
@@ -380,7 +373,7 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
             poolLeft > 0 -> "本期额度已用尽"
             else -> "额度已用尽"
         }
-        // 2026-11-26 用户裁决：删「· 实测于 N 分钟前」尾巴 —— 每张卡都挂同一句，是噪音。
+        // 不标「实测于 N 分钟前」：每张卡都挂同一句是噪音。
         // 套餐数/额度用尽这些状态词保留（那是用户要判断的），时间不标。
         return CreditView(
             value = chNum(d.total),
@@ -398,7 +391,7 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
                 tone = ChTone.NEUTRAL,
             )
         }
-        // 判定读 kind，原文 why 只用于展示（AGENTS.md 第十一节规则 1、2）。
+        // 判定读 kind，原文 why 只用于展示。
         val kind = com.ribbon.gateway.channel.ChannelErrorText.kindOf(acc.lastErrorKind)
         val credentialDead = isCredentialDead(acc, now)
         val value = when {

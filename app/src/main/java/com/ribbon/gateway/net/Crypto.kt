@@ -5,10 +5,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * 加密原语。
- *
- * 所有签名工具共用这两个函数 —— 每个渠道各写一遍 SHA-256 / HMAC-SHA256
- * 是旧项目（`ap-aggregator-open`）最常见的重复。
+ * 加密原语。所有签名工具共用这两个函数，渠道不各写一遍 SHA-256 / HMAC-SHA256。
  */
 object Crypto {
 

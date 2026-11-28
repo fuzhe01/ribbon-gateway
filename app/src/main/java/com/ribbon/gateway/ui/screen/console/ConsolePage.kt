@@ -143,7 +143,7 @@ class ConsolePage(
         // 积分进度条只统计「可用账号」：死账号（authInvalid）与停用账号移出后，
         // done / unqueried 的分母变小，进度条数字会跟着降 —— 这是口径修正，不是回归。
         // 与 AccountStore.totalCredits() / fetchAllCredits() 的 `enabled && !authInvalid`
-        // 保持同一口径，三处不能各算各的（AGENTS.md 第十一节规则 5）。
+        // 保持同一口径，三处用同一个过滤条件。
         val pointAccounts = accounts.filter {
             it.enabled && !it.authInvalid &&
                 ChannelRegistry.byId(it.provider)?.creditUnit == "积分"
@@ -163,16 +163,13 @@ class ConsolePage(
                 store.isCredentialUsable(it) &&
                 ChannelRegistry.byId(it.provider) != null
         }
-        // 旧项目用 AccountStore.Status.UNKNOWN 表示「还没探测过」。
-        // 新架构没有这个枚举：失败分类在 Account.lastErrorKind，
-        // 「从没探测过」等价于「没有任何错误分类且从没查到过额度」。
+        // 「从没探测过」的判定：失败分类在 Account.lastErrorKind，
+        // 没有任何错误分类且从没查到过额度 = 还没探测过。
         val allUnknown = accounts.isNotEmpty() &&
             accounts.all { it.lastErrorKind == null && it.creditsCheckedAtMs == 0L }
 
         // 今日维度唯一来源：DailyLogStore.rangeStats(1)。
-        // 与 LogsPage（StatCard）和 MorePage 用同一个入口，不在这里另算一套
-        // （AGENTS 第十一节规则 5：一个指标只能有一个判定入口）。
-        // 旧 GatewayService.todayRequests 那套内存计数已于 2026-11-26 整链删除：
+        // 与 LogsPage（StatCard）和 MorePage 用同一个入口，不在这里另算一套：
         // 双来源必然漂移，今日命中率/均耗时也只有 DayStats 有。
         val today = remember(now) { com.ribbon.gateway.data.DailyLogStore.rangeStats(1) }
 
@@ -439,8 +436,7 @@ private fun HeroCard(
             }
 
             if (creditsDone > 0) {
-                // 2026-11-26 用户裁决：积分旁只留「积分」二字，时间词/（部分）全删。
-                // 数字旁边挂「22 小时前（部分）」用户读不懂也不需要 —— 要刷新点下面的按钮。
+                // 积分旁只留「积分」二字，不挂时间词 —— 要刷新点下面的按钮。
                 Row(
                     Modifier.padding(top = tokens.gapLg),
                     verticalAlignment = Alignment.Bottom,
@@ -459,11 +455,9 @@ private fun HeroCard(
                         modifier = Modifier.padding(start = tokens.gapXs, bottom = tokens.gapXxs),
                     )
                 }
-                // 异常态副标题的文案来源。**正常态返回空串**：用户 2026-11-26 要求
-                // 「怎么加一堆文字啊。全部删掉」，删的是正常态那行「已统计 N 个账号」，
-                // 不是异常提示 —— 后者是用户要采取行动的（点 onShowMissing 看缺哪些号）。
-                // 上一批把这段定义整段删了、留下面的 if 还在用，CI 报 subBase 未定义；
-                // 这里是补回定义，不是新增行为。
+                // 异常态副标题的文案来源。**正常态返回空串**：
+                // 正常态不挂说明文字；异常提示保留 —— 那是用户要采取行动的
+                // （点 onShowMissing 看缺哪些号）。
                 val subBase = when {
                     unqueriedCount > 0 -> unqueriedCount.toString() + " 个账号余额未获取"
                     creditsTotal <= 0.0 -> "额度均已用尽"
@@ -497,9 +491,8 @@ private fun HeroCard(
             }
 
 
-            // tokens 余量行已删（用户 2026-11-26：「全部删掉」）：与「累计 token」卡片重复，
-            // 且一个数字配四行说明是文档不是界面。Marvis 的估算性质在渠道卡片（ChannelCards
-            // 的 creditOf「估算 · 上次实测 X」）里仍有标注，不丢信息。
+            // 不放 tokens 余量行：与「累计 token」卡片重复，
+            // 一个数字配四行说明是文档不是界面。
             if (!running && startError.isNotEmpty()) {
                 CcText(
                     text = gatewayErrorText(startError),
@@ -518,11 +511,10 @@ private fun HeroCard(
             //
             // 文案必须同时给「后果」和「恢复出口」：只说后果，用户知道要坏事却不知道怎么办。
             //
-            // 三个恢复点里，用户真正能主动做的只有两个（2026-11-25 现查）：
-            //   · 重启 App —— 走 load 成功路径（AccountStore 里 storageDegraded 置 false 的一处）
+            // 用户能主动触发的恢复点只有两个：
+            //   · 重启 App —— 走 load 成功路径（storageDegraded 置 false）
             //   · 登录/导入账号 —— 走 addAllResult 成功路径（另一处置 false）
-            // 第三处恢复点是续期成功但 recovery 未确认时才触发的内部 force 路径，
-            // 用户无法主动触发（refreshExpiringNow 零 UI 调用），所以不写进文案。
+            // 续期成功触发的内部 force 恢复路径用户无法主动触发，不写进文案。
             //
             // 两个动作都要给：只说重启，用户可能不想重启；只说导入，用户可能没新账号。
             //
@@ -644,9 +636,8 @@ private fun OverviewCard(
             )
             CcStatDivider(tokens)
             // 第三格放「今日请求」，标签直接写明「今日」；累计数降为同行小字。
-            // 原来这里放累计 3969 且标签只写「请求」，与下面「今日请求 1955」并排
-            // 却是两个口径 —— 用户圈图反馈的就是这处（AGENTS 第十节：同屏数字口径不自洽）。
-            // 今日数取 today.requests（DayStats）；旧 GatewayService 今日计数已删。
+            // 同屏数字口径必须自洽：不能一格累计、一格今日却都不标。
+            // 今日数取 today.requests（DayStats）。
             CcStatCell(
                 tokens = tokens,
                 value = today.requests.toString(),
@@ -656,7 +647,6 @@ private fun OverviewCard(
             CcStatDivider(tokens)
             // 第四格：缓存命中率，与第三格同为今日口径（today.tokensCached / today.tokensIn）。
             // label 不标「今日」—— 四格整体都是今日口径，只给一格标注反而暗示其余三格不是。
-            //（2026-11-26 曾改成「今日命中」，用户要求改回；那次「四格不再混」的理由不成立，已撤回）
             //
             // 分母是 tokensIn（输入）不是 tokensTotal（输入+输出）：缓存只可能命中输入，
             // 与累计侧 lifetimeCacheHitPercent 用 inTokens 同源。别按 tokensTotal 去「修」DailyStats。
@@ -685,8 +675,8 @@ private fun OverviewCard(
                 color = tokens.textTertiary,
                 maxLines = 1,
             )
-            // 2026-11-26 用户裁决：删「今日 N 请求 · 失败 · 均耗时」与「累计 N 请求 · 命中」两行。
-            // 四格已有今日请求/缓存命中，这两行是重复；要看明细去日志页统计视图。
+            // 不重复展示「今日 N 请求 · 失败 · 均耗时」「累计 N 请求 · 命中」：
+            // 四格已有今日请求/缓存命中；要看明细去日志页统计视图。
             if (authCount > 0) {
                 Row(
                     Modifier
@@ -1052,10 +1042,8 @@ private fun RecentCard(
             if (index > 0) {
                 CcDivider(tokens, Modifier.padding(vertical = tokens.gapXxs))
             }
-            // 三档与日志页共用同一判定（requestLevelOf），不在这里再实现一套
-            // （AGENTS 第十一节：一个状态只能有一个判定入口）。
-            // 原先 `if (r.ok) textTertiary else bad`：成功用弱化灰、失败全红，
-            // 客户端断开/排队超时这种非故障也显示成红色错误（与 LogsPage 同缺陷）。
+            // 三档与日志页共用同一判定（requestLevelOf），不在这里再实现一套。
+            // 客户端断开/排队超时这种非故障不能显示成红色错误。
             val level = com.ribbon.gateway.ui.screen.logs.requestLevelOf(
                 com.ribbon.gateway.ui.screen.logs.RequestLevelInput(
                     ok = r.ok,
@@ -1069,12 +1057,8 @@ private fun RecentCard(
                 ),
             )
             // 一行式：左 label（渠道 · 模型）+ 右 meta（耗时 · token）。
-            // 用户 2026-11-26 圈的旧版截图就是这个形态（「按照我圈出来的」）。
-            //
-            // 曾经改过「上下两行」「三行」「加组名」「加跳转」，用户逐条否掉，
-            // 恢复成这一版：label 用 weight(1f) 吃掉剩余宽度，meta 自然宽靠右。
-            // label 过长时按 Ellipsis 截**模型名尾部** —— 这是旧行为，用户接受
-            // （渠道名比模型名后缀更重要）。
+            // label 用 weight(1f) 吃掉剩余宽度，meta 自然宽靠右。
+            // label 过长时按 Ellipsis 截**模型名尾部**（渠道名比模型名后缀更重要）。
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1108,10 +1092,8 @@ private fun RecentCard(
 /**
  * 列表项右侧元信息：`5203ms · 198.5K tok`，失败时追加 `· 失败`。
  *
- * 用户 2026-11-26 圈的截图就是这个形态（耗时在前、token 在后，裸毫秒不缩写）。
- * 曾经改过 `formatDuration`（21.8s）、加过缓存命中率/首字节/耗时分段，
- * 用户逐条否掉（「怎么加一堆文字啊。全部删除」「要看详细肯定是去请求日志看」）——
- * 那些明细日志页详情已有（LogsPage:1212 usageLines / :996 耗时分段），列表不重复。
+ * 耗时在前、token 在后，裸毫秒不缩写。缓存命中率/首字节/耗时分段等明细
+ * 日志页详情已有，列表不重复。
  *
  * totalTokens 为 null 时省略 token 部分（不写「0 tok」：null 是上游没报）。
  */
@@ -1132,12 +1114,8 @@ private fun recentLabel(r: RequestRecord): String {
     val providerLabel = ChannelRegistry.byId(r.provider)?.displayName.orEmpty()
     val niceName = ModelCatalog.entryOf(r.provider, r.model)?.name?.takeIf { it.isNotEmpty() }
         ?: r.model
-    // 只显示「渠道 · 模型」。
-    //
-    // 曾经在开头加过「[组名]」前缀，2026-11-26 用户明确要求去掉
-    // （「还原最近请求，不加组名」「按照我圈出来的」）：
-    // 组名不属于列表项「找到这条」需要的字段（dev-gate G19 问题零，用户裁决）。
-    // 当初加它的理由是「跨组串台」——但用户真正要的是「能在日志里查」，不是在列表里看组名。
+    // 只显示「渠道 · 模型」，不加组名前缀：
+    // 组名不属于列表项「找到这条」需要的字段，跨组明细去日志里查。
     return if (providerLabel.isEmpty()) niceName else providerLabel + " · " + niceName
 }
 

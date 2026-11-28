@@ -49,7 +49,7 @@ object BuddyLogin {
     /** 上游「账号信息还没好」的业务码。 */
     private const val CODE_ACCOUNT_NOT_READY = 12151
 
-    /** 轮询总时长与间隔（对齐旧项目登录面板的 5 分钟等待）。 */
+    /** 轮询总时长与间隔：最多等 5 分钟。 */
     private const val POLL_DEADLINE_MS = 300_000L
     private const val POLL_INTERVAL_MS = 3_000L
 

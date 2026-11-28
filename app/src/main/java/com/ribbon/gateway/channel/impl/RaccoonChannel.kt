@@ -112,7 +112,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         captchaParamValue = param
     }
 
-    /** 各任务的满额积分。上游不返回，按旧项目默认值。 */
+    /** 各任务的满额积分。上游不返回，用固定默认值。 */
     private val TASK_POINTS = mapOf(
         "register_pack" to 3000,
         "desktop_login" to 3000,
@@ -480,39 +480,14 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     }
 
     /**
-     * 续期。
-     *
-     * 端点：`POST https://xiaohuanxiong.com/api/web/auth/v1/refresh`
-     *
-     * ## 实测结论（2026-11-27）
-     *
-     * `refresh_token` 字段里存的往往是**整串 cookie**：
-     * `registration_source=web; _c_WBKFRo=xxx; xhx_token=eyJ...`
-     *
-     * 把整串当 refresh_token 发会 `400 params_invalid_error`
-     * （"param token invalid format invalid"）。
-     *
-     * **真正的续期值是 accessToken**（它就等于 cookie 里的 `xhx_token`）。
-     * 用它请求能拿到 200，响应里有新的 access_token + refresh_token。
-     *
-     * 实测还发现：如果原 token 未过期，返回的 access_token 与原来**相同**，
-     * 但 refresh_token 会换成新的 JWT —— 说明这是「刷新」而非「重签」。
-     *
-     * ## Cookie 头
-     * refresh_token 含 `=` 说明是 cookie 串，那种情况下要同时发 `Cookie` 头 ——
-     * 上游的会话校验依赖它。
-     *
-     * 响应：`{code:0, data:{access_token | token, refresh_token}}`
-     * 注意 access_token 字段有两种名字，取到哪个用哪个。
+     * 续期：POST /api/web/auth/v1/refresh。
+     * 续期值取 cookie 里的 raccoon_refresh_token 键，缺失用 accessToken（= xhx_token）；
+     * 整串 cookie 当 token 发会 400 params_invalid_error。
+     * refreshToken 是 cookie 串（含 =）时同时发 Cookie 头。
+     * 响应 {code:0, data:{access_token|token, refresh_token}}；token 未过期时 access_token 不变、refresh_token 换新。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        // 实测（2026-11-27）：
-        // - refresh_token 字段里存的往往是**整串 cookie**（含 xhx_token / _c_WBKFRo 等），
-        //   不是专门的续期票
-        // - 真正的续期值是 accessToken（= cookie 里的 xhx_token）
-        // - 用 cookie 串本身当 refresh_token 会 400 params_invalid_error
-        //
-        // 所以优先级：raccoon_refresh_token 键 → accessToken
+        // 续期值优先级：raccoon_refresh_token 键 → accessToken
         val fromCookie = cookieValue(account.refreshToken, "raccoon_refresh_token")
         val refreshValue = fromCookie.ifEmpty { account.accessToken }
         if (refreshValue.isEmpty()) return@withContext null
@@ -651,8 +626,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             resp.close()
             if (code !in 200..299) return@withContext null
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            // 业务码是数字 code:0 + 字符串 biz_code:"OK"，两个都要看 ——
-            // 实测 HTTP 200 也可能是业务失败。
+            // 成功判据：数字 code:0 且字符串 biz_code:"OK"（HTTP 200 不代表业务成功）
             if (o.optInt("code", -1) != 0) return@withContext null
             if (o.optString("biz_code") != "OK") return@withContext null
             val data = o.optJSONObject("data") ?: return@withContext null

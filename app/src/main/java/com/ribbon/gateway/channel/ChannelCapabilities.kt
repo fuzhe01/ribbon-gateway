@@ -3,14 +3,8 @@ package com.ribbon.gateway.channel
 /**
  * 渠道能力标识。**集中在这里，不散落在 Channel 接口里**。
  *
- * ## 旧项目的问题
- * `ap-aggregator-open` 的 `Channel` 接口有 40+ 个字段，其中一半是能力标识：
- * `supportsCheckin`、`checkinRepeatable`、`autoDailyGrant`、`supportsActivityAutomation`、
- * `refreshPolicy`、`supportsCredits`、`checkinActivityScoped`……
- * 每个渠道各自 override 这些字段，结果：
- * · 加一个渠道要读 40 个字段才知道该覆盖哪些
- * · 能力标识与「怎么发请求」混在一起，改一个通用行为要动 15 个文件
- * · 有些标识只在 UI 层用（如「要不要显示签到按钮」），却写在了协议层
+ * 能力标识（签到形态、续期策略、积分/流式/工具支持等）如果混进协议接口，
+ * 加一个渠道要读几十个字段才知道该覆盖哪些，改一个通用行为要动所有渠道文件。
  *
  * 这里拆成**一个数据类**，每个渠道声明一个实例。
  * Channel 接口只保留「我是谁、怎么发请求」，能力标识走这里。

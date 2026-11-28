@@ -11,9 +11,8 @@ import org.json.JSONObject
  * 用户可以把「CodeArts 的 GLM-5.3-Flash」和「AutoClaw 的 GLM-5.3-Flash」放进同一个组，
  * 对外暴露一个 `group/测试` 的模型名。请求进来时按策略选一个成员发。
  *
- * ## 与旧项目的区别
- * 旧项目（`RoutingGroups.kt`）把存储、解析、排序混在一起。这里只存配置，
- * 解析和排序交给 [Router]。
+ * ## 职责边界
+ * 这里只存配置，解析和排序交给 [Router]。
  */
 data class RoutingGroup(
     val id: String,

@@ -269,8 +269,7 @@ class ModelsPage : WbPage {
                         onClick = {
                             showProbeConfirm = false
                             val list = items?.map { it.id } ?: emptyList()
-                            // 每一条提前返回都必须给出可见结果，不许静默退出
-                            // （用户实测 2026-11-27：点「开始校验」后什么都没发生）。
+                            // 每一条提前返回都给出可见结果，不静默退出。
                             if (list.isEmpty()) {
                                 probeMsg = "这个渠道当前没有可校验的模型，先点「同步」拉一次清单"
                                 return@TextButton
@@ -498,8 +497,7 @@ private fun subtitle(id: String, items: List<ModelItem>?, loading: Boolean): Str
     val name = ch?.displayName ?: "—"
     if (loading) return "渠道：" + name + " · 加载中…"
     if (items == null) return "渠道：" + name
-    // 2026-11-26 用户裁决：副标题统一「渠道：X · N 个模型」。
-    // 「由「模型设置」决定（N 个在使用）」与 buddy 的缓存说明长句全删 —— 解释性文字不占展示位。
+    // 副标题统一「渠道：X · N 个模型」，解释性长句不占展示位。
     return "渠道：" + name + " · " + items.size + " 个模型 · 长按同步可校验"
 }
 
@@ -599,17 +597,10 @@ private fun ModelCard(
     onToggle: (Boolean) -> Unit,
 ) {
     val modelKey = providerId + "/" + item.id
-    // 已证实不可用（未开通/欠费）的模型强制关并禁用：
-    // 不这样做的话用户仍会选中它，然后每次请求白撞一次 401，
-    // 而界面只报「失败」不说是权限问题。
-    // 【探测结论只做提示，不锁开关 · 2026-11-27 用户实测「关掉怎么就打不开了」】
+    // 探测结论只做提示，不锁开关：探测本身可能出错，
+    // 一个可能错的结论不能锁死用户的设置（关掉后再也点不开像 bug）。
     //
-    // 上一版：判定 NO_ACCESS/QUOTA 时把开关 enabled=false 并强制 checked=false，
-    // 用户手动关掉一个模型后，只要探测结果还是"未开通"，就再也点不开 —— 看起来像 bug。
-    // 更糟的是探测本身出过错（stream=false 让 CodeArts 全判未开通），
-    // 一个可能错的结论却锁死了用户的设置，这是设计错误。
-    //
-    // 现在：**开关永远可操作，状态完全由用户决定。**
+    // **开关永远可操作，状态完全由用户决定。**
     // 探测结论只用两件事表达：
     //   ① 卡片上的徽章（未开通/欠费/限流）
     //   ② 名字压暗

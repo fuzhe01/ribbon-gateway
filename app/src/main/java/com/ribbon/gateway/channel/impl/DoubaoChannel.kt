@@ -26,7 +26,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 
 /**
- * 豆包 · 字节跳动。真源：reference/xdpool/doubao-auth.ts、doubao-quota.ts、doubao-automation.ts。
+ * 豆包 · 字节跳动。
  *
  * - 登录：浏览器登录后取 cookie，四个必需 cookie 齐了才算成功
  * - 鉴权：Cookie 头，不用 Bearer
@@ -162,16 +162,15 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     }
 
     /**
-     * 对话：两个真源都没有豆包对话协议（参考项目 doubao-upstream.ts 缺失，
-     * 旧项目无此渠道实现），不发编造端点的请求，直接返回失败。
+     * 对话：豆包对话协议尚未掌握，不发编造端点的请求，直接返回失败。
      */
     override suspend fun chat(account: Account, body: JSONObject): ChatResult =
         ChatResult.Failed(
             code = 501, kind = ErrorKind.Unknown,
-            message = "豆包对话协议真源缺失，暂不可用；登录/额度不受影响",
+            message = "豆包对话协议暂缺，暂不可用；登录/额度不受影响",
         )
 
-    /** 额度查询（doubao-quota.ts fetchQuota）。路径未配置时不发请求。 */
+    /** 额度查询。路径未配置时不发请求。 */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
         if (!sessionUsable(cookie)) return@withContext null

@@ -7,7 +7,6 @@ package com.ribbon.gateway.net
  *
  * ## 规范来源
  * 官方实现：`huaweicloudsdkcore/signer/signer.py`。
- * 参考实现（已实测可用）：XD Pool 的 `pack.js`（`signRequestHuawei`）。
  *
  * ## 两个必须照做的点
  *

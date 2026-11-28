@@ -291,15 +291,9 @@ val WbDimensDefault: WbDimens = WbDimens(
     hairline = 1.dp,
 )
 
-// WbSpace 已于 2026-11-25 删除，间距统一走 WbTheme.dimens.xxx
-// （WbSpace/WbSpaceDefault/LocalWbSpace/WbTheme.space 四个符号全删；
-//  十字段 none/xxs/xs/sm/md/lg/xl/pageMargin/cardPadding/cardGap 在 WbDimens 里全有等价物，
-//  实测全项目外部读者 0，留着只会让人以为间距有两套来源。）
+// 间距统一走 WbTheme.dimens.xxx，只有一套来源。
 
-// WbRadius 委托 WbDimens，圆角只有一个权威来源（WbDimens.radiusCard/radiusInput/radiusButton）。
-// 2026-11-25 收敛：原先两处各自定义 16/8/12/999，逐字节相同但无引用关系，改一处另一处不跟。
-// 13 处读者（WbTheme.radius.card/.input/.button）一行未改，语义不变。
-// radius.pill 已删：实测 0 读者，且 WbShapes.pill() 是无参函数、与它无关（别混）。
+// WbRadius 委托 WbDimens，圆角唯一来源是 WbDimens.radiusCard/radiusInput/radiusButton。
 @Immutable
 class WbRadius(private val d: WbDimens) {
     val card: Dp get() = d.radiusCard

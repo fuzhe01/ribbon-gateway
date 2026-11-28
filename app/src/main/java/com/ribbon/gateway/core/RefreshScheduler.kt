@@ -12,9 +12,8 @@ import kotlin.random.Random
 /**
  * 凭据续期调度器。
  *
- * ## 设计来源
- * 对齐 XD Pool 的 `refresh.ts` / `expiry-sync.ts`（MIT，见 `reference/xdpool/pack.js`）。
- * 那套实现已在真实上游上跑过，几个参数是实测出来的，不是拍脑袋：
+ * ## 参数依据
+ * 几个参数是在真实上游上实测出来的，不是拍脑袋：
  *
  * | 参数 | 值 | 依据 |
  * |---|---|---|

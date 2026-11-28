@@ -12,7 +12,6 @@ import org.json.JSONObject
 /**
  * 账号导入导出。
  *
- * 只搬功能，不搬旧项目的复杂 JSON 容错层。
  * 导出格式：`{"version":1,"accounts":[...]}`，导入时接受这个格式或裸数组。
  */
 object AccountTransfer {

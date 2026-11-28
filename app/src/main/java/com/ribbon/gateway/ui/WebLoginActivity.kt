@@ -604,9 +604,9 @@ class WebLoginActivity : android.app.Activity() {
      * 回调归属校验：确认这个 code 是本次登录会话的，而不是本机别的 App 往
      * 127.0.0.1:<port>/oauth/callback 注入的伪造凭据（会污染账号池）。
      *
-     * [stateOverwrittenByUpstream] 的由来（2026-11-27 实测 CodeArts 华为云登录链路）：
-     * 华为 CAS 会在 `authui/v1/oauth2/authorize` 这一跳**重新生成 state**，
-     * 把我们传的 16 字节(32 字符)换成它自己的 36 字节(72 字符)并原样带到 loopback：
+     * [stateOverwrittenByUpstream]：华为 CAS 会在 `authui/v1/oauth2/authorize`
+     * 这一跳**重新生成 state**，把我们传的 16 字节(32 字符)换成它自己的
+     * 36 字节(72 字符)并原样带到 loopback：
      *
      *   portal/authorize            state=32   ← 我们传的
      *   auth.huaweicloud.com        state=34
@@ -943,14 +943,7 @@ class WebLoginActivity : android.app.Activity() {
 
         clearLoginCookiesFor(startUrl, cookieDomain)
 
-        // ⚠ 基线必须在**清理登录态之后**记录。
-        //
-        // 原来它记在 clearLoginCookiesFor 之前（那时带着上一次登录残留的 Cookie），
-        // 而清理会把该域 Cookie 清空 —— 基线于是成了「旧账号的长度」。
-        // 用户这次登录后 Cookie 若没比旧账号更长，
-        // tryCookieEvidence 里的 `cookie.length <= baseline` 就永远成立，
-        // 兜底通道被永久判成「还没登录」。TRAE 卡在「认证中…」时这条兜底是
-        // 唯一的出口，被这样卡死等于没有任何出口。
+        // Cookie 基线在清理登录态之后记录，兜底通道用「长度 > 基线」判新登录
         if (cookieEvidenceHost.isNotEmpty()) {
             cookieEvidenceBaseline = bestCookie(cookieEvidenceHost).length
             appendDiag("COOKIE 兜底基线 · 清理后记录长度=$cookieEvidenceBaseline")
@@ -1643,10 +1636,7 @@ class WebLoginActivity : android.app.Activity() {
     var s = window.getComputedStyle(el);
     return s.display !== 'none' && s.visibility !== 'hidden' && s.opacity !== '0';
   }
-  // ⚠ 只「滚动到登录框」，**不自动点击**。
-  // 上一版会自动点文字为「登录」的按钮/头像图标，既会掩盖诊断信息，
-  // 又可能误点导航元素把用户带到别的页面（首页）。
-  // 登录入口让用户自己点，我们只负责把表单滚到眼前。
+  // 只滚动到登录框，不自动点击；登录入口由用户自己点
   var ids = ['login-title','loginForm','login-form'];
   for (var i = 0; i < ids.length; i++) {
     var el = document.getElementById(ids[i]);
@@ -2116,12 +2106,7 @@ class WebLoginActivity : android.app.Activity() {
         }
         if (cookieEvidenceChecking) return EvidenceOutcome.CHECKING
         if (cookieEvidenceAttempts >= COOKIE_EVIDENCE_MAX_TRIES) return EvidenceOutcome.UNCHANGED
-        // ⚠ 配额只在**真的发起一次换票**时消耗，不能提前扣。
-        //
-        // 原来 attempts++ 排在空值/基线判断之前：自动探测每 3 秒一轮，
-        // 前几轮用户还在扫码，每次都只是「没 Cookie」或「未超基线」就被扣一次，
-        // 6 次配额在约 18 秒内耗尽 —— 之后用户**真的登录成功也不再自动兜底**，
-        // 只剩手动点按钮。这正是「登录成功了却一直认证中」的另一半原因。
+        // 换票配额只在真的发起一次换票时消耗，空值/未超基线不扣
         val cookie = bestCookie(cookieEvidenceHost)
         if (cookie.isBlank()) {
             appendDiag("COOKIE 兜底($reason)：该域还没有 Cookie，暂不交付")
@@ -2140,11 +2125,7 @@ class WebLoginActivity : android.app.Activity() {
             deliverCookieEvidence(cookie, reason)
             return EvidenceOutcome.DELIVERED
         }
-        // 到这里才是一次真正的换票尝试，扣配额放这里。
-        //
-        // ⚠ 同一串 Cookie 不重复换票：抓取/埋点会让 Cookie 每秒都在变长，
-        // 每次变化都打一次 GetRefreshToken，6 次配额会全耗在「还没登录」的中间态上，
-        // 于是用户真正登录成功时兜底已经没机会了。只有 Cookie 实质变化才再换一次。
+        // 真正发起换票才扣配额；同一串 Cookie 不重复换票，实质变化才再试
         val manual = reason == "手动确认"
         if (!manual && cookie == cookieEvidenceLastTried) {
             appendDiag("COOKIE 兜底($reason)：这串 Cookie 已换票失败过，等它实质变化")
@@ -2253,17 +2234,9 @@ class WebLoginActivity : android.app.Activity() {
         }
 
         if (classifyCallback(url) == CallbackKind.SSO_HOP) {
-            // ⚠ 中转页有两种形态，处置**完全不同**：
-            //
-            //   ① 只带 `code`（绝大多数情况）—— 那是给**上游服务端**消费的一次性
-            //      上下文票据，换不出客户端凭据（实测三个 ExchangeToken 端点
-            //      一律 400 无效参数）。它必须**放行**：中转页脚本要拿 state 去
-            //      `/api/sso-context` 换回上下文、再 `location.replace` 跳回
-            //      `/authorization`。拦下 = 中转卡死 = 页面永远停在「认证中…」。
-            //
-            //   ② 带着 `refreshToken` / `data` / `userJwt` —— 这是票真的到了中转。
-            //      此时**必须拦下**交给调用方解析：放行它等于把票交给上游页面丢掉，
-            //      用户同样停在「认证中…」。这正是原来那条零调用链路的入口。
+            // SSO 中转页两种形态：
+            // ① 只带 code：给上游服务端消费的一次性票据，必须放行让中转脚本跳回授权页
+            // ② 带 refreshToken / data / userJwt：票已到中转，拦下交给调用方解析
             if (ssoHopHasTicket(url)) {
                 val keysHit = ssoTicketKeys.filter { k ->
                     runCatching {

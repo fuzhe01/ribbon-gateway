@@ -8,33 +8,12 @@ import okhttp3.Request
 import org.json.JSONObject
 
 /**
- * 登录协议抽象。
- *
- * ## 三种登录方式（对应用户要求）
- * - [LoginKind.BROWSER]：内置浏览器 + 回调，本文件 [BrowserLogin] 提供
- * - [LoginKind.SMS]：手机号 + 验证码，各渠道自己实现（端点差异大）
- * - [LoginKind.DEVICE_CODE]：设备码 + 轮询，各渠道自己实现
- *
- * ## 与旧项目的区别
- * 旧项目把登录逻辑散在各 `XxxClient.startLogin()` 里，每个渠道一份，
- * UI 直接调实现类。这里抽出协议层：
- * - [TicketPoller]：通用的「拿 ticket → 轮询凭据」模式（CodeArts 系）
- * - [DeviceCodeFlow]：通用的设备码流程（PKCE S256）
- *
- * 渠道只需提供端点常量和响应解析，不重复写轮询循环。
+ * 浏览器登录通用件：ticket 轮询换凭据（[pollForCredential]）与设备码 PKCE 会话。
+ * 渠道只提供端点常量和响应解析，不重复写轮询循环。
  */
 object BrowserLogin {
 
-    /**
-     * ticket 轮询登录。
-     *
-     * 对照 pack.js 的 `pollForCredential`：
-     * 拿到 ticket 后按 1 秒间隔轮询，最多 [maxAttempts] 次，
-     * 每次拿到凭据就返回，超时抛异常。
-     *
-     * 为什么用轮询而不是回调：上游的凭据是「用户完成授权后服务端才生成」的，
-     * 客户端只能问「好了没」。这是 OAuth device flow 的变体。
-     */
+    /** ticket 轮询登录：按 [intervalMs] 间隔最多轮 [maxAttempts] 次，拿到凭据即返回，超时返回 null。 */
     suspend fun pollForCredential(
         credentialUrl: String,
         ticketId: String,
@@ -72,9 +51,7 @@ object BrowserLogin {
     }
 
     /**
-     * 解析凭据响应。
-     *
-     * 对照 pack.js 的 `parseCredentialResponse`，支持两种上游格式：
+     * 解析凭据响应，支持两种上游格式：
      * - `{credential: {access, secret, securitytoken, expires_at}}`
      * - `{result: {accessKeyId, secretAccessKey, securityToken, expiration}}`
      *
@@ -109,12 +86,7 @@ object BrowserLogin {
         return null
     }
 
-    /**
-     * 从凭据里读到期时间。
-     *
-     * 上游给的是 ISO 时间串，解析失败时按「一天后」兜底 ——
-     * 华为云 STS 默认就是 24 小时，比返回 0（永久）安全。
-     */
+    /** 从凭据读到期时间（ISO 串）；解析失败按一天后兜底。 */
     fun expiresAt(cred: JSONObject): Long {
         val raw = cred.optString("expires_at")
         if (raw.isNotEmpty()) {
@@ -128,21 +100,14 @@ object BrowserLogin {
 }
 
 /**
- * 设备码登录流程。
- *
- * 对照 pack.js 的 OAuth device flow：生成 PKCE 对 → 打开授权页 → 轮询 token。
- * MiniMax / Qoder / Cline 都用这套。
+ * 设备码登录流程：生成 PKCE 对 → 打开授权页 → 轮询 token。
  */
 object DeviceCodeFlow {
 
     /** PKCE 对。 */
     data class Pkce(val verifier: String, val challenge: String)
 
-    /**
-     * 生成 PKCE S256 对。
-     *
-     * verifier = base64url(随机 48 字节)，challenge = base64url(SHA-256(verifier))。
-     */
+    /** 生成 PKCE S256 对：verifier = base64url(随机 48 字节)，challenge = SHA-256(verifier)。 */
     fun createPkce(length: Int = 64): Pkce {
         val pair = com.ribbon.gateway.channel.auth.Pkce.generate()
         return Pkce(pair.verifier, pair.challenge)

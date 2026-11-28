@@ -25,7 +25,7 @@ import com.kyant.backdrop.shadow.Shadow
 import com.ribbon.gateway.ui.core.WbTheme
 
 // StSpace 的尺寸常量转发到 WbDimensDefault（WbTheme 的默认尺寸源），一份权威、改 WbTheme 自动带动这里。
-// 前提：项目无 LocalWbDimens 覆盖点（现查 WbTheme:373 `LocalWbDimens provides WbDimensDefault` 是唯一注入）。
+// 前提：项目无 LocalWbDimens 覆盖点（WbTheme 里 `LocalWbDimens provides WbDimensDefault` 是唯一注入）。
 // 用 WbDimensDefault（顶层 val、非 Composable）而非 WbTheme.dimens（@Composable getter），
 // 因为本对象有非 Composable 用法（如 StGlassPanel 的 shape 默认参数），转发到 @Composable 会编译失败。
 // ⚠️ 若将来引入主题覆盖（有人给 LocalWbDimens provides 别的值），这里必须同步改造，否则两套令牌会分家。

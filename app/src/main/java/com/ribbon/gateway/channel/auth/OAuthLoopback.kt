@@ -16,7 +16,6 @@ import java.net.URLDecoder
 /**
  * OAuth loopback 登录的通用部分。
  *
- * 对照参考项目 `src/login.ts` / `src/oauth.ts`：
  * - `buildLoginUrl(port, ticketId)`     本地回调票据登录（CodeArts 旧通道）
  * - `buildOAuthLoginUrl(port, pkce, ticketId)`  PKCE 授权登录（CodeArts portal）
  * - `parseCredentialResponse(data)`     AK/SK/STS 三元组解析
@@ -28,7 +27,7 @@ import java.net.URLDecoder
  */
 object OAuthLoopback {
 
-    // ── CodeArts 票据登录（参考项目 login.ts） ─────────────────────────
+    // ── CodeArts 票据登录 ─────────────────────────
     const val CODEARTS_LOGIN_BASE = "https://devcloud.cn-north-4.huaweicloud.com/doer/redirect"
     const val HUAWEI_AUTH_BASE = "https://auth.huaweicloud.com/authui/login.html"
     const val CREDENTIAL_ENDPOINT =
@@ -37,7 +36,7 @@ object OAuthLoopback {
     const val PLUGIN_VERSION = "26.3.3"
     const val TICKET_CALLBACK_PATH = "/authentication"
 
-    // ── CodeArts portal PKCE 登录（参考项目 oauth.ts） ─────────────────
+    // ── CodeArts portal PKCE 登录 ─────────────────
     const val PORTAL_AUTHORIZE_BASE = "https://codearts.huaweicloud.com/portal/authorize"
     const val PORTAL_LOGIN_BASE = "https://codearts.huaweicloud.com/portal/login"
     const val LOGIN_PLUGIN_NAME = "snap_AIIDE"
@@ -49,7 +48,7 @@ object OAuthLoopback {
     const val STS_TOKEN_ENDPOINT =
         "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens"
 
-    /** 回调等待上限（与参考项目一致：180 秒）。 */
+    /** 回调等待上限：180 秒。 */
     const val CALLBACK_TIMEOUT_MS = 180_000L
 
     /** 回调端口下限。低于这个值由系统临时分配，上游可能不认。 */
@@ -250,7 +249,7 @@ object OAuthLoopback {
     /**
      * 把换票响应折成账号凭据。
      *
-     * 输出字段对齐参考项目 `credentialFromTokenResponse`：
+     * 输出字段：
      * `access_key_id` / `secret_access_key` / `security_token` / `expires_at` /
      * `refresh_token` / `code_verifier` / `dpop_private_key_jwk`。
      * 后三个是续期材料，必须随账号一起落盘，否则续期拿不到。

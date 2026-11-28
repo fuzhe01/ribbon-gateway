@@ -213,7 +213,7 @@ private fun GroupListScreen(
                     else -> {
                         val ok = RoutingGroups.upsert(context, RoutingGroup(id = name, name = name))
                         if (!ok) {
-                            // 没落盘就不许说「已创建」，也不关弹窗 —— 关掉会让用户以为建好了。
+                            // 落盘失败：提示失败并保留弹窗，避免用户误以为已创建。
                             chToast(context, "创建失败：配置没能写入磁盘，请检查存储空间后重试")
                         } else {
                             chToast(context, "已创建路由组：group/" + name)
@@ -291,8 +291,7 @@ private fun GroupDetailScreen(
         RoutingGroups.previewOrder(group)
     }
     val currentMembers = group.members.associateBy { it.key }
-    // previewed 是 List<String>（模型 key 列表），直接用字符串当 map 的键；
-    // 原来写 it.key 是把它当 GroupMember 了，类型不匹配。
+    // previewed 是模型 key 字符串列表，直接当 map 键
     val ordered = previewed.mapNotNull { currentMembers[it] }
 
     LazyColumn(
@@ -400,10 +399,9 @@ private fun GroupDetailScreen(
                                             "路由组「" + group.displayName + "」策略改为「" + name + "」"
                                         )
                                         chToast(context, "已切换到「" + name + "」")
-                                        // onChanged 移进成功分支：原写法在 `if (!selected)` 块**之后**，
-                                        // 于是「点了已选中的项」（没变更）与「切换失败」两种情况都会刷 UI，
-                                        // 产生「弹回旧值」的无意义闪动。
-                                        // 注：缓存失效开销可忽略，见 onMove 处现查说明。
+                                        // onChanged 只在真正切换成功的分支调：
+                                        // 没变更或切换失败时刷 UI 会产生「弹回旧值」的无意义闪动。
+                                        // 模型缓存失效由 RoutingGroups 内部的 afterChange() 处理。
                                         onChanged()
                                     }
                                 }
@@ -454,14 +452,8 @@ private fun GroupDetailScreen(
                         )
                         // 保存失败不能 onChanged：saveMembers 失败时磁盘与 cached 都还是旧值，
                         // 刷 UI 只会让界面「弹回旧值」——用户看到一次无意义的闪动。
-                        // 只在成功分支刷。
-                        //
-                        // 现查补充（2026-11-26）：onChanged 里如果还连带失效模型缓存，
-                        // 那份开销也是可忽略的——`GatewayServer.invalidateModelsCache()`（:650）
-                        // 只做 4 个字段清空 + 一次 AtomicInteger 自增，**无 IO、无网络**；
-                        // 且 `RoutingGroups.upsert/remove` 内部已无条件调 afterChange()，
-                        // 保存失败时缓存早已失效，这里再调一次只是重复清空。
-                        // 所以本改动的正当理由**不是**「省一次昂贵失效」，而是「不该刷就别刷」。
+                        // 只在成功分支刷。模型缓存失效由 RoutingGroups.upsert/remove
+                        // 内部的 afterChange() 无条件处理，这里不重复调。
                         if (!ok) chToast(context, "保存失败：优先级改动未生效") else onChanged()
                     },
                     onRemove = {
@@ -721,19 +713,7 @@ private fun MemberCard(
                         indication = null,
                     ) { onToggleExpand() },
             ) {
-                // 模型名是这张卡最需要看清的信息，**允许换行而不是截断**
-                // （framework-gate 六章一：可换行的地方优先换行，不许单行挤掉）。
-                //
-                // 宽度量化（360dp 屏，实测 Roboto/Noto 字体）：
-                //   中间 Column 可用 = 360 - 16x2(页面) - 16x2(卡padding) - 16(序号) - 44x3(三个按钮)
-                //                    = 148.0 dp
-                //   "DeepSeek-V4.1-Flash" @ body 15sp = 141.34 dp → 1 行放得下（余量 6.7dp）
-                // 但 320dp 窄屏只剩 108.0 dp，141.34 dp 放不下。
-                // 所以 maxLines = 2：放得下时仍只占 1 行，放不下时折行而不是切掉半个模型名。
-                // overflow 显式给 Ellipsis：折到第 2 行仍超长时才省略（极端长模型名），
-                // ChText 默认已是 Ellipsis（ChannelsSupport:129），显式写是为了不依赖它——
-                // 若将来默认值被改成 Clip，这行仍然安全。
-                // 注意：真正的默认硬切风险在裸 Text()，不是 ChText。
+                // 模型名允许折行：maxLines=2，窄屏放不下时折行；超长再 Ellipsis
                 ChText(
                     text = displayName,
                     style = WbTheme.type.body,
@@ -741,16 +721,7 @@ private fun MemberCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(WbTheme.dimens.xxs))
-                // 副标题只放**用户要调的配置**：渠道 · 优先级 · 权重。
-                // 原始 model id 与倍率移到展开区（技术细节，平时不需要看）。
-                //
-                // 改前一行塞 5 项，实测 339.53 dp，而可用只有 148.0 dp → 溢出 129%，
-                // 其中原始 id（sn-deepseek-v4-1-flash-20250324）一项就占 135.0 dp = 可用宽的 91%，
-                // 把「优先级 / 权重」这两个**用户要调的参数**直接挤没了。
-                // 改后 3 项实测 134.61 dp → 放得下（余量 13.4 dp）。
-                //
-                // 「优先级」简写为 P 前缀：省 2 个汉字宽（44.42 → 20.86 dp），
-                // 语义由下面的内容不变保证——这是同一个值，只是换个更短的写法。
+                // 副标题只放渠道 · 优先级(P) · 权重；原始 model id 与倍率在展开区
                 ChText(
                     text = buildString {
                         append(chName)
@@ -809,8 +780,7 @@ private fun MemberCard(
             )
             ChRow(
                 title = "最大输出",
-                // 2026-11-26 用户裁决回滚：上游目录报的输出上限不准（GLM-5.4 报 32K，实际能出更多），
-                // 拿它钳用户的 256K 再写「实发 32K」是替错误数据打包票。网关侧 minOf 钳制已同步删除，
+                // 上游目录报的输出上限可能不准，不用它钳用户输入：
                 // 用户指定多少就发多少；真超限由上游报错，好过本地静默改小。
                 subtitle = if (member.maxOutputTokens == 0) {
                     if (modelOut > 0) "跟随模型 · 上游值 " + chCapacity(modelOut) else "跟随模型 · 上游未给"
@@ -824,7 +794,7 @@ private fun MemberCard(
                 },
                 onClick = onPickOutput,
             )
-            // 2026-11-26 用户裁决删除：展开区不再显示「上游模型 id · 倍率」行。
+            // 展开区不显示「上游模型 id · 倍率」行：
             // 排障要看真实 id 去日志页的请求详情（那里有完整请求体），不在配置页堆技术细节。
         }
     }
@@ -858,10 +828,8 @@ private fun AddMembersDialog(
             val out = mutableListOf<Pair<String, LinkedHashMap<String, ModelCatalog.Entry>>>()
             val bad = mutableListOf<Pair<String, String>>()
             runCatching {
-                // 【并发拉取 · 2026-11-27 用户实测「有时候很快，有时候慢的很」】
-                // 原实现是 for 串行：17 个渠道一个接一个，每个渠道内部还要逐个账号试到成功。
-                // 只要有一两个渠道响应慢（读超时最长 300s），整个弹窗就卡在那两个上，
-                // 其余渠道几百毫秒就回来了也只能排队等 —— 这就是"忽快忽慢"的全部原因。
+                // 并发拉取：串行时只要有一两个渠道响应慢（读超时最长 300s），
+                // 整个弹窗就卡在那两个上，其余渠道回来了也只能排队等。
                 //
                 // 耗时全在网络等待、不在 CPU，所以并发是正解：总耗时从 Σ 变成 max。
                 // 用 map + awaitAll 而不是边发边按序 await：后者虽然也是并发发出，
@@ -1056,7 +1024,7 @@ private fun ModelPickRow(
             .padding(vertical = WbTheme.dimens.xxs)
             .clip(RoundedCornerShape(WbTheme.dimens.radiusCard))
             .background(if (chosen) softAccent(0.12f) else Color.Transparent)
-            // 热区≥44dp：heightIn 在 clickable 之前（同类缺陷，lead 清单未列，穷举补修）。
+            // 热区≥44dp：heightIn 在 clickable 之前。
             .heightIn(min = WbTheme.dimens.touchMin)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -1124,13 +1092,8 @@ private fun rateText(entry: ModelCatalog.Entry?): String? {
 }
 
 /**
- * 成员级编辑（改优先级 / 删成员 / 改上下文与输出上限）的统一出口。
- *
- * **返回是否真的落盘成功**：它内部走 upsert → RoutingGroups.save，
- * 写盘失败时 upsert 返回 false 且 cached 未改，调用方必须据此提示，
- * 否则用户看到列表变了（其实没变）、重启后又回退，会以为软件有 bug。
- *
- * `findAny` 返回 null（组已不存在）时返回 false —— 那同样是「没做成」。
+ * 成员级编辑的统一出口，返回是否落盘成功；组不存在或写盘失败返回 false，
+ * 调用方据此提示。
  */
 private fun saveMembers(
     context: android.content.Context,
@@ -1142,11 +1105,9 @@ private fun saveMembers(
 }
 
 /**
- * 读取单个渠道的模型表。
+ * 读取单个渠道的模型表（「添加成员」弹窗并发加载的独立单元）。
  *
- * 从「添加成员」弹窗的加载循环里抽出来的：原先那段是串在 for 里的，
- * 要并发就必须先成为独立可调用单元。抽出后行为逐行保持原样（缓存判断、
- * 跳过不可用凭据、逐账号试到成功），只把「写 out/bad 两个外部列表」改成返回值。
+ * 行为：缓存判断、跳过不可用凭据、逐账号试到成功。
  *
  * @return (成功: (渠道名, 模型表)?, 失败: (渠道名, 原因)?) —— 二者必有一个非 null
  */
@@ -1178,10 +1139,7 @@ private suspend fun loadOneChannel(
                     var anySucceeded = false
                     val catalogTicket = ModelCatalog.beginFetch(provider)
                     for (a in list) {
-                        // 凭据不可用的号不要拿去发请求 —— 隔离中 / AT 已过期 / 空 token 的号
-                        // 发出去必然失败，白烧一次上游调用，还可能把失败原因记到这个号头上。
-                        // 这里必须在 runCatching **之前**跳过：放进去只是多一条失败记录，
-                        // 而且会污染 lastErr（真正的原因被无关失败盖掉）。
+                        // 凭据不可用的号在发请求前跳过，避免无关失败污染 lastErr
                         if (!store.isCredentialUsable(a)) continue
                         val r = runCatching {
                             store.fetchAndCacheModels(a)

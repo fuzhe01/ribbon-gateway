@@ -32,9 +32,6 @@ import java.util.Locale
 /**
  * Marvis（腾讯 · 应用宝 AI）。
  *
- * 真源：旧项目 `ap-aggregator-open/upstream/MarvisClient.kt`（f65f476 删除前，1422 行）。
- * 参考项目 xdpool 只有 roster 元数据，无实现。
- *
  * 端点：
  * | 用途 | 方法 | 路径 |
  * |---|---|---|
@@ -52,7 +49,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = false),
-        // 续期：旧项目 2026-11-27 实测老端点 marvis_refresh_token 只验票不签新票，
+        // 续期：老端点 marvis_refresh_token 只验票不签新票，
         // 新端点 /v3/mobile_marvis_refresh_token 要求请求体带 qimei36 设备指纹。
         refresh = null,
         supportsCredits = true,

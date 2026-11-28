@@ -761,7 +761,7 @@ private fun ChannelDetailScreen(
 
         // 活动任务入口的准入。
         //
-        // 主路径看能力标记 supportsActivityAutomation：buddy 在 CodeBuddyClient:31 声明为
+        // 主路径看能力标记 supportsActivityAutomation；
         // 以下三条 id 字面量必须保留，删了它们的入口直接消失：
         // 这些渠道的 supportsActivityAutomation 为 false，标记指不到它们。
         // 它们各有专用任务页，下面 when 里也有对应分支把它们导向专用页。

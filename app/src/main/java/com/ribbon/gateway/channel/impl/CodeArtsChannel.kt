@@ -50,10 +50,6 @@ import com.ribbon.gateway.channel.auth.Pkce
  * 3. **UA 用 IDE 形状**：`CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)`
  * 4. **maas_type: benefit 永不再发**：上游已下线该通道，带它会 404
  * 5. **会话 ID 复用**：Chat-Id / Session-Id 与 body.prompt_cache_key 一致，避免并发上限
- *
- * ## 与旧项目的区别
- * - 旧项目（`CodeArtsClient.kt`）1886 行，签名、登录、续期、对话、签到混在一起
- * - 这里拆成四个部分：对话、账号信息、签到、模型表（模型表在另一个文件）
  */
 object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     com.ribbon.gateway.channel.ChannelWithCapabilities,
@@ -330,7 +326,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val uid = cred.optString("user_id").ifEmpty { ak.take(16) }
         val nick = cred.optString("user_name")
             .ifEmpty { com.ribbon.gateway.channel.auth.LoomyLogin.nicknameFallback(displayName, uid) }
-        // accessToken 存旧项目格式的 JSON；extra 是当前读取入口，两处同源同值
+        // accessToken 存凭据 JSON（导入格式兼容）；extra 是当前读取入口，两处同源同值
         val blob = JSONObject()
             .put("ak", ak).put("sk", sk).put("st", st).put("exp", expMs)
             .put("rt", rt).put("cv", cv).put("jwk", jwk)
@@ -467,17 +463,14 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     }
 
     /**
-     * 续期。
-     *
-     * 对照 pack.js 的 `exchangeRefreshToken` + `requestToken`：
-     * 用 refresh_token + code_verifier + DPoP 私钥换新的 AK/SK/ST 三元组。
+     * 续期：用 refresh_token + code_verifier + DPoP 私钥换新的 AK/SK/ST 三元组。
      *
      * ## 三件套缺一不可
      * - `refresh_token`：一次性，用掉就废
      * - `code_verifier`：登录时的 PKCE 原值
      * - `dpop_private_key_jwk`：登录时生成的 P-256 私钥
      *
-     * ## 实测验证（2026-11-27）
+     * ## 实测行为
      *
      * 手工构造 ES256 DPoP JWT 后请求 STS，服务端**接受签名**，
      * 返回 `STS5.1806 invalid refresh token: 'the refresh token has been used'`。

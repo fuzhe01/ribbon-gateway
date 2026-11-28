@@ -1,26 +1,9 @@
 package com.ribbon.gateway.channel
 
 /**
- * 上游错误 → [ErrorKind] 的**统一分类器**。
- *
- * ## 旧项目的问题
- * `ap-aggregator-open` 里每个渠道有一个 `classifyError`，共 17 处定义
- * （16 个 Client + 1 个接口），各自解析上游响应。同一类错误在不同渠道下
- * 分类不同，界面显示的颜色和文案也不一致。
- *
- * 这里收敛成**一处**：按 HTTP 状态码 + 结构化字段判定，不靠 contains 上游文案。
- *
- * ## 判定顺序
- * 1. **结构化字段**（`error.code` / `error.type` / 业务码）—— 最可靠
- * 2. **HTTP 状态码**（429 / 401 / 403 / 5xx）
- * 3. **文本关键词** —— 最后兜底，且只用通用英文词（rate / quota / unauthorized）
- *
- * **禁止 contains 中文文案** —— 上游改一个字（「token 过期」→「凭证过期」）
- * 就静默失效，所有失效账号显示成正常。
- *
- * ## 判据
- * 每个分支必须能回答：**上游返回什么，我才走到这里？**
- * 答不出就是没实测过，不许写。
+ * 上游错误 → [ErrorKind] 的统一分类入口。
+ * 判定顺序：结构化字段（error.code / error.type / 业务码）→ HTTP 状态码 →
+ * 通用英文关键词兜底；不匹配中文文案。
  */
 object ErrorClassifier {
 
@@ -58,12 +41,7 @@ object ErrorClassifier {
         }
     }
 
-    /**
-     * 从结构化字段判定。
-     *
-     * 覆盖常见的 OpenAI / Anthropic / 华为云 格式。
-     * 上游自定义的业务码由各渠道自行扩展 —— 这里只管通用的。
-     */
+    /** 从结构化字段判定，覆盖 OpenAI / Anthropic / 华为云格式；渠道业务码由渠道自行扩展。 */
     private fun fromStructured(o: org.json.JSONObject): ErrorKind? {
         // OpenAI: {"error": {"type": "...", "code": "..."}}
         val err = o.optJSONObject("error")
@@ -121,12 +99,7 @@ object ErrorClassifier {
         return null
     }
 
-    /**
-     * 从 HTTP 状态码判定。
-     *
-     * 注意：403 可能是**凭据失效**也可能是**策略封禁**，取决于渠道。
-     * 这里默认 PolicyBlocked；各渠道可以在调用前覆盖。
-     */
+    /** 从 HTTP 状态码判定；403 默认 PolicyBlocked，渠道可在调用前覆盖。 */
     private fun fromHttp(code: Int): ErrorKind? = when (code) {
         401 -> ErrorKind.AuthInvalid
         403 -> ErrorKind.PolicyBlocked
@@ -141,12 +114,7 @@ object ErrorClassifier {
         runCatching { org.json.JSONObject(text) }.getOrNull()
 }
 
-/**
- * 为界面提供的文案映射。
- *
- * 文案与级别绑定：**颜色、文案、ErrorKind 三者必须一致**。
- * 改级别必须同时改颜色，反之亦然。
- */
+/** ErrorKind → 界面文案；颜色与级别按同一 ErrorKind 派生。 */
 fun ErrorKind.toDisplayText(): String = when (this) {
     ErrorKind.Quota -> "额度用尽"
     ErrorKind.PolicyBlocked -> "账号被限制"

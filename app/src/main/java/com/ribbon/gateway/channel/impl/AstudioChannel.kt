@@ -558,11 +558,8 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     // ── 额度 ──────────────────────────────────────────────────────────
 
     /**
-     * 额度查询，cookie 鉴权。
-     *
-     * 实测响应：`{"flag":true,"code":0,"data":{"totalBalance":1400,
-     * "memberBalance":0,"buyBalance":0,"activityBalance":1400,...}}`。
-     * 分项列出：会员 / 购买 / 活动赠送 / 星火积分。
+     * 额度查询，cookie 鉴权。data 含 totalBalance / memberBalance / buyBalance /
+     * activityBalance；分项列出：会员 / 购买 / 活动赠送 / 星火积分。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)

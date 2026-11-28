@@ -7,8 +7,6 @@ package com.ribbon.gateway.channel
  * [ErrorClassifier] 从**上游响应**分类出 ErrorKind（HTTP 状态码 + 结构化字段 + 关键词）。
  * 这个类做**存储层反序列化**：账号的 `lastErrorKind` 字段存的是类型名，
  * 读取时需要反查回 ErrorKind。两者职责不重叠。
- *
- * 照搬旧项目，无屎山。
  */
 object ChannelErrorText {
     const val KIND_QUOTA = "Quota"

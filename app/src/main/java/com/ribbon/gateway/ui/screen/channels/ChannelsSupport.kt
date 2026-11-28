@@ -681,8 +681,7 @@ internal fun chDate(ms: Long): String = runCatching {
 
 internal fun chExpiry(acc: Account, now: Long): String {
     if (acc.expiresAtMs <= 0) {
-        // 原先「支持续期的渠道」这一支返回空串 → 账号卡片上关于到期什么都不显示，
-        // 用户无从判断号还能用多久（实测反馈 2026-11-27）。
+        // 到期时间未知也要给提示，不能什么都不显示：
         // 两种情况分开说清：token 不是 JWT（拿不到 exp）vs 是 JWT 但没解出来。
         val raw = acc.accessToken.trim().removePrefix("Bearer ").removePrefix("bearer ")
         val looksJwt = raw.startsWith("eyJ") && raw.count { it == '.' } == 2

@@ -3,16 +3,14 @@ package com.ribbon.gateway.channel
 /**
  * 渠道注册表。**所有已知渠道在这里登记**。
  *
- * 按 id 查找，不支持模糊匹配 —— 渠道 id 是稳定标识，
- * 改名等于换一个渠道（旧项目的 `ChannelRegistry` 就是这么设计的）。
+ * 按 id 查找，不支持模糊匹配 —— 渠道 id 是稳定标识，改名等于换一个渠道。
  *
  * ## 加渠道的顺序
  * 1. 在 `channel/impl/` 下写 `XxxChannel.kt`，实现 [Channel]（需要对话就再实现 [ChatChannel]）
  * 2. 在 [all] 里加一行
  * 3. 界面会自动出现该渠道的登录入口
  *
- * 不需要在别处登记。旧项目里加渠道要改 App.kt、ChannelRegistry、LoginDialog 三处，
- * 漏一处就静默不生效。
+ * 只需要这一处登记，别处不用改。
  */
 object ChannelRegistry {
 
@@ -51,10 +49,7 @@ object ChannelRegistry {
     fun byId(id: String): Channel? = map[id]
 
     /**
-     * 按账号查渠道。
-     *
-     * 旧项目的写法，UI 大量在用（`ChannelRegistry.of(acc)?.supportsCredits`）。
-     * 与 [byId] 的区别只是入参形态，语义一致。
+     * 按账号查渠道。与 [byId] 的区别只是入参形态，语义一致。
      */
     fun of(account: com.ribbon.gateway.store.Account): Channel? = map[account.provider]
 

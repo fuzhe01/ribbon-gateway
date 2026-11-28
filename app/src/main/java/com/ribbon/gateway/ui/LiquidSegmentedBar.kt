@@ -78,10 +78,8 @@ fun LiquidSegmentedBar(
 
     val dockBrush = Brush.verticalGradient(
         listOf(
-            // 【压暗 · 2026-11-27 用户实测「颜色不对，发白」】
-            // 原 0x38(22%) 白色底 + 选中态再叠两层白（0x55 高光 + 0x33 光点），
-            // 三层叠加后选中项变成一块灰白塑料，与深色界面完全脱节。
-            // 深色下白色只该是"极淡的提亮"，不是"涂白"：22% → 7%，10% → 4%。
+            // 深色下白色只该是"极淡的提亮"，不是"涂白"：
+            // 多层白叠加会把选中项变成一块灰白塑料，与深色界面脱节。
             if (isDark) Color(0x12FFFFFF) else Color(0x3DFFFFFF),
             if (isDark) Color(0x0AFFFFFF) else Color(0x1AFFFFFF),
         )
@@ -122,8 +120,7 @@ fun LiquidSegmentedBar(
                     .clip(shape)
                     .background(indBrush)
                     .drawWithCache {
-                        // 高光与光点同步压到原来的 ~1/3：它们叠在容器底之上，
-                        // 容器底已经降到 7%，这两层再亮就又把选中项拉回发白。
+                        // 高光与光点用低透明度，叠在 7% 容器底上保持选中项不发白
                         val top = Brush.verticalGradient(
                             listOf(Color(0x1FFFFFFF), Color(0x00FFFFFF)),
                             startY = 0f,

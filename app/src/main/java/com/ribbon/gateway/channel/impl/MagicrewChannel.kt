@@ -11,6 +11,8 @@ import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
 import com.ribbon.gateway.channel.CheckinCapability
+import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.RefreshFailure
 import com.ribbon.gateway.channel.ChannelErrors
 import com.ribbon.gateway.channel.auth.CookieCredential
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
@@ -30,14 +32,22 @@ import java.security.MessageDigest
 /**
  * Magicrew（超级麦吉），国内站。
  *
- * 登录走网页 localStorage 里的 JWT 与组织码，鉴权头用裸 JWT、不加 Bearer。
+ * 两套凭据两种头：
+ * - 业务接口（模型表/额度/签到）：`Authorization: Bearer <登录JWT>` + organization-code
+ * - 模型网关 `/v1/chat/completions`：`Authorization: Bearer <mgw_ api_key>`，
+ *   key 用 JWT 在 `/api/v1/model-gateway/tokens` 现签（2 小时），refresh_token 一次性轮换。
+ * 边缘按 UA/Origin 拦：UA 用中性 `curl/8.0`，Origin 只认官网 `https://www.letsmagic.cn`。
  */
 object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
-        // 续期：网页登录只捕获 JWT 与组织码，续期所需的 mgw_ key 与 refresh_token 不在捕获体内。
-        refresh = null,
+        refresh = RefreshCapability(
+            supported = true,
+            oneShot = true,             // refresh_token 一次性轮换
+            lifespanMs = 2 * 3600_000L, // mgw_ key 2 小时
+            renewAtPercent = 50,
+        ),
         supportsCredits = true,
         supportsStreaming = true,
         stickySession = false,
@@ -61,29 +71,56 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
 
     private const val EP_CHECKIN = "/api/v1/login-gift"
 
-    /** 带 JWT 与组织码的请求头。JWT 裸放，不加 Bearer。 */
+    /** 网关 key 签发（POST，JWT）与续期（PUT，refresh_token）。 */
+    private const val EP_GATEWAY_TOKENS = "/api/v1/model-gateway/tokens"
+
+    /** 业务接口请求头：Bearer 登录 JWT + 组织码 + 中性 UA + 官网 Origin。 */
     private fun headers(account: Account, accept: String): Map<String, String> = mapOf(
         "Content-Type" to "application/json",
         "Accept" to accept,
-        "Authorization" to account.accessToken,
+        "Authorization" to "Bearer " + jwtOf(account),
         "Organization-Code" to orgOf(account),
+        "User-Agent" to UA,
+        "Origin" to WEB_ORIGIN,
     )
+
+    /** 中性 UA：边缘对浏览器形状 UA 回 405 HTML。 */
+    private const val UA = "curl/8.0"
+
+    /** 国内站只认官网 Origin。 */
+    private const val WEB_ORIGIN = "https://www.letsmagic.cn"
+
+    /** 登录 JWT：extra.jwt 优先（续期后 accessToken 换成 mgw_ key），退回 accessToken。 */
+    private fun jwtOf(account: Account): String {
+        val j = account.extra.optString("jwt").trim()
+        if (j.isNotEmpty()) return j
+        return account.accessToken.trim().removePrefix("Bearer ").trim()
+    }
 
     /** 账号里的组织码。 */
     private fun orgOf(account: Account): String = account.extra.optString("org_code")
 
     // ── 对话 ──────────────────────────────────────────────────────────
 
-    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val url = BASE + EP_CHAT
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
-        val req = Request.Builder()
-            .url(url)
-            .headers(headers(account, "text/event-stream").toHeaders())
-            .post(raw.toRequestBody("application/json".toMediaType()))
-            .build()
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult =
+        withContext(Dispatchers.IO) {
+            // 网关 key：没过期直接用；否则用 refresh_token 续或拿 JWT 现签
+            val key = ensureGatewayKey(account)
+            if (key.isEmpty()) {
+                return@withContext ChatResult.Failed(
+                    code = 401, kind = ErrorKind.AuthInvalid,
+                    message = "麦吉网关密钥不可用，请重新登录",
+                )
+            }
+            val up = rewriteBody(body)
+            val url = BASE + EP_CHAT
+            val raw = up.toString().toByteArray(Charsets.UTF_8)
+            val req = Request.Builder()
+                .url(url)
+                .headers(gatewayHeaders(key).toHeaders())
+                .post(raw.toRequestBody("application/json".toMediaType()))
+                .build()
 
-        return withContext(Dispatchers.IO) {
             try {
                 val resp = Http.client.newCall(req).execute()
                 if (!resp.isSuccessful) {
@@ -124,6 +161,158 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
         }
+
+    /** 模型网关请求头：Bearer mgw_ key，不带组织码（国内站）。 */
+    private fun gatewayHeaders(apiKey: String): Map<String, String> = mapOf(
+        "Content-Type" to "application/json",
+        "Accept" to "text/event-stream",
+        "Authorization" to "Bearer $apiKey",
+        "User-Agent" to UA,
+        "Origin" to WEB_ORIGIN,
+    )
+
+    /**
+     * 请求体改写：max_tokens<512 抬到 512；stream:true 补 include_usage。
+     * 上游对小 max_tokens 直接拒；usage 帧缺了统计拿不到 token 数。
+     */
+    private fun rewriteBody(body: JSONObject): JSONObject {
+        val up = JSONObject(body.toString())
+        val mt = up.optInt("max_tokens", 0)
+        if (mt in 1..511) up.put("max_tokens", 512)
+        if (up.optBoolean("stream", false) && !up.has("stream_options")) {
+            up.put("stream_options", JSONObject().put("include_usage", true))
+        }
+        return up
+    }
+
+    /** 取可用的 mgw_ key：缓存未过期用缓存，否则续期/现签并写回账号池。 */
+    private fun ensureGatewayKey(account: Account): String {
+        val cached = account.accessToken.trim()
+        if (cached.startsWith("mgw_") &&
+            account.expiresAtMs > TimeSource.millis() + 60_000L
+        ) return cached
+        val rt = account.extra.optString("mgw_refresh_token").trim()
+        val issued = if (rt.isNotEmpty()) {
+            runCatching { refreshKey(rt) }.getOrNull() ?: runCatching { issueKey(account) }.getOrNull()
+        } else {
+            runCatching { issueKey(account) }.getOrNull()
+        } ?: return ""
+        persistKey(account, issued)
+        return issued.apiKey
+    }
+
+    /** 一把网关 key。 */
+    private data class GatewayKey(
+        val apiKey: String,
+        val refreshToken: String,
+        val expiresAtMs: Long,
+    )
+
+    /** POST /api/v1/model-gateway/tokens：用登录 JWT 签一把 mgw_ key（2 小时）。 */
+    private fun issueKey(account: Account): GatewayKey? {
+        val req = Request.Builder()
+            .url(BASE + EP_GATEWAY_TOKENS)
+            .headers(headers(account, "application/json").toHeaders())
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        return readKeyResponse(req)
+    }
+
+    /** PUT /api/v1/model-gateway/tokens：refresh_token 换新 key，不需要登录态。 */
+    private fun refreshKey(refreshToken: String): GatewayKey? {
+        val req = Request.Builder()
+            .url(BASE + EP_GATEWAY_TOKENS)
+            .headers(mapOf(
+                "Content-Type" to "application/json",
+                "Accept" to "application/json",
+                "User-Agent" to UA,
+                "Origin" to WEB_ORIGIN,
+            ).toHeaders())
+            .put(JSONObject().put("refresh_token", refreshToken)
+                .toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return readKeyResponse(req)
+    }
+
+    /** 解析签发/续期响应的 data.api_key / refresh_token / api_key_expires_at。 */
+    private fun readKeyResponse(req: Request): GatewayKey? {
+        Http.client.newCall(req).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                RLog.w("Magicrew", "网关 key HTTP " + resp.code + " " + text.take(120))
+                return null
+            }
+            val d = runCatching { JSONObject(text) }.getOrNull()?.optJSONObject("data")
+                ?: return null
+            val key = d.optString("api_key").trim()
+            if (key.isEmpty()) return null
+            return GatewayKey(
+                apiKey = key,
+                refreshToken = d.optString("refresh_token").trim(),
+                expiresAtMs = keyExpiryMs(d.opt("api_key_expires_at")),
+            )
+        }
+    }
+
+    /** 到期时间：毫秒数 / "yyyy-MM-dd HH:mm:ss" / ISO 都认；解析不出按 2 小时估。 */
+    private fun keyExpiryMs(v: Any?): Long {
+        if (v is Number && v.toLong() > 1_000_000_000_000L) return v.toLong()
+        val s = v?.toString()?.trim().orEmpty()
+        if (s.isNotEmpty()) {
+            runCatching {
+                val f = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss", java.util.Locale.US)
+                return f.parse(s)?.time ?: 0L
+            }
+            runCatching { return java.time.Instant.parse(s).toEpochMilli() }
+            runCatching {
+                return java.time.OffsetDateTime.parse(s).toInstant().toEpochMilli()
+            }
+        }
+        return TimeSource.millis() + 2 * 3600_000L
+    }
+
+    /** 新 key 写回账号池：accessToken 换 mgw_ key，JWT 与 refresh_token 落 extra。 */
+    private fun persistKey(account: Account, key: GatewayKey) {
+        val extra = JSONObject(account.extra.toString())
+        if (extra.optString("jwt").isEmpty() && !account.accessToken.startsWith("mgw_")) {
+            extra.put("jwt", account.accessToken)
+        }
+        if (key.refreshToken.isNotEmpty()) extra.put("mgw_refresh_token", key.refreshToken)
+        val updated = account.copy(
+            accessToken = key.apiKey,
+            refreshToken = key.refreshToken.ifEmpty { account.refreshToken },
+            expiresAtMs = key.expiresAtMs,
+            issuedAtMs = TimeSource.millis(),
+            extra = extra,
+        )
+        runCatching {
+            com.ribbon.gateway.ui.adapter.UiBridge.pool.put(updated)
+        }.onFailure { RLog.w("Magicrew", "key 写回失败：" + it.message) }
+    }
+
+    /** 续期入口：refresh_token 换新 key；没有 refresh_token 时用 JWT 现签。 */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        val rt = account.extra.optString("mgw_refresh_token").trim()
+        val issued = try {
+            if (rt.isNotEmpty()) refreshKey(rt) ?: issueKey(account) else issueKey(account)
+        } catch (e: java.io.IOException) {
+            throw RefreshFailure.Network(e.message ?: "网络错误")
+        }
+        if (issued == null) {
+            throw RefreshFailure.TokenExpired("网关 key 续期被拒，请重新登录")
+        }
+        val extra = JSONObject(account.extra.toString())
+        if (extra.optString("jwt").isEmpty() && !account.accessToken.startsWith("mgw_")) {
+            extra.put("jwt", account.accessToken)
+        }
+        if (issued.refreshToken.isNotEmpty()) extra.put("mgw_refresh_token", issued.refreshToken)
+        account.copy(
+            accessToken = issued.apiKey,
+            refreshToken = issued.refreshToken.ifEmpty { account.refreshToken },
+            expiresAtMs = issued.expiresAtMs,
+            issuedAtMs = TimeSource.millis(),
+            extra = extra,
+        )
     }
 
     /** 分类上游错误：业务码优先。 */
@@ -294,7 +483,8 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 refreshToken = jwt,
                 expiresAtMs = jwtExpMs(jwt),
                 issuedAtMs = TimeSource.millis(),
-                extra = JSONObject().put("org_code", org).put("login_via", "cookie"),
+                extra = JSONObject().put("org_code", org).put("login_via", "cookie")
+                    .put("jwt", jwt),
             )
         }
 

@@ -194,7 +194,7 @@ object GatewayService {
         return RLog.format(com.ribbon.gateway.core.TimeSource.millis(), lv, tag, body)
     }
 
-    // ── 日志（全部走 RLog，不许再直接调 android.util.Log） ──────────
+    // ── 日志（全部走 RLog，不直接调 android.util.Log） ──────────
 
     fun log(msg: String) = RLog.i("Gate", msg)
 

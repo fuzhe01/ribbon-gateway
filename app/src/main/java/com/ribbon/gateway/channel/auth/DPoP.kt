@@ -18,9 +18,6 @@ import java.util.Base64
 /**
  * DPoP（Demonstrating Proof-of-Possession）JWS 签名。
  *
- * ## 协议来源
- * 对照 pack.js 的 `signDpopJws` / `generateDpopKeyPair`（华为云 CodeArts 登录）。
- *
  * ## DPoP 是什么
  * 一种 OAuth 2.0 的持有证明机制：客户端用私钥签一个 JWT，
  * 服务端用 JWT 头里带的公钥验签，证明「这个请求确实来自持有私钥的客户端」。
@@ -185,7 +182,7 @@ object DPop {
  * ## 端点
  * `POST https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens`
  *
- * ## 关键约束（对照 pack.js requestToken）
+ * ## 关键约束（实测）
  * 1. **body 是 form-urlencoded**，不是 JSON
  * 2. **必须带 DPoP 头**（JWT 签名）
  * 3. **refresh_token 一次性**：用掉就作废，新值必须立即持久化

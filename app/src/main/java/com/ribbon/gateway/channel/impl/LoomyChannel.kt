@@ -7,6 +7,7 @@ import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CheckinResult
+import com.ribbon.gateway.channel.CheckinCapability
 import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
@@ -34,8 +35,8 @@ import java.util.concurrent.ConcurrentHashMap
 object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
-        // 无每日签到与续期端点
-        checkin = null,
+        // 每日额度手动初始化（points/first-login），幂等：已领返回 alreadyProcessed
+        checkin = CheckinCapability(daily = true, repeatable = false),
         refresh = null,
         supportsCredits = true,
         supportsStreaming = true,
@@ -65,6 +66,9 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     /** 新手任务列表路径。 */
     private const val EP_TASKS = "/onboarding/tasks"
+
+    /** 每日额度初始化（签到语义），POST body {}。 */
+    private const val EP_FIRST_LOGIN = "/points/first-login"
 
     /** 新手任务完成上报路径。 */
     private const val EP_TASK_COMPLETE = "/onboarding/tasks/complete"
@@ -175,24 +179,9 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     }
 
     /**
-     * 额度查询。
-     *
-     * 端点：`GET https://loomyad.xunfei.cn/api/v1/points/balance`
-     *
-     * ## 实测确认（2026-11-27，用真实账号）
-     *
-     * 响应：
-     * ```json
-     * {"code":"000000","desc":"成功",
-     *  "data":{"balance":11288,"dailyBalance":4543,"availableBalance":15831}}
-     * ```
-     *
-     * 三个字段的含义：
-     * - `balance`：永久积分（充值/邀请/新手任务获得，不过期）
-     * - `dailyBalance`：每日积分（当天额度，隔天重置）
-     * - `availableBalance`：可用总额 = balance + dailyBalance
-     *
-     * 业务码是**字符串** `"000000"`，不是数字 0 —— 这点与多数渠道不同。
+     * 额度查询：GET /points/balance。业务码是字符串 "000000"。
+     * balance = 永久积分，dailyBalance = 每日积分（隔天重置），
+     * availableBalance = 可用总额（balance + dailyBalance）。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val url = BASE + EP_BALANCE
@@ -231,8 +220,44 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         }
     }
 
-    /** 无每日签到端点，dailyBalance 由服务端按天重置。 */
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    /**
+     * 每日额度初始化：`POST /points/first-login`，body {}。
+     * 幂等：当天已领返回 alreadyProcessed=true，不是错误。
+     * 到账额度 = dailyQuota - dailyConsumed。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(BASE + EP_FIRST_LOGIN)
+            .headers(bizPostHeaders(account).toHeaders())
+            .post("{}".toRequestBody("application/json".toMediaType()))
+            .build()
+        try {
+            Http.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext CheckinResult.Failed("HTTP ${resp.code}")
+                }
+                val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                    ?: return@withContext CheckinResult.Failed("响应不是 JSON")
+                if (root.optString("code") != OK_CODE) {
+                    return@withContext CheckinResult.Failed(
+                        root.optString("desc").ifEmpty { "code=${root.optString("code")}" })
+                }
+                val d = root.optJSONObject("data")
+                    ?: return@withContext CheckinResult.Failed("响应缺少 data")
+                if (d.optBoolean("alreadyProcessed", false)) {
+                    CheckinResult.AlreadyClaimed
+                } else {
+                    val quota = numOrNull(d.opt("dailyQuota"))
+                    val consumed = numOrNull(d.opt("dailyConsumed"))
+                    val granted = if (quota != null && consumed != null)
+                        (quota - consumed).coerceAtLeast(0.0) else 0.0
+                    CheckinResult.Claimed(credit = granted, unit = "积分")
+                }
+            }
+        } catch (e: Exception) {
+            CheckinResult.Failed("${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+        }
+    }
 
     /** 模型名拆可读名与倍率。 */
     private fun splitNameAndRate(rawName: String, fallbackId: String): Pair<String, String> {

@@ -397,7 +397,8 @@ object MonkeyCodeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         if (instructions is JSONArray) {
             val parts = mutableListOf<String>()
             for (i in 0 until instructions.length()) {
-                val t = textOfBlock(instructions.opt(i))
+                val block = instructions.opt(i)
+                val t = firstTextOf(block).ifEmpty { textOfBlock(block) }
                 if (t.isNotEmpty()) parts.add(t)
             }
             if (parts.isNotEmpty()) return parts.joinToString("\n")

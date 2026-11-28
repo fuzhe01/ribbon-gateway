@@ -143,7 +143,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
      * 对话请求头。
      *
      * 官方客户端每个请求都带全套 IDE 标识与三个会话 ID，缺任何一个
-     * 上游按「请求不合法」拒绝（旧项目同样全带，CodeBuddyClient.kt:142-162）。
+     * 上游按「请求不合法」拒绝。
      */
     private fun headers(account: Account): Map<String, String> {
         val n = convSeq.incrementAndGet()
@@ -289,7 +289,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
 
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val url = "$BASE$EP_REFRESH"
-        // 实测（2026-11-27）：这套头缺一个就 403
+        // 这套头缺一个就 403
         val headers = mapOf(
             "Authorization" to "Bearer " + account.accessToken,
             "X-Domain" to DOMAIN,
@@ -304,7 +304,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         val req = Request.Builder()
             .url(url)
             .headers(headers.toHeaders())
-            // 实测 body 是**空字节**，不是 "{}"
+            // 续期请求 body 为空字节
             .post(ByteArray(0).toRequestBody())
             .build()
         val resp = try {
@@ -322,8 +322,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应非 JSON")
         val data = o.optJSONObject("data")
             ?: throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 data")
-        // 实测字段是**驼峰** accessToken / refreshToken / expiresIn，
-        // 不是下划线。写错会拿不到 token。
+        // 响应字段为驼峰：accessToken / refreshToken / expiresIn
         val newToken = data.optString("accessToken")
         if (newToken.isEmpty()) {
             throw com.ribbon.gateway.channel.RefreshFailure.Other("响应缺少 accessToken")
@@ -383,9 +382,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             val packages = mutableListOf<CreditPackage>()
             for (i in 0 until accounts.length()) {
                 val item = accounts.getJSONObject(i)
-                // 实测 SubProductName 更精确：
-                //   "腾讯云代码助手 (IDE) - 赠送包" vs PackageName "CodeBuddy个人版国内运营裂变包"
-                // 前者能看出是什么包，后者是营销名。
+                // 包名优先 SubProductName（产品名），回退 PackageName / PackageCode
                 val name = item.optString("SubProductName")
                     .ifEmpty { item.optString("PackageName") }
                     .ifEmpty { item.optString("PackageCode") }
@@ -452,13 +449,8 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             if (statusO.optInt("code") != 0) return@withContext null
             val statusData = statusO.optJSONObject("data") ?: return@withContext null
 
-            // 实测响应（字段名与猜测完全不同）：
-            // {"active":true,"today_checked_in":true,"streak_days":56,
-            //  "daily_credit":100,"today_credit":100,"is_streak_day":false,
-            //  "week_checkin_days":0,"week_progress":[false x7],"total_credits":5600}
-            //
-            // 之前猜的 claimable / status 两个字段**都不存在**，
-            // optBoolean("claimable") 恒返回 false → 永远判「不可领取」。
+            // 活动状态响应字段：active / today_checked_in / streak_days /
+            // daily_credit / week_checkin_days / week_progress / total_credits
             val active = statusData.optBoolean("active", false)
             if (!active) {
                 return@withContext CheckinResult.NotEligible("该账号未开通签到活动")
@@ -519,7 +511,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
         put("X-Domain", DOMAIN)
         put("X-Product", "SaaS")
         put("X-Product-Code", "codebuddy")
-        // uid 在 account.uid 上，不在 extra 里 —— 实测 403 就是因为缺这个头。
+        // X-User-Id 取 account.uid；缺这个头上游回 403
         val uid = account.uid
         if (uid.isNotEmpty() && !uid.startsWith("buddy-")) put("X-User-Id", uid)
         val eid = account.enterpriseId

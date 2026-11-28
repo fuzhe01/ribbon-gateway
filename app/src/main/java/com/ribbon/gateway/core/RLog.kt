@@ -9,16 +9,13 @@ import java.util.concurrent.ConcurrentLinkedDeque
 /**
  * 全局日志。**唯一的写日志入口**。
  *
- * ## 旧项目的问题
- * `ap-aggregator-open` 里同时存在 9 种写法：
- * `Log.e` / `Log.w` / `GatewayService.log` / `logLevel` / `logTag` /
- * `logT` / `logW` / `logE` / `onLog?.invoke`。
- * 结果是同一条日志可能在 logcat 里、可能在内存里、可能在文件里，
+ * ## 为什么只留一个入口
+ * 多种写日志方式并存时，同一条日志可能在 logcat 里、可能在内存里、可能在文件里，
  * 界面看到的和导出的对不上，排查时不知道去哪找。
  *
  * 这里只留一个对象，所有调用走它。**不允许在别处直接调 `android.util.Log`**。
  *
- * ## 级别判定（与 framework-gate 第五章一致）
+ * ## 级别判定
  * - **E**：上游给了真实故障（5xx、凭据失效、解析失败、写盘失败）
  * - **W**：本侧的保护动作 / 过程记录 / 未完成但非上游故障（换号、熔断、客户端断开、超时）
  * - **I**：正常流转（请求成功、拿到模型列表、续期成功）
@@ -182,9 +179,8 @@ object RLog {
      *
      * 格式：`[HH:mm:ss] <ch> <LABEL> [tag] message`
      *
-     * 旧项目的教训：解析端写 `line[i+1]` 判级别，而 `]` 后面是空格，
-     * 条件恒 false，分级从上线起就没生效过。所以格式定死在这里，
-     * 任何改动都要同步检查所有读取它的地方。
+     * 解析端按下标判级别时依赖这个格式的每个字符（`]` 后面是空格）。
+     * 格式定死在这里，任何改动都要同步检查所有读取它的地方。
      */
     fun format(timeMs: Long, level: Level, tag: String, msg: String): String {
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(timeMs))

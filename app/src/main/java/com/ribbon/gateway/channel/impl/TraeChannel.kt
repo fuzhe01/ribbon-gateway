@@ -32,26 +32,17 @@ import org.json.JSONObject
 import java.io.InputStream
 
 /**
- * TRAE（字节跳动）。
- *
- * ## 端点
- * - 对话：`POST https://trae-api-cn.mchost.guru/api/agent/v3/llm_utils_chat`
- *
- * ## 关键约束（对照 pack.js 实测）
- * 1. **鉴权头**：`Authorization: Cloud-IDE-JWT <token>`（不是 Bearer！）
- *    + X-Cloudide-Token + X-Ide-Token + X-Uid + X-App-Id + X-Ide-Version 等一整套 SOLO 头
- * 2. **请求体 SOLO 变换**：stream:true + function:"solo_work_lite" + config_name
- *    + content 转 [{type:"text",text:...}] 数组 + tool_calls 的 function→function_call
- * 3. **响应是私有 SSE**：event:output / event:token_usage / event:done / event:error
- *    需要渠道内转换成 OpenAI chunk 再交出
+ * TRAE（字节跳动）。对话走 trae-api-cn.mchost.guru 的 llm_utils_chat。
+ * 鉴权用 Authorization: Cloud-IDE-JWT + 一整套 SOLO 头；请求体做 SOLO 变换
+ * （stream:true、function:"solo_work_lite"、content 转数组、function→function_call）；
+ * 响应是私有 SSE（output / token_usage / done / error），渠道内转 OpenAI chunk。
  */
 object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, OAuthProtocol,
     com.ribbon.gateway.channel.auth.CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, autoDailyGrant = true),
-        // 实测续期成功：TokenExpireDuration = 1209600000ms = 14 天。
-        // refresh_token 一次性，用掉即废。
+        // token 寿命 14 天（TokenExpireDuration=1209600000ms）；refresh_token 一次性
         refresh = com.ribbon.gateway.channel.RefreshCapability(
             supported = true,
             oneShot = true,
@@ -69,7 +60,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override val brandColor = 0xFF00BFA6
     /** 登录走 OAuth loopback：浏览器授权后回调 127.0.0.1 换票。 */
     override val loginKind = Channel.LoginKind.OAUTH
-    override val defaultModel = "DeepSeek-V4-Flash-Official"
+    override val defaultModel = "glm-5.2"
 
     /** 对话网关。 */
     private const val BASE = "https://trae-api-cn.mchost.guru"
@@ -137,6 +128,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         "multimodal", "system_diagnosis",
     )
 
+    /** 模型 → function 分组映射：fetchModels 时记录，chat 按它选 function。 */
+    private val modelFunction = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** 拉上游模型 id 列表：按 config_name 去重，跳过隐藏/关闭/非对话配置。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         val body = JSONObject()
@@ -166,8 +160,10 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 ?: return@withContext emptyList()
             val seen = LinkedHashSet<String>()
             val out = mutableListOf<String>()
+            val meta = mutableListOf<JSONObject>()
             for (i in 0 until groups.length()) {
                 val g = groups.optJSONObject(i) ?: continue
+                val fn = g.optString("function")
                 val list = g.optJSONArray("config_info_list")
                     ?: g.optJSONArray("ConfigInfoList") ?: continue
                 for (j in 0 until list.length()) {
@@ -179,7 +175,25 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     val name = c.optString("config_name")
                     if (name.isEmpty() || !seen.add(name)) continue
                     out.add(name)
+                    if (fn.isNotBlank()) modelFunction[account.uid + "/" + name] = fn
+                    val disp = c.optJSONObject("display_config")
+                    val o = JSONObject().put("id", name)
+                        .put("name", disp?.optString("display_name")?.ifEmpty { name } ?: name)
+                    val rateCfg = c.optString("display_contact_config").takeIf { it.isNotEmpty() }
+                        ?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    val rateObj = rateCfg?.optJSONObject("consumption_rate")
+                        ?: rateCfg?.optJSONObject("ConsumptionRate")
+                    if (rateObj != null && rateObj.optBoolean("enable", true)) {
+                        val data = rateObj.optJSONObject("data") ?: rateObj.optJSONObject("Data")
+                        val rate = data?.optDouble("rate", Double.NaN) ?: Double.NaN
+                        if (!rate.isNaN() && rate >= 0) o.put("credits", "x$rate")
+                    }
+                    meta.add(o)
                 }
+            }
+            if (meta.isNotEmpty()) {
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
             }
             out
         } catch (e: Exception) {
@@ -221,14 +235,21 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /** 请求体 SOLO 变换：content 转数组、tool_calls 改 function_call、加 function/config_name。 */
-    private fun transformBody(body: JSONObject): JSONObject {
+    private fun transformBody(body: JSONObject, account: Account): JSONObject {
         val out = JSONObject(body.toString())
         out.put("stream", true)
-        out.put("function", FUNCTION)
         val model = out.optString("model")
         val baseModel = if (model.contains("__")) model.split("__")[0] else model
-        out.put("config_name", baseModel.ifEmpty { defaultModel })
-        out.put("model", baseModel.ifEmpty { defaultModel })
+        val finalModel = baseModel.ifEmpty { defaultModel }
+        // function 分组：客户端显式给的优先，其次模型列表记录的映射，最后默认
+        val fn = out.optString("function").ifBlank {
+            modelFunction[account.uid + "/" + finalModel]?.takeIf { it.isNotBlank() } ?: FUNCTION
+        }
+        out.put("function", fn)
+        out.put("config_name", finalModel)
+        out.put("model", finalModel)
+        // 上游不认 prompt_cache_key（cached_tokens 恒 0），不透传
+        out.remove("prompt_cache_key")
 
         // content 转 [{type:"text",text:...}] 数组
         val msgs = out.optJSONArray("messages") ?: JSONArray()
@@ -258,7 +279,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
-        val soloBody = transformBody(body)
+        val soloBody = transformBody(body, account)
         val raw = soloBody.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
@@ -399,38 +420,12 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /**
-     * 续期。
-     *
-     * 端点：`POST https://api.trae.com.cn/cloudide/api/v3/trae/oauth/ExchangeToken`
-     *
-     * **域名是 api.trae.com.cn** —— 与额度/签到的 api.trae.cn、
-     * 对话的 trae-api-cn.mchost.guru 都不同。三个域名三套用途，拿错就 404。
-     *
-     * 请求：
-     * ```json
-     * {"ClientID":"en1oxy7wnw8j9n","RefreshToken":"xxx",
-     *  "ClientSecret":"-","UserID":""}
-     * ```
-     *
-     * 实测响应（2026-11-27）：
-     * ```json
-     * {"Result":{"ClientID":"...","RefreshExpireAt":...,
-     *   "RefreshToken":"VphZblT4...","Token":"eyJhbGciOiJSUzI1...",
-     *   "TokenExpireAt":1797005024172,
-     *   "TokenExpireDuration":1209600000,"UserJwt":"..."}}
-     * ```
-     * [TokenExpireDuration] = 1209600000 毫秒 = 14 天。
-     *
-     * ## 时间字段三种形态
-     * - `TokenExpireAt` > 1e12 → 已经是毫秒
-     * - `TokenExpireAt` > 0 → 秒，要乘 1000
-     * - `TokenExpireDuration` → 剩余毫秒数，加到当前时间
-     *
-     * 三种都要处理，否则算出的过期时间可能差 1000 倍。
-     *
-     * ## refresh_token 一次性
-     * 提交即作废。但**不能在发请求前标记已消耗** ——
-     * 连接都没建立就抛异常时票没发出去，此时标记会让用户被误报要求重登。
+     * 续期：POST api.trae.com.cn/cloudide/api/v3/trae/oauth/ExchangeToken
+     * （与额度/签到的 api.trae.cn、对话域名各自独立）。
+     * 请求 {ClientID, RefreshToken, ClientSecret:"-", UserID:""}；
+     * 响应 Result.{Token, RefreshToken, TokenExpireAt, TokenExpireDuration, UserJwt}。
+     * 时间字段三形态：TokenExpireAt>1e12 为毫秒、>0 为秒、TokenExpireDuration 为剩余毫秒。
+     * refresh_token 一次性，请求发出后才标记消耗。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val rt = account.refreshToken
@@ -526,7 +521,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         val url = UG_HOST + EP_CREDITS
         val uid = account.uid.ifEmpty { account.extra.optString("uid") }
         val headers = checkinHeaders(uid, account.accessToken)
-        // **POST 且必须带 body**：GET 会 404。实测确认。
+        // POST 且必须带 body，GET 回 404
         val body = JSONObject()
             .put("require_usage", true)
             .put("req_source", 2)
@@ -546,12 +541,8 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             // 业务码在顶层 code，0 = 成功
             if (o.optInt("code", -1) != 0) return@withContext null
 
-            // 实测结构：
-            // {"total_balance":837.69,
-            //  "balance_summary":[{"source":1,"total_balance":837.69}],
-            //  "usage_summary":{"consumed_amount":262.31,"total_amount":1100,
-            //                   "consumption_ratio":0.238},
-            //  "user_entitlement_pack_list":[{"display_desc":"免费",...}]}
+            // 响应字段：total_balance / balance_summary / usage_summary(consumed_amount,
+            // total_amount) / user_entitlement_pack_list
             val total = o.optDouble("total_balance", -1.0)
             if (total < 0) return@withContext null
 
@@ -598,18 +589,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /**
-     * 每日签到。
-     *
-     * 端点（都在 api.trae.cn 上，**全部 POST**）：
-     * - POST /trae/api/v2/ug/checkin_credits/status 查状态
-     * - POST /trae/api/v2/ug/checkin_credits/claim 领取
-     *
-     * 实测响应：{"checked_in":true,"code":0,"credits":100,
-     *           "did_checked_in":true,"enable":true,"extra_credits":100}
-     * 字段是**顶层**的，不在 data 里。
-     *
-     * 签到需要一套市场端头（traeCheckinHeaders），从 userId 派生
-     * deviceId / marketUserId / sessionId / traceId / requestId。
+     * 每日签到（api.trae.cn，全部 POST）：checkin_credits/status 查状态、
+     * checkin_credits/claim 领取。响应字段在顶层（checked_in / code / credits /
+     * did_checked_in / enable / extra_credits）。市场端头从 userId 派生设备标识。
      */
     override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
         try {
@@ -618,10 +600,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
             val headers = checkinHeaders(uid, account.accessToken)
 
-            // ① 查签到状态。**POST** 不是 GET（GET 会 404）。
-            // 实测响应：
-            // {"checked_in":true,"code":0,"credits":100,"did_checked_in":true,
-            //  "enable":true,"extra_credits":100,"message":"success"}
+            // ① 查签到状态（POST，GET 回 404）；字段在顶层
             val statusUrl = UG_HOST + EP_CHECKIN_INFO
             val statusReq = Request.Builder()
                 .url(statusUrl)
@@ -682,7 +661,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     "业务码 " + bizCode + ": " + claimO.optString("message")
                 )
             }
-            // did_checked_in = 本次是否真的签上了（false 表示之前已签）
+            // did_checked_in = 本次是否真的签上了（false 表示今日已签过）
             if (!claimO.optBoolean("did_checked_in", false)) {
                 return@withContext CheckinResult.AlreadyClaimed
             }
@@ -697,9 +676,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /**
-     * TRAE 市场端签到头。
-     *
-     * 对照 pack.js 的 traeCheckinHeaders。从 userId 派生
+     * TRAE 市场端签到头。从 userId 派生
      * deviceId / marketUserId / sessionId，生成 traceId 和 requestId。
      */
     private fun checkinHeaders(uid: String, token: String): Map<String, String> {
@@ -730,9 +707,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     /**
      * 确定性字节流：SHA-256("${salt}:${seed} + counter")，每 32 字节一轮。
-     *
-     * 对照 pack.js 的 seededStream。用于从 uid 派生设备标识，
-     * 同 uid 每次派生出的值一致。
+     * 用于从 uid 派生设备标识，同 uid 每次派生出的值一致。
      */
     private fun seededStream(seed: String, salt: String, nbytes: Int): ByteArray {
         val prefix = "$salt:$seed"

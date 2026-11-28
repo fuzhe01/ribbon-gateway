@@ -49,7 +49,7 @@ data class FlowRow(
     val streaming: Boolean,
     val accountKey: String = "",
     val groupName: String = "",
-    /** 阶段。界面所有阶段文案都由它派生，不许各自读 accountLabel 是否为空来猜。 */
+    /** 阶段。界面所有阶段文案由它派生。 */
     val phase: InFlightPhase = InFlightPhase.SELECTING,
     /** 结局。null = 仍在途。非 null 表示这行是刚结束、还在停留期内的条目。 */
     val outcome: InFlightOutcome? = null,
@@ -60,27 +60,14 @@ data class FlowRow(
 /** 该行是否已结束（结束态要按结局着色、且不计入「在途」数）。 */
 internal fun isEndedOf(row: FlowRow): Boolean = row.outcome != null
 
-/**
- * 结束态文案的**唯一入口**。与 phaseLabelOf 分开：阶段说「在做什么」，结局说「做成了没有」，
- * 两者可以同时成立（REQUESTING 阶段结束 → 变成 SUCCEEDED/FAILED/INCOMPLETE）。
- *
- * 文案只讲用户能据此行动的事（AGENTS.md 第十节：不写实现细节与内部纪律）：
- * · 「成功」——没什么要做的
- * · 「失败」——看原因、考虑换号或重登
- * · 「未完成」——本侧没排上，去调并发或等一等；**不能说成失败**，那会误导用户去查上游
- */
+/** 结束态文案唯一入口：成功 / 失败 / 未完成（本侧没排上，区别于上游失败）。 */
 internal fun outcomeLabelOf(outcome: InFlightOutcome): String = when (outcome) {
     InFlightOutcome.SUCCEEDED -> "成功"
     InFlightOutcome.FAILED -> "失败"
     InFlightOutcome.INCOMPLETE -> "未完成"
 }
 
-/**
- * 阶段文案的**唯一入口**。
- *
- * 三处显示（行内 :79 无障碍 / :519 列标签 / :546 紧凑账号名）原本各写各的「选号中」，
- * 现在统一从这里取。改文案只改这一处，避免出现「一处改了另外两处没改」的分裂。
- */
+/** 阶段文案唯一入口，行内无障碍 / 列标签 / 紧凑账号名共用。 */
 internal fun phaseLabelOf(phase: InFlightPhase): String = when (phase) {
     InFlightPhase.SELECTING -> "选号中"
     InFlightPhase.QUEUING -> "排队中"
@@ -91,14 +78,7 @@ internal fun phaseLabelOf(phase: InFlightPhase): String = when (phase) {
 internal fun phaseReplacesAccountOf(phase: InFlightPhase): Boolean =
     phase != InFlightPhase.REQUESTING
 
-/**
- * 这一行在账号栏该显示什么。**唯一判定入口**，三处显示（无障碍/列标签/兜底）都走它。
- *
- * 优先级：结束态 > 阶段 > 账号名。
- * 结束态优先是因为「刚失败」比「它当时在请求中」更该被看到；
- * 阶段其次是因为选号/排队时还没有账号名可显示；
- * 否则照常显示账号名。
- */
+/** 账号栏显示文案的唯一判定入口，优先级：结束态 > 阶段 > 账号名。 */
 internal fun accountColumnLabelOf(row: FlowRow): String = when {
     row.outcome != null -> outcomeLabelOf(row.outcome)
     phaseReplacesAccountOf(row.phase) ->
@@ -120,17 +100,8 @@ fun InFlightFlowView(
     val topo = remember(rows) { FlowTopology.of(rows) }
     val rowCount = topo.rowCount.coerceAtLeast(1)
 
-    // 最新一条失败原因（数据在 FlowRow.failReason，网关算好直传）。
-    // 原先只声明赋值、界面从不显示 —— dev-gate 闸门二四段断在「展示」。
-    // 取最近一条：rows 已由 buildInFlightRows 按 startedAtMs 降序（:676 sortedByDescending），
-    // 即**最新在前**，所以 firstOrNull 取到的就是最新那条。
-    // 原写法多了一步「再反转一次」，把顺序倒成最旧在前 → firstOrNull 取到最旧，与注释相反。
-    //
-    // 这里**只做换行清理，不做长度截断**：截断必须按像素宽度而非字符数——
-    // 40 个中文在 textMicro 下可能超过可用宽度，而 drawRightAligned 按 right-tw 定位，
-    // 宽度超出时起点变负 → 文本从屏幕左边界外开始画 → **丢的是开头**（比丢掉尾更糟：
-    // 用户看到「…失败」却不知道是哪个账号失败）。
-    // 实际截断在绘制处交给既有 fitLabel（按 measureWidth 先缩字号再砍尾加「…」，保留开头）。
+    // 最新一条失败原因（rows 按 startedAtMs 降序，firstOrNull 即最新）。
+    // 这里只清理换行；截断在绘制处由 fitLabel 按像素宽度处理，保留开头。
     val failNote = remember(rows) {
         rows.firstOrNull { it.failReason.isNotEmpty() }
             ?.failReason?.replace('\n', ' ').orEmpty()
@@ -140,19 +111,17 @@ fun InFlightFlowView(
         FlowMetrics.rowH * rowCount + FlowMetrics.labelRoom +
         (if (extra > 0 || failNote.isNotEmpty()) FlowMetrics.noteH else 0.dp)
 
-    // 注意命名：这是**动画相位**（0..1 循环），与 row.phase（请求阶段枚举）无关。
-    // 两者原先都叫 phase，同一作用域内共存会让人把小写的动画变量误读成阶段。
+    // 动画相位（0..1 循环），与 row.phase（请求阶段枚举）无关
     val animPhase = if (WbTheme.reduceMotion) FLOW_STILL_PHASE else flowPhase()
 
     val spoken = remember(rows, extra, portLabel) {
         buildString {
-            // 与视觉标题同口径（:350）：只数仍在途的，不含停留期内的已结束条目。
+            // 只数仍在途的，不含停留期内的已结束条目
             append("实时流向，共 ").append(rows.count { !isEndedOf(it) } + extra).append(" 条在途。")
             rows.forEach { row ->
                 append(if (row.groupName.isEmpty()) "" else row.groupName + "，")
                 append(row.providerName).append('，').append(row.model).append('，')
-                // 文案同源：走 accountColumnLabelOf 这一个入口（结束态 > 阶段 > 账号名）。
-                // 无障碍朗读与视觉显示必须是同一套判断，否则读屏用户听到的与看到的不是一回事。
+                // 无障碍朗读与视觉显示同走 accountColumnLabelOf
                 append(accountColumnLabelOf(row))
                     .append(if (row.streaming) "，流式；" else "，整段；")
             }
@@ -410,14 +379,7 @@ private fun DrawScope.drawFlow(
         val tail = (head - FlowMetrics.trailLen.toPx()).coerceAtLeast(0f)
         seg.reset()
         measure.getSegment(tail, head, seg, true)
-        // 着色按**结构化结局**分派，不靠文案字面（AGENTS.md 第十节：级别来自结构化字段；
-        // 且「文案级别与视觉标识必须一致」——只改文案不改颜色等于没说）。
-        // 三档对应三种处置：
-        //   失败   → tokens.bad  红：上游确实给了故障，需要用户注意
-        //   未完成 → tokens.warn 黄：本侧没排上/超时/客户端断开，**不是上游故障**
-        //   成功 / 在途 → 保持原样（accent / textPrimary）
-        // 在途与成功都用原色，是因为「刚成功」只需要绿一下就走，
-        // 不值得为它引入第四种颜色把调色板撑乱。
+        // 着色按结构化结局分派：失败红 / 未完成黄（本侧原因）/ 成功与在途用原色
         val flowColor = when (r.outcome) {
             InFlightOutcome.FAILED -> tokens.bad
             InFlightOutcome.INCOMPLETE -> tokens.warn
@@ -545,7 +507,7 @@ private fun DrawScope.drawFlow(
     }
 
     // 最新失败原因：note 区右对齐（与「还有 N 条」左对齐错开，互不遮挡）。
-    // 这是 failReason 的**唯一展示点**（dev-gate 闸门二第四段：展示）。
+    // 这是 failReason 的**唯一展示点**。
     // 颜色用 warn，与 LogsPage 里「客户端配置问题」同色系——失败但可读。
     //
     // 截断按**像素宽度**走既有 fitLabel（先缩字号、再砍尾加「…」，保留开头）。
@@ -634,11 +596,8 @@ private fun labelOf(col: Int, key: String, rows: List<FlowRow>): String = when (
     else -> {
         val pid = key.substringBefore(NUL)
         val uid = key.substringAfter(NUL)
-        // 阶段文案同源：先按 phase 决定要不要顶替账号名，再回落到账号名/紧凑 uid。
-        // 原实现无条件 `ifEmpty { "选号中" }`，把 QUEUING（号已选好、在排队）
-        // 也显示成「选号中」——用户据此去查账号池，方向就是错的。
+        // 阶段顶替与账号名回落统一走 accountColumnLabelOf（QUEUING 显示「排队中」）
         val row = rows.firstOrNull { it.providerId == pid && it.accountKey == uid }
-        // 同一个入口，与无障碍朗读共用一套优先级，改文案只改 accountColumnLabelOf。
         if (row != null) accountColumnLabelOf(row) else compactAccount(uid)
     }
 }
@@ -694,17 +653,14 @@ fun buildInFlightRows(store: AccountStore): Pair<List<FlowRow>, Int> {
                 streaming = it.streaming,
                 accountKey = uid,
                 groupName = gname,
-                // 阶段直传，不在这里推断。界面三处文案统一由 phaseLabelOf 派生。
+                // 阶段直传，界面文案统一由 phaseLabelOf 派生
                 phase = it.phase,
-                // 结束态同样直传：是否已结束、成了还是没成，都是网关算好的事实，
-                // 界面不重新推断（第十节：级别来自结构化字段，不许靠文案字符串猜）。
+                // 结束态直传网关算好的结构化结果
                 outcome = it.outcome,
                 failReason = it.failReason,
             )
         }
-    // 「还有 N 条未展开」的口径：只数**仍在途**的，不含刚结束还在停留期内的条目。
-    // 否则请求刚成完、正在显示「成功」的那 1.5 秒里，标题的数字仍把它算进在途，
-    // 与用户看到的「已经结束了」自相矛盾。
+    // 「还有 N 条未展开」只数仍在途的，不含停留期内的已结束条目
     val liveCount = flights.count { it.outcome == null }
     val hiddenLive = (liveCount - rows.count { it.outcome == null }).coerceAtLeast(0)
     return rows to hiddenLive

@@ -145,16 +145,13 @@ internal fun formatStamp(time: Long): String = stampFmt.format(Date(time))
 internal fun logLevelOf(line: String): Char {
     // 真实格式见 GatewayService.formatLog："[" + HH:mm:ss + "] " + level + " " + tag + " " + body
     // 即 ] 与级别字母之间**有一个空格**：`[08:00:00] E ERRO  ...`
-    // 原先检查 line[i+1] 是级别字母——它实际是那个空格，条件恒 false，
-    // 于是**显式标记从未生效过**，所有行一律落到下面的兜底启发式（2026-11-26 探针实测）。
-    // 正确位置是 i+2（级别）且 i+3 为空格。
+    // 级别字母在 i+2（i+1 是空格），且 i+3 为空格。
     val i = line.indexOf(']')
     if (i >= 0 && i + 3 < line.length) {
         val c = line[i + 2]
         if ((c == 'E' || c == 'W' || c == 'I') && line[i + 3] == ' ') return c
     }
-    // 无显式标记行的兜底判据。不许只凭「失败」二字判 E——任务汇总/熔断保护都含「失败」
-    // 但不是上游故障。按文案形态区分（现查 logTag/log 调用点全集）：
+    // 无显式标记行的兜底判据，按文案形态区分级别：
     val trimmed = line.trimStart()
     return when {
         // 熔断器状态转换是保护机制动作，不是故障 → W
@@ -169,17 +166,7 @@ internal fun logLevelOf(line: String): Char {
             trimmed.startsWith("← 429") -> 'W'
         // 真正的上游错误标记 → E
         line.contains("✗") || line.contains("⛔") || line.contains("ERRO") -> 'E'
-        // 下面这条原是 `contains("异常") || contains("错误") -> 'E'`，**太宽**：
-        // 按字样判会把过程记录/统计/上游业务文案都算成我们的故障。现查实证：
-        //   · 「← 流首帧错误，换号重试」  过程记录，一轮结束另有 ✗ 总结 → 应为 W
-        //   · 「⏹ 流内已判定为错误，立即停止读取」 保护动作，不是故障 → 应为 W
-        //   · 「Marvis q36诊断[3] getQimei()异常」 诊断探针失败，主流程继续 → 应为 W
-        //   · 上游 429 原文「系统检测到当前账号存在异常调用」 是上游限流说明,不是我们的错
-        // 按 AGENTS 第十节「文案不是判据」+ 本函数已有做法（熔断器[ / 自动任务：按句式）：
-        // 只认**明确的故障句式**，不认单独两个字。
-        // ✗ / ⛔ 已由上一行 line.contains 覆盖，这里不再重复（避免死分支）。
-        // 以下三条是现查调用点得到的**真实故障句式**（logTag('E',"ERRO",...) 之外
-        // 走 plain log() 的几条），逐条对得上 GatewayServer/AccountStore/AutoTaskRunner：
+        // 明确的故障句式 → E（✗ / ⛔ 已由上一分支覆盖）
         trimmed.startsWith("请求异常：") || trimmed.startsWith("上游读取异常") -> 'E'
         trimmed.startsWith("同步账号落盘") && trimmed.contains("异常") -> 'E'
         trimmed.startsWith("批量签到异常终止") -> 'E'

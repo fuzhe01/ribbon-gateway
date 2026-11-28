@@ -95,8 +95,7 @@ class LogsPage : WbPage {
         var showRaw by remember {
             mutableStateOf(UiPrefs.getBool(ctx, UiPrefs.KEY_LOG_RAW_TAB, false))
         }
-        // 统计是新增的第三个视图。老的 showRaw 布尔语义原样保留，
-        // 老用户升级后仍停在原来那个页签上，不会被切走。
+        // 统计视图独立开关；showRaw 布尔语义保留，升级后页签选择不丢
         var showStats by remember { mutableStateOf(false) }
         var range by remember { mutableIntStateOf(UiPrefs.getInt(ctx, UiPrefs.KEY_LOG_STATS_RANGE, 1)) }
         var statsTick by remember { mutableIntStateOf(0) }
@@ -254,15 +253,7 @@ class LogsPage : WbPage {
         }
     }
 
-    /**
-     * 清空动作只有 [GatewayService.clearLogs] 一个入口。
-     *
-     * 这里不许再补清 records / failedRecords / accountHits 之类的字段：
-     * clearLogs 内部已经清过明细；而 accountHits 是安装以来的累计命中次数
-     * （账号卡的「已用 N 次」读它，见 ChannelsSupport.chHits），
-     * 属于累计统计，不该随日志一起清。
-     * 历史上这里有三行重复清理，其中对 accountHits 的那一次就是「同一动作两个入口」的旁路，已删。
-     */
+    /** 清空日志唯一入口 [GatewayService.clearLogs]；accountHits 是累计统计，不随日志清。 */
     private fun clearAllLogs() {
         GatewayService.clearLogs()
     }
@@ -298,7 +289,7 @@ private fun PageHeader(
             ),
             modifier = Modifier.weight(1f),
         )
-        // 2026-11-26 用户裁决：删顶部「统计」按钮 —— 下方 tab 已有统计页，两个入口重复。
+        // 顶部不放「统计」按钮：下方 tab 已有统计页，两个入口重复。
         WbButton(
             text = "清空",
             onClick = onClear,
@@ -308,15 +299,12 @@ private fun PageHeader(
 }
 
 /**
- * 顶部四格。三个视图都按时间段口径：统计页传 rangeStats（随 range），
- * 请求/原始页传 todayStats（今日）。数据源统一为每日汇总，不再是安装以来累计。
- * 第四格标签「均耗时」——它是该时间段的均值，不是环形缓冲近200条（AGENTS 第十节）。
- * 今日无数据显示 0/--，不回退累计顶替（AGENTS 第四节）。
+ * 顶部四格，按时间段口径：统计页传 rangeStats，请求/原始页传 todayStats。
+ * 「均耗时」是该时间段的均值；无数据显示 0/--。
  */
 @Composable
 private fun StatCard(tokens: LogTokens, stats: com.ribbon.gateway.data.DayStats) {
-    // 总请求显示有结果的请求数（ok+failed），与成功率分母一致，成功+失败=总请求，同屏算得通。
-    // 客户端中止不计入（它非上游故障）；均耗时也只算有结果的请求（见 DayStats.avgMs）。
+    // 总请求 = ok+failed（与成功率分母一致），客户端中止不计入
     val total = stats.ok + stats.failed
     val okCount = stats.ok
     val failCount = stats.failed
@@ -706,8 +694,7 @@ private fun RequestRow(
             Spacer(Modifier.height(tokens.gapSm))
             Text(
                 text = rec.detail,
-                // 与圆点同一档：警告黄、错误红。原先无条件 tokens.bad，
-                // 导致「客户端断开」「并发排队超时」这种非故障也显示成红色错误。
+                // 与圆点同档：错误红、警告黄（客户端断开/排队超时属警告）
                 style = TextStyle(
                     fontSize = tokens.textCaption,
                     color = if (level == RequestLevel.ERROR) tokens.bad else tokens.warn,
@@ -815,8 +802,7 @@ private fun RawLogList(tokens: LogTokens, lines: List<String>) {
             itemsIndexed(lines) { index, line ->
                 val level = logLevelOf(line)
                 // 正常行用**正文色 textPrimary**，不用 textSecondary。
-                // textSecondary 是「次要/弱化」灰（深色 0xFFC8D4DF），正常日志用它会显得
-                // 像被禁用/不可用；用户原话「正常，就用正常的颜色」（2026-11-26）。
+                // textSecondary 是「次要/弱化」灰，正常日志用它会显得像被禁用/不可用。
                 // 与 StatCell 的数值、标题同用 textPrimary，语义一致。
                 val color = when (level) {
                     'E' -> tokens.bad
@@ -941,8 +927,7 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                 .background(tokens.surface)
                 .padding(tokens.cardPadding),
         ) {
-            // 三档同源：与 :619 的列表行用同一判据（结构化 aborted + 本地未完成句式），
-            // 详情里的错误颜色才能和外面的圆点一致。合并时丢了这行声明，:1000 因此编译失败。
+            // 与列表行同一判据 requestLevelOf，详情颜色与圆点一致
             val level = requestLevelOf(
                 RequestLevelInput(
                     ok = rec.ok,
@@ -1093,53 +1078,26 @@ enum class LogLevel(val label: String, val marker: Char?) {
 }
 
 /**
- * 请求卡片的三档判定。**与日志行级的 [logLevelOf] 是两套独立判据，不许混用**
- * （AGENTS 第十一节：一个状态一个判定入口；日志行看文本形态，请求看 RequestRecord 字段）。
- *
- * 用户给的规则（2026-11-26 截图，三条原本全是红）：
- *   成功                          → OK
- *   客户端断开 / 并发排队超时      → WARN（我们自己这边没完成，不是上游故障）
- *   上游真错误（qimei36/429/401/5xx）→ ERROR
- * 判据：这个失败是「上游给了错误」，还是「我们自己这边没完成」？
+ * 请求卡片三档判定（读 RequestRecord 字段，与日志行级 [logLevelOf] 独立）：
+ * 成功 → OK；本侧未完成（断开/排队超时/配置陈旧/熔断拦截）→ WARN；上游错误 → ERROR。
  */
 enum class RequestLevel { OK, WARN, ERROR }
 
-/** 判定所需的字段子集，便于纯 JVM 单测（不依赖 RequestRecord 的 Android 依赖）。 */
+/** 判定所需的字段子集，便于纯 JVM 单测。 */
 data class RequestLevelInput(
     val ok: Boolean,
     val aborted: Boolean,
-    /** 本机没完成（并发排队超时 / 总时限内没排上）。默认 false，历史记录不会变成假警告。 */
+    /** 本机没完成（并发排队超时 / 总时限内没排上）。 */
     val localIncomplete: Boolean = false,
-    /**
-     * 客户端配置陈旧（如 default model 还指着已删的路由组）。
-     * 由 GatewayServer 写 detail 的同处一并标 true，本判定只读这个字段，不比对中文串。
-     * 默认 false：历史记录/旧包读回 false，不会把过去的失败误标成警告。
-     */
+    /** 客户端配置陈旧（如 default model 指着已删的路由组），由 GatewayServer 标记。 */
     val localConfigIssue: Boolean = false,
-    /**
-     * 本轮全部候选都被熔断保护拦下，没有一次真正打到上游。
-     * 保护机制主动动作，不是上游故障 → 警告档（与 aborted/localIncomplete 同档）。
-     */
+    /** 全部候选被熔断保护拦下，未打到上游；属警告档。 */
     val breakerSkipped: Boolean = false,
     val detail: String = "",
     val errorText: String = "",
 )
 
-/**
- * 请求级判定：**只读结构化字段，不做任何字符串匹配**。
- *
- * 三档「我们自己这边」的来源（都不是上游故障，用户不该看到红色）：
- *   · aborted          —— 客户端主动断开（GatewayServer 捕获 Broken pipe / reset 时标）
- *   · localIncomplete  —— 并发排队超时 / 总时限内没排上（GatewayServer 写入时标）
- *   · localConfigIssue —— 客户端配置陈旧，如 default model 还指着已删的路由组
- *     （GatewayServer 写 detail「路由组问题」的同处标 true；原先界面靠比对该中文串判定，
- *     两端各写一遍中文，任一端改字就静默失效且不编译报错）
- *
- * 为什么删掉了原先的句式判据（contains("并发排队超时")）：
- * AGENTS 第十一节「一个状态只能有一个判定入口，不许 contains 猜」。
- * 句式匹配只保留在日志行级的 logLevelOf——那一层面对的是纯文本，本来就只能看形态；
- * 请求卡片有结构化字段，再用句式就退化成了字符串判定。
- */
+/** 请求级判定：只读结构化字段（aborted / localIncomplete / localConfigIssue / breakerSkipped）。 */
 internal fun requestLevelOf(input: RequestLevelInput): RequestLevel {
     if (input.aborted || input.localIncomplete || input.localConfigIssue ||
         input.breakerSkipped) return RequestLevel.WARN
@@ -1222,8 +1180,7 @@ private fun usageLines(rec: RequestRecord): List<Pair<String, String>> {
     rec.cachedTokens?.let { out.add("缓存" to formatTokens(it.toDouble())) }
     rec.reasoningTokens?.let { out.add("推理" to p + formatTokens(it.toDouble())) }
     totalTokensOf(rec)?.let { out.add("总计" to p + formatTokens(it.toDouble())) }
-    // 免费额度：只有 true 时出现，false 不加行（不占位、不显示「否」）。
-    // 判据与文案在 FreeQuotaLine.kt（纯函数，有单测）—— 那里写了为什么文案不许出现「免费」二字。
+    // 免费额度行：true 才显示，判据与文案在 FreeQuotaLine.kt
     freeQuotaLine(rec.freeQuota)?.let { out.add(it) }
     return out
 }

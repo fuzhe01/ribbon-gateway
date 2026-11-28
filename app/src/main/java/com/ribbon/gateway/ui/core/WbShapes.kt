@@ -11,7 +11,7 @@ import com.kyant.shapes.RoundedRectangle
  * continuous 曲率（Apple 的连续圆角）不是标准 RoundedCornerShape 能画的 ——
  * 后者是四段圆弧拼接，拐角处有可见的「硬」过渡。
  * [com.kyant.shapes] 的 RoundedRectangle 实现了真正的连续曲率，
- * 由 `libs/shapes-1.2.1.jar` 提供（旧项目同样用 jar，无 Maven 坐标）。
+ * 由 `libs/shapes-1.2.1.jar` 提供（无 Maven 坐标，随仓库带 jar）。
  */
 object WbShapes {
 

@@ -239,7 +239,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             "X-Auth-Sign" to md5Hex("$APP_ID&$ts&$SIGN_SECRET"),
             "Authorization" to account.accessToken,
         )
-        // 实测 body 必须有这三个字段，空 {} 会 400001
+        // body 必须带 refresh_token / source_id / device_id，空 {} 回 400001
         val body = JSONObject()
             .put("refresh_token", account.refreshToken.replace("Bearer ", "").trim())
             .put("source_id", SOURCE_ID)
@@ -286,13 +286,8 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     }
 
     /**
-     * 积分余额。
-     *
-     * 端点：GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw
-     * 响应：`{code:0, data:{total_balance}}`
-     *
-     * AutoClaw 有四类钱包（奖励/每日/签约/加油包），但上游只给 total_balance。
-     * 这里只报总额 —— **不许编造分项**。
+     * 积分余额：GET /agent-assetmgr/api/v2/wallets?biz_app_id=autoclaw。
+     * 总额取 total_balance；分项按 wallets 数组如实展示，上游没给就不造。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val url = BASE + EP_WALLETS + "?biz_app_id=" + SOURCE_ID
@@ -313,11 +308,8 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             val balance = data.optDouble("total_balance", -1.0)
             if (balance < 0) return@withContext null
 
-            // 实测结构（schema_version = "wallets.v2"）：
-            // {"total_balance":4792,"wallets":[
-            //   {"public_wallet_type":"reward","display_name":"奖励积分",
-            //    "balance":4792,"balance_view":"4792","display":true,"priority":10}, ...]}
-            // 五类钱包：reward / daily / subscription / fuel_pack / other
+            // wallets.v2 结构：wallets[] 按 public_wallet_type 分
+            // reward / daily / subscription / fuel_pack / other
             val packages = mutableListOf<CreditPackage>()
             data.optJSONArray("wallets")?.let { arr ->
                 for (i in 0 until arr.length()) {
@@ -370,15 +362,9 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             val tasks = listO.optJSONArray("data") ?: listO.optJSONArray("tasks")
                 ?: return@withContext CheckinResult.NotEligible("无任务列表")
 
-            // 实测（2026-11-27）任务结构：
-            // {"data":[{"task_id":"daily_signin","title":"每日签到",
-            //   "task_type":"daily","status":"incomplete","reward_points":200,
-            //   "display":true,"client_triggered":true}, ...]}
-            //
-            // 字段名是 task_id / task_type，不是 id / type。
-            // 签到任务固定 id = "daily_signin"，直接认准它，
-            // 不要「遍历选第一个 daily」—— 实测有多个 daily 任务
-            // （daily_inspiration_center 也是 daily），选错会去领别的。
+            // 任务结构：
+            // 任务字段是 task_id / task_type；签到任务固定认准 daily_signin
+            // （daily 类型有多个任务，不能取第一个 daily）
             var dailyTaskId: String? = null
             var alreadyDone = false
             var rewardPoints = 0.0
@@ -418,9 +404,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             if (completeO.optInt("code") != 0) {
                 return@withContext CheckinResult.Failed("业务码 ${completeO.optInt("code")}")
             }
-            // 实测领取响应：
-            // {"data":{"already_completed":false,"reward_points":200,
-            //           "success":true,"task_id":"daily_signin"}}
+            // 领取响应：data.already_completed / reward_points / success / task_id
             val cdata = completeO.optJSONObject("data") ?: completeO
             if (cdata.optBoolean("already_completed", false)) {
                 return@withContext CheckinResult.AlreadyClaimed

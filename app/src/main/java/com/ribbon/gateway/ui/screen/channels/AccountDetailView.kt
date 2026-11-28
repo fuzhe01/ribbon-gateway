@@ -390,9 +390,8 @@ internal fun creditRows(acc: Account): List<Pair<String, String>> {
     val d = acc.creditDetail ?: return emptyList()
     val rows = mutableListOf<Pair<String, String>>()
     // CreditSummary 只有 total 和 packages 两类额度信息。
-    // 旧项目的 cycleTotal / permanentTotal 是双轨命名，已随 d15f55c 统一 ——
-    // 现在按 packages 逐项列，比只给两个合计数字清楚：
-    // 用户能看到「每日积分 4543 / 永久积分 11288」而不是「本周期 4543 / 永久 11288」。
+    // 按 packages 逐项列，比只给合计数字清楚：
+    // 用户能看到「每日积分 4543 / 永久积分 11288」这样的分项。
     d.packages.forEach { p ->
         if (p.remaining != 0.0) {
             val unit = p.unit.takeIf { it.isNotEmpty() }?.let { " " + it } ?: ""
@@ -413,8 +412,7 @@ internal fun packageRows(
     fun num(v: Double) = chNumExact(v) + unit
 
     // CreditSummary.Package 只有 5 个字段：name / remaining / total / used / unit。
-    // 旧项目的双轨命名（totalRemain/cycleRemain/poolRemain）已随 d15f55c 统一，
-    // 这里不再保留别名 —— 双轨迟早不一致。
+    // 只有一套字段名，不设别名。
     rows.add("剩余" to num(p.remaining))
     if (p.total > 0) {
         rows.add("已用" to (num(p.used) + " / " + num(p.total)))

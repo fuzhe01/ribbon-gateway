@@ -35,7 +35,7 @@ import java.util.UUID
 /**
  * ZCode（智谱）。
  *
- * ## 端点（对照 pack.js 的 zcode-login.ts / zcode-upstream.ts / zcode-adapter.ts）
+ * ## 端点
  * | 用途 | 方法 | URL |
  * |---|---|---|
  * | 登录初始化 | POST | `zcode.z.ai/api/v1/oauth/cli/init` |
