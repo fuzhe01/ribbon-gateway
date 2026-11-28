@@ -381,7 +381,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         val allDone: Boolean get() = done.isNotEmpty() && done.all { it.value.second }
     }
 
-    /** 拉取新手任务列表。旧项目 LoomyClient.kt:462 fetchTasks。 */
+    /** 拉取新手任务列表。 */
     suspend fun fetchTasks(account: Account): TaskState? = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder()
@@ -433,7 +433,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     var lastTaskError: String = ""
         private set
 
-    /** 完成单个新手任务。旧项目 LoomyClient.kt:506 completeTask。 */
+    /** 完成单个新手任务。 */
     suspend fun completeTask(account: Account, key: String): CheckinResult? =
         withContext(Dispatchers.IO) {
             try {
@@ -465,7 +465,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             }
         }
 
-    /** 一键补齐未完成的新手任务，返回结果摘要。旧项目 LoomyClient.kt:535 completeAllTasks。 */
+    /** 一键补齐未完成的新手任务，返回结果摘要。 */
     suspend fun completeAllTasks(account: Account): String {
         val st = fetchTasks(account) ?: return "读不到任务列表：" + lastTaskError
         if (st.allDone) {
@@ -487,7 +487,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         return "任务完成 $doneCount/$totalCount，本轮领取 $claimed，失败 $failed"
     }
 
-    /** 兑换结果。旧项目 LoomyClient.kt:601 RedeemOutcome。 */
+    /** 兑换结果。 */
     data class RedeemOutcome(
         val ok: Boolean,
         val points: Int,
@@ -496,7 +496,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         val message: String,
     )
 
-    /** 兑换码充值。旧项目 LoomyClient.kt:609 redeemCode。 */
+    /** 兑换码充值。 */
     suspend fun redeemCode(account: Account, code: String): RedeemOutcome =
         withContext(Dispatchers.IO) {
             val clean = code.trim().uppercase()
@@ -539,12 +539,12 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             }
         }
 
-    /** 邀请码绑定状态（activated / appliedInvitationCode）。旧项目 LoomyClient.kt:655 activationStatus。 */
+    /** 邀请码绑定状态（activated / appliedInvitationCode）。 */
     suspend fun activationStatus(account: Account): JSONObject? = withContext(Dispatchers.IO) {
         bizGet(account, EP_ACTIVATION)
     }
 
-    /** 绑定结果。旧项目 LoomyClient.kt:657 ActivationOutcome。 */
+    /** 绑定结果。 */
     data class ActivationOutcome(
         val ok: Boolean,
         val alreadyActivated: Boolean,
@@ -553,7 +553,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         val message: String,
     )
 
-    /** 绑定邀请码。旧项目 LoomyClient.kt:665 activateWithCode。 */
+    /** 绑定邀请码。 */
     suspend fun activateWithCode(account: Account, code: String): ActivationOutcome =
         withContext(Dispatchers.IO) {
             val clean = code.trim().uppercase()
@@ -597,7 +597,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             }
         }
 
-    /** 积分余额：可用 / 永久 / 今日，缺失为 -1。旧项目 LoomyClient.kt:712 pointsBalance。 */
+    /** 积分余额：可用 / 永久 / 今日，缺失为 -1。 */
     suspend fun pointsBalance(account: Account): Triple<Int, Int, Int>? =
         withContext(Dispatchers.IO) {
             val d = bizGet(account, EP_POINTS_RECORDS) ?: return@withContext null
@@ -608,7 +608,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             )
         }
 
-    /** 我的邀请码：code / 已用次数 / 上限。旧项目 LoomyClient.kt:786 invitationCodes。 */
+    /** 我的邀请码：code / 已用次数 / 上限。 */
     suspend fun invitationCodes(account: Account): List<Triple<String, Int, Int>> =
         withContext(Dispatchers.IO) {
             val d = bizGet(account, EP_INVITATION_CODES) ?: return@withContext emptyList()
