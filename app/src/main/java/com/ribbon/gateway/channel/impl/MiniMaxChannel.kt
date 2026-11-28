@@ -72,7 +72,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val defaultModel = "MiniMax-M3"
 
     /** 设备码 + PKCE 登录流程，对外按 OAUTH 暴露。 */
-    override val loginKind = Channel.LoginKind.OAUTH
+    override val loginKind = Channel.LoginKind.DEVICE_CODE
 
     // ── 域名 ──────────────────────────────────────────────────────────
 

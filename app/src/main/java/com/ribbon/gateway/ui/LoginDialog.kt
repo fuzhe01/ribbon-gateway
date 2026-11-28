@@ -92,6 +92,7 @@ fun StLoginDialog(
                 onStart = {
                     runCatching {
                         val proto = channel as? com.ribbon.gateway.channel.auth.DeviceCodeProtocol
+                            ?: (channel as? com.ribbon.gateway.channel.impl.MiniMaxChannel)?.deviceLogin
                             ?: error("${channel.displayName} 暂不支持设备码登录")
                         proto.start()
                     }

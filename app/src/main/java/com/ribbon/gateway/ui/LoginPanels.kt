@@ -317,6 +317,20 @@ fun DeviceCodeLoginPanel(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
+    // 进面板自动生成设备码，不用用户再点一次
+    LaunchedEffect(Unit) {
+        starting = true
+        onStart()
+            .onSuccess { s ->
+                code = s.userCode
+                session = s
+                status = "等待授权…"
+                statusBad = false
+            }
+            .onFailure { status = it.message ?: "启动失败"; statusBad = true }
+        starting = false
+    }
+
     // 轮询必须在 @Composable 上下文里启动，不能塞进按钮回调
     // （onStart 的 onSuccess 闭包不是 Composable 作用域）。
     // 轮询终止条件：连续 N 轮返回 null 或总时长超限即停，提示重新生成。
@@ -383,23 +397,26 @@ fun DeviceCodeLoginPanel(
                     color = if (statusBad) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.primary,
                 )
-                // 授权页入口：用户必须进到 verifyUrl 才能确认设备码
+                // 授权页入口：内置浏览器打开，登录态留在本 App 可被捕获
                 session?.let { s ->
                     if (s.verifyUrl.isNotEmpty()) {
                         ChTextButton(
                             text = "打开授权页",
                             onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        android.content.Intent(
-                                            android.content.Intent.ACTION_VIEW,
-                                            android.net.Uri.parse(s.verifyUrl),
-                                        )
-                                    )
-                                }.onFailure {
-                                    status = "打开授权页失败：" + (it.message ?: "")
+                                val activity = context as? Activity
+                                if (activity == null) {
+                                    status = "无法获取 Activity 上下文"
                                     statusBad = true
+                                    return@ChTextButton
                                 }
+                                WebLoginActivity.start(
+                                    host = activity,
+                                    url = s.verifyUrl,
+                                    title = channel.displayName,
+                                    callbackPrefix = "",
+                                    pollOnly = true,
+                                    onResult = { },
+                                )
                             },
                         )
                     }
@@ -422,7 +439,7 @@ fun DeviceCodeLoginPanel(
                     },
                     enabled = !starting,
                     modifier = Modifier.fillMaxWidth(),
-                ) { Text(if (starting) "生成中…" else "生成设备码") }
+                ) { Text(if (starting) "生成中…" else "重新生成设备码") }
             }
         },
         confirmButton = {
