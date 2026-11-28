@@ -67,7 +67,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     override val vendor = "阿里"
     override val brandColor = 0xFF008F3A
 
-    /** 登录方式：网页授权捕获 JWT（旧项目 QianwenOfficeClient:28 声明 OAUTH）。 */
+    /** 登录方式：网页授权捕获 JWT，对外按 OAUTH 暴露。 */
     override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "flash"
 

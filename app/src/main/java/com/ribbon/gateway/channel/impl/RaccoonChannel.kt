@@ -270,7 +270,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             iv + enc, android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
     }
 
-    /** 发送短信验证码。报文对齐参考项目 pack.js:49160（captcha_param + nation_code + 加密手机号）。 */
+    /** 发送短信验证码。captcha_param + nation_code + 加密手机号。 */
     override suspend fun sendCode(phone: String): Unit = withContext(Dispatchers.IO) {
         // 空滑块结果前置拦截，不发必失败的请求
         if (captchaParamValue.isBlank()) {

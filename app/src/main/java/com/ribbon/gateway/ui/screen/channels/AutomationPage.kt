@@ -479,7 +479,6 @@ private fun XfyunAutomation(accounts: List<Account>) {
 
 /**
  * Loomy 积分与邀请：兑换码充值、邀请码绑定、新手任务。
- * UI 参照旧项目 LoomyRedeemPage.kt:235-361。
  */
 @Composable
 private fun LoomyAutomation(accounts: List<Account>) {
@@ -734,8 +733,7 @@ private fun LoomyAutomation(accounts: List<Account>) {
 }
 
 /**
- * AutoClaw 一次性任务：下载客户端、新手任务奖励。
- * UI 参照旧项目 AutoClawTasksPage.kt:48-220；国内版共用协议，按 channelId 取渠道实例。
+ * AutoClaw 一次性任务：下载客户端、新手任务奖励。国内版共用协议，按 channelId 取渠道实例。
  */
 @Composable
 private fun AutoClawAutomation(channelId: String, accounts: List<Account>) {
@@ -755,7 +753,7 @@ private fun AutoClawAutomation(channelId: String, accounts: List<Account>) {
         busy = true
         message = "查询中…"
         val all = if (channelId == "autoclaw-cn") cn?.fetchTasks(acc) else intl?.fetchTasks(acc)
-        // 只留非每日任务（旧项目 AutoClawTasksPage.kt:50）
+        // 只留非每日任务
         tasks = all.orEmpty().filter { it.type != "daily" }
         message = when {
             all == null -> "查询失败：" +
@@ -837,13 +835,13 @@ private fun AutoClawAutomation(channelId: String, accounts: List<Account>) {
     }
 }
 
-/** 计数型任务标题带进度。旧项目 AutoClawTasksPage.kt:205。 */
+/** 计数型任务标题带进度。 */
 private fun autoClawTaskTitle(task: AutoClawChannel.TaskItem): String =
     if (task.type == "count" && task.targetCount > 0) {
         task.title + "（" + task.currentCount + "/" + task.targetCount + "）"
     } else task.title
 
-/** 任务副标题：积分 + 状态。旧项目 AutoClawTasksPage.kt:210。 */
+/** 任务副标题：积分 + 状态。 */
 private fun autoClawTaskLine(task: AutoClawChannel.TaskItem): String {
     val pts = if (task.points > 0) task.points.toString() + " 积分 · " else ""
     val state = when {
