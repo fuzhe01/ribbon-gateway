@@ -49,18 +49,37 @@ class AccountPool(private val file: File) {
             runCatching {
                 val arr = JSONArray()
                 accounts.values.forEach { arr.put(it.toJson()) }
+                val text = arr.toString(2)
                 val tmp = File(file.parentFile, "${file.name}.tmp")
-                tmp.writeText(arr.toString(2), Charsets.UTF_8)
+                tmp.writeText(text, Charsets.UTF_8)
                 if (!tmp.renameTo(file)) {
                     // rename 失败（跨挂载/目标占用）：copy 覆盖后删 tmp
                     tmp.copyTo(file, overwrite = true)
                     tmp.delete()
                 }
                 isDegraded = false
+                mirrorToWorkspace(text)
             }.onFailure {
                 isDegraded = true
                 com.ribbon.gateway.core.RLog.e("Pool", "账号文件保存失败: ${it.message}")
             }
+        }
+    }
+
+    /** 镜像最新账号到外部存储工作区，续期/登录后的凭据在 App 外也能拿到。 */
+    private fun mirrorToWorkspace(text: String) {
+        runCatching {
+            val dir = android.os.Environment.getExternalStorageDirectory()
+            val out = File(dir, "AI工作区/ribbon-gateway/accounts-latest.json")
+            out.parentFile?.mkdirs()
+            val tmp = File(out.parentFile, out.name + ".tmp")
+            tmp.writeText(text, Charsets.UTF_8)
+            if (!tmp.renameTo(out)) {
+                tmp.copyTo(out, overwrite = true)
+                tmp.delete()
+            }
+        }.onFailure {
+            com.ribbon.gateway.core.RLog.w("Pool", "工作区镜像写入失败: ${it.message}")
         }
     }
 

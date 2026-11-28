@@ -357,6 +357,37 @@ private fun KaPermissionGroup(
             tone = WbBadgeTone.Neutral,
             onClick = { kaOpenAutoStartSettings(context) },
         )
+        StRowGap()
+        var storageOk by remember { mutableStateOf(android.os.Environment.isExternalStorageManager()) }
+        KaPermRow(
+            title = "全部文件访问",
+            hint = "账号续期后镜像到 AI工作区/ribbon-gateway/accounts-latest.json 需要它",
+            badge = if (storageOk) "已授权" else "未授权",
+            tone = if (storageOk) WbBadgeTone.Ok else WbBadgeTone.Warn,
+            onClick = {
+                storageOk = android.os.Environment.isExternalStorageManager()
+                if (storageOk) {
+                    stToast(context, "已授予全部文件访问")
+                } else {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(
+                                android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                android.net.Uri.parse("package:" + context.packageName),
+                            )
+                        )
+                    }.onFailure {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                            )
+                        }
+                    }
+                }
+                onVersionBump()
+            },
+        )
     }
 }
 
