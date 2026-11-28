@@ -83,11 +83,17 @@ object DPop {
     private fun b64url(data: ByteArray): String =
         Base64.getUrlEncoder().withoutPadding().encodeToString(data)
 
+    /** P-256 阶 n 与 n/2：S 大于 n/2 时取 n-S（低 S 归一，JWS 验签方要求）。 */
+    private val P256_N = java.math.BigInteger(
+        "FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
+    private val P256_HALF = P256_N.shiftRight(1)
+
     /**
      * DER 签名 → R||S 定长拼接。
      *
      * Android 的 `Signature.sign()` 返回 DER 编码（SEQUENCE{INTEGER r, INTEGER s}），
      * 而 JWS 要求固定 32+32 字节。不转换的话服务端验签失败。
+     * S 做低值归一：s > n/2 时用 n-s，两种取值数学等价但验签方只收低值。
      */
     private fun derToRaw(der: ByteArray): ByteArray {
         var offset = 0
@@ -107,6 +113,13 @@ object DPop {
         require(der[offset++] == 0x02.toByte()) { "缺少 S INTEGER" }
         val sLen = der[offset++].toInt()
         copyFixed(der, offset, sLen, out, 32)
+        var s = java.math.BigInteger(1, out.copyOfRange(32, 64))
+        if (s > P256_HALF) s = P256_N.subtract(s)
+        val sBytes = s.toByteArray()
+        val fixed = ByteArray(32)
+        val src = if (sBytes.size > 32) sBytes.copyOfRange(sBytes.size - 32, sBytes.size) else sBytes
+        System.arraycopy(src, 0, fixed, 32 - src.size, src.size)
+        System.arraycopy(fixed, 0, out, 32, 32)
         return out
     }
 

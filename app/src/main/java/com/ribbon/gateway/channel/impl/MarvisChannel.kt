@@ -521,7 +521,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                             resp.code, ErrorKind.Unknown, "上游返回成功但没有响应体")
                     }
                     return@withContext ChatResult.Streaming(
-                        stream = stream,
+                        stream = normalizeErrorFrames(stream),
                         contentType = resp.header("Content-Type"),
                         headers = resp.headers.toMap(),
                     )
@@ -920,5 +920,65 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         }
         runCatching { resp.close() }
         return t
+    }
+
+    /**
+     * 流内错误帧归一：腾讯云网关的 {"Response":{"Error":{Code,Message}}} 与
+     * error_code / 非 0 code 帧转成 {"error":{message}}，Forwarder 据此判失败换号。
+     * 正常帧原样透传，逐帧转换不整段缓冲。
+     */
+    private fun normalizeErrorFrames(src: java.io.InputStream): java.io.InputStream {
+        val events = com.ribbon.gateway.net.SseParser().parse(src)
+        val sb = StringBuilder()
+        val iter = events.iterator()
+        return object : java.io.InputStream() {
+            private var buf = ByteArray(0)
+            private var pos = 0
+            private fun fill(): Boolean {
+                while (iter.hasNext()) {
+                    val ev = iter.next()
+                    if (ev.isDone) { sb.append("data: [DONE]\n\n"); break }
+                    if (ev.isEmpty) continue
+                    val o = runCatching { JSONObject(ev.data) }.getOrNull()
+                    if (o != null) {
+                        val respErr = o.optJSONObject("Response")?.optJSONObject("Error")
+                        val hasErr = respErr != null || o.has("error_code") ||
+                            (o.has("code") && !o.has("choices") && codeOf(o.opt("code")) != 0)
+                        if (hasErr && !o.has("error")) {
+                            val msg = respErr?.optString("Message").orEmpty()
+                                .ifEmpty { o.optString("error_msg") }
+                                .ifEmpty { o.optString("msg") }
+                                .ifEmpty { ev.data.take(200) }
+                            val codeText = respErr?.optString("Code").orEmpty()
+                                .ifEmpty { o.optString("error_code") }
+                            val err = JSONObject().put("error", JSONObject()
+                                .put("message", msg.take(200))
+                                .put("code", codeText))
+                            sb.append("data: ").append(err).append("\n\n")
+                            continue
+                        }
+                    }
+                    sb.append("data: ").append(ev.data).append("\n\n")
+                }
+                if (sb.isEmpty()) return false
+                buf = sb.toString().toByteArray(Charsets.UTF_8)
+                sb.setLength(0)
+                pos = 0
+                return true
+            }
+            override fun read(): Int {
+                if (pos >= buf.size && !fill()) return -1
+                return buf[pos++].toInt() and 0xFF
+            }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (pos >= buf.size && !fill()) return -1
+                val n = minOf(len, buf.size - pos)
+                System.arraycopy(buf, pos, b, off, n)
+                pos += n
+                return n
+            }
+            override fun close() { runCatching { src.close() } }
+        }
     }
 }

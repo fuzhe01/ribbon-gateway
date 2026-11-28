@@ -340,6 +340,12 @@ data class OAuthStart(
      * false = 用户关掉授权页后由 [OAuthProtocol.complete] 自己轮询（poll 型，如 WorkBuddy）。
      */
     val waitForCallback: Boolean = true,
+
+    /** 授权 URL 里带的 state，WebView 用它做回调归属校验。空串不校验。 */
+    val expectState: String = "",
+
+    /** 上游会重写 state（华为 CAS）：校验放宽为包含/后缀匹配 + code 长度判据。 */
+    val stateOverwrittenByUpstream: Boolean = false,
 )
 
 /**

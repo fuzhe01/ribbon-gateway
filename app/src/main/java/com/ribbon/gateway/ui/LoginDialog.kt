@@ -233,6 +233,8 @@ fun StLoginDialog(
                     cookieValidator = oauthCookieValidator(channel),
                     busy = busy,
                     errorText = finishError,
+                    expectState = s.expectState,
+                    stateOverwrittenByUpstream = s.stateOverwrittenByUpstream,
                     onResult = { result -> finish(result) },
                     onDismiss = {
                         // busy 时「取消」＝放弃登录：终止换票任务并关窗。

@@ -59,6 +59,10 @@ fun BrowserLoginPanel(
     busy: Boolean = false,
     /** 换票失败原因，显示在面板里供重试。 */
     errorText: String = "",
+    /** 授权 URL 的 state，WebView 回调归属校验用。 */
+    expectState: String = "",
+    /** 上游会重写 state：校验放宽为包含/后缀匹配。 */
+    stateOverwrittenByUpstream: Boolean = false,
 ) {
     var status by remember { mutableStateOf("正在打开内置浏览器…") }
     val context = LocalContext.current
@@ -90,6 +94,8 @@ fun BrowserLoginPanel(
                                 url = url,
                                 title = channel.displayName,
                                 callbackPrefix = callbackPrefix,
+                                expectState = expectState,
+                                stateOverwrittenByUpstream = stateOverwrittenByUpstream,
                                 onResult = { result ->
                                     if (result != null) {
                                         status = "正在完成登录…"

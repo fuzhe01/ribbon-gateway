@@ -241,7 +241,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 resp.close()
                 ChatResult.Failed(
                     code = if (ok) 400 else code,
-                    kind = ErrorClassifier.classify(code, text),
+                    kind = classifyBiz(if (ok) 400 else code, text),
                     message = "HTTP $code: " + text.take(200),
                     raw = text,
                 )
@@ -249,6 +249,20 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 RLog.e("MiniMax", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
+        }
+    }
+
+    /** base_resp.status_code / code 业务码优先，其余交统一分类器。 */
+    private fun classifyBiz(http: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val biz = o?.optJSONObject("base_resp")?.optInt("status_code", -1)
+            ?.takeIf { it >= 0 } ?: o?.optInt("code", -1)?.takeIf { it >= 0 } ?: -1
+        return when {
+            biz == 402 || http == 402 -> ErrorKind.Quota
+            biz == 2013 -> ErrorKind.ParamError
+            biz == 429 -> ErrorKind.RateLimited
+            biz == 401 -> ErrorKind.AuthInvalid
+            else -> ErrorClassifier.classify(http, text)
         }
     }
 
@@ -638,14 +652,20 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             resp.close()
             if (code !in 200..299) return@withContext emptyList()
             val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList()
-            parseModelIds(root)
+            val models = parseModels(root)
+            if (models.isNotEmpty()) {
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), models)
+            }
+            models.map { it.optString("id") }
         } catch (e: Exception) {
             RLog.e("MiniMax", "拉取模型列表失败", e)
             emptyList()
         }
     }
 
-    private fun parseModelIds(root: JSONObject): List<String> {
+    /** providers[minimax].config.models → 模型元数据，按 model_order 排序。 */
+    private fun parseModels(root: JSONObject): List<JSONObject> {
         val providers = root.optJSONArray("providers") ?: return emptyList()
         var found: JSONObject? = null
         for (i in 0 until providers.length()) {
@@ -657,15 +677,40 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
         val cfg = found ?: return emptyList()
         val models = cfg.optJSONObject("models") ?: return emptyList()
-        val ids = mutableListOf<String>()
+        val out = mutableListOf<JSONObject>()
         val keys = models.keys()
-        while (keys.hasNext()) ids.add(keys.next())
-
-        // 按上游 model_order 排序，未列出的排后面
-        val order = cfg.optJSONArray("model_order") ?: return ids
+        while (keys.hasNext()) {
+            val mid = keys.next()
+            out.add(modelEntry(mid, models.optJSONObject(mid)))
+        }
+        val order = cfg.optJSONArray("model_order") ?: return out
         val rank = HashMap<String, Int>()
         for (i in 0 until order.length()) rank[order.optString(i)] = i
-        return ids.sortedBy { rank[it] ?: Int.MAX_VALUE }
+        return out.sortedBy { rank[it.optString("id")] ?: Int.MAX_VALUE }
+    }
+
+    /** 单个模型的元数据：上下文 / 输出上限 / 图片 / 推理档位。 */
+    private fun modelEntry(mid: String, raw: JSONObject?): JSONObject {
+        val o = JSONObject().put("id", mid)
+            .put("name", raw?.optString("name").orEmpty().ifEmpty { mid })
+        val lim = raw?.optJSONObject("limit")
+        val ctx = lim?.optInt("context_window", 0)?.takeIf { it > 0 }
+            ?: lim?.optInt("context", 0)?.takeIf { it > 0 }
+            ?: lim?.optInt("context_length", 0)?.takeIf { it > 0 }
+            ?: 0
+        if (ctx > 0) o.put("max_input_tokens", ctx)
+        lim?.optInt("output", 0)?.takeIf { it > 0 }?.let { o.put("max_output_tokens", it) }
+        raw?.optJSONObject("modalities")?.optJSONArray("input")?.let { ins ->
+            for (i in 0 until ins.length()) {
+                if (ins.optString(i) == "image") o.put("supports_images", true)
+            }
+        }
+        val efforts = raw?.optJSONArray("effort_options")
+        val mode = raw?.optJSONObject("thinking_config")?.optString("mode").orEmpty()
+        if ((efforts != null && efforts.length() > 0) || mode == "switchable") {
+            o.put("supports_reasoning", true)
+        }
+        return o
     }
 
     // ── 额度 ──────────────────────────────────────────────────────────
@@ -773,6 +818,12 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             }
             val claimRoot = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
+            claimRoot.optJSONObject("base_resp")?.let { br ->
+                if (br.optInt("status_code", 0) != 0) {
+                    return@withContext CheckinResult.Failed(
+                        br.optString("status_msg").ifEmpty { "业务错误" })
+                }
+            }
             val claimData = claimRoot.optJSONObject("data") ?: claimRoot
             when (claimData.optInt("claim_result", -1)) {
                 CLAIM_ALREADY -> CheckinResult.AlreadyClaimed
