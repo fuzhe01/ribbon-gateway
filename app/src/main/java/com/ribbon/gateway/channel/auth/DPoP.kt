@@ -259,7 +259,7 @@ object HuaweiSts {
             val errorCode = data?.optString("error_code").orEmpty()
             val error = data?.optString("error").orEmpty()
             val errorMsg = data?.optString("error_msg").orEmpty()
-            RLog.e("HuaweiSts", "续期失败 HTTP $code: $text")
+            RLog.e("HuaweiSts", "续期失败 HTTP $code: $errorCode $error ${errorMsg.take(200)}")
 
             // 终态：refresh_token 用过了 / 过期了，重试无意义
             if (error == "invalid_grant" ||
@@ -272,13 +272,19 @@ object HuaweiSts {
             throw java.io.IOException("STS 续期失败 HTTP $code: $errorCode $errorMsg")
         }
 
+        // STS 响应契约：credentials.access_key_id / secret_access_key /
+        // security_token / expiration；refresh_token 在响应顶层。
+        val ak = creds.optString("access_key_id")
+        val sk = creds.optString("secret_access_key")
+        if (ak.isEmpty() || sk.isEmpty()) {
+            throw java.io.IOException("STS 响应缺少 access_key_id/secret_access_key")
+        }
         return Credential(
-            accessKeyId = creds.optString("access"),
-            secretAccessKey = creds.optString("secret"),
-            securityToken = creds.optString("securitytoken")
-                .ifEmpty { creds.optString("securityToken") },
-            expiresAt = creds.optString("expires_at").ifEmpty { creds.optString("expiresAt") },
-            refreshToken = creds.optString("refresh_token").ifEmpty { refreshToken },
+            accessKeyId = ak,
+            secretAccessKey = sk,
+            securityToken = creds.optString("security_token"),
+            expiresAt = creds.optString("expiration"),
+            refreshToken = data!!.optString("refresh_token").ifEmpty { refreshToken },
         )
     }
 }
