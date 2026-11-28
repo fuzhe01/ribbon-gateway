@@ -32,6 +32,7 @@ class WebLoginActivity : android.app.Activity() {
         const val EXTRA_CALLBACK_URL = "callback_url"
         const val EXTRA_KEEP_OPEN = "keep_open"
         const val EXTRA_REAL_UA = "real_ua"
+        const val EXTRA_SKIP_ENV_INJECT = "skip_env_inject"
 
         /** true = 本渠道明确需要桌面 UA；默认走本机移动 UA。 */
         const val EXTRA_DESKTOP_UA = "desktop_ua"
@@ -137,12 +138,19 @@ class WebLoginActivity : android.app.Activity() {
             // cookie 域留空时按渠道表补，调用方只传渠道 id 也能落到正确域上
             val domain = cookieDomain.ifBlank { CookieCredential.cookieDomainOf(channelId) }
             setPendingCaptured(onCaptured, validator)
-            host.startActivity(Intent(host, WebLoginActivity::class.java)
+            val intent = Intent(host, WebLoginActivity::class.java)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_TITLE, title)
                 .putExtra(EXTRA_INTERCEPT_API, "")
                 .putExtra(EXTRA_COOKIE_DOMAIN, domain)
-                .putExtra(EXTRA_URL_CRED_KEYS, urlCredKeys))
+                .putExtra(EXTRA_URL_CRED_KEYS, urlCredKeys)
+            // 阿里云滑块风控会检测 defineProperty 篡改痕迹（webdriver/plugins 假对象）：
+            // 小浣熊域不做环境注入，桌面 UA + 原生 WebView 环境即可过。
+            if (domain.contains("xiaohuanxiong.com")) {
+                intent.putExtra(EXTRA_DESKTOP_UA, true)
+                intent.putExtra(EXTRA_SKIP_ENV_INJECT, true)
+            }
+            host.startActivity(intent)
         }
 
         private const val EXTRA_URL_CRED_KEYS = "dsh.url_cred_keys"
@@ -421,6 +429,9 @@ class WebLoginActivity : android.app.Activity() {
 
     private var realUa = true
 
+    /** 跳过环境一致性注入：风控检测 defineProperty 痕迹的渠道用。 */
+    private var skipEnvInject = false
+
     /** 渠道明确要求桌面 UA 时才用 [desktopUaString]。 */
     private var desktopUa = false
 
@@ -495,6 +506,7 @@ class WebLoginActivity : android.app.Activity() {
 
     /** 抹平 webdriver 标志、补 plugins/languages，使 JS 环境与 UA 一致。 */
     private fun injectEnvConsistency(desktop: Boolean) {
+        if (skipEnvInject) return
         val platform = if (desktop) "Win32" else "Linux armv8l"
         val maxTouch = if (desktop) 0 else 5
         val js = """
@@ -787,6 +799,7 @@ class WebLoginActivity : android.app.Activity() {
         callbackPrefix = extras?.getStringExtra(EXTRA_CALLBACK_PREFIX).orEmpty()
         keepOpenOnCallback = extras?.getBooleanExtra(EXTRA_KEEP_OPEN, false) == true
         realUa = extras?.getBooleanExtra(EXTRA_REAL_UA, true) != false
+        skipEnvInject = extras?.getBooleanExtra(EXTRA_SKIP_ENV_INJECT, false) == true
         desktopUa = extras?.getBooleanExtra(EXTRA_DESKTOP_UA, false) == true
         callerListens = extras?.getBooleanExtra(EXTRA_CALLER_LISTENS, false) == true
         expectState = extras?.getStringExtra(EXTRA_EXPECT_STATE).orEmpty()
