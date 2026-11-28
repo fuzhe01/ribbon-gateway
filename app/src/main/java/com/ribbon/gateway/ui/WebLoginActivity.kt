@@ -32,6 +32,9 @@ class WebLoginActivity : android.app.Activity() {
         const val EXTRA_CALLBACK_URL = "callback_url"
         const val EXTRA_KEEP_OPEN = "keep_open"
         const val EXTRA_REAL_UA = "real_ua"
+
+        /** true = 本渠道明确需要桌面 UA；默认走本机移动 UA。 */
+        const val EXTRA_DESKTOP_UA = "desktop_ua"
         const val EXTRA_EXPECT_STATE = "expect_state"
         const val EXTRA_MIRROR_LOG = "mirror_log"
         const val EXTRA_INTERCEPT_API = "intercept_api"
@@ -167,7 +170,8 @@ class WebLoginActivity : android.app.Activity() {
             host: Activity, url: String, title: String,
             callbackPrefix: String,
             keepOpenOnCallback: Boolean = false,
-            realUserAgent: Boolean = false,
+            realUserAgent: Boolean = true,
+            desktopUa: Boolean = false,
             expectState: String = "",
             expectTrace: String = "",
             mirrorLog: Boolean = false,
@@ -180,16 +184,24 @@ class WebLoginActivity : android.app.Activity() {
         ) {
             synchronized(resultClaimed) {
                 if (!resultClaimed.compareAndSet(false, true)) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        runCatching {
-                            android.widget.Toast.makeText(
-                                host.applicationContext,
-                                "已有一个登录在进行中，请先完成或关闭那个授权页",
-                                android.widget.Toast.LENGTH_LONG).show()
+                    // 持锁的授权页已死（进程回收/异常退出）：复位后放行本次登录
+                    val holder = current
+                    val holderDead = holder == null || holder.isFinishing || holder.isDestroyed
+                    if (!holderDead) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching {
+                                android.widget.Toast.makeText(
+                                    host.applicationContext,
+                                    "已有一个登录在进行中，请先完成或关闭那个授权页",
+                                    android.widget.Toast.LENGTH_LONG).show()
+                            }
                         }
+                        onResult(null)
+                        return
                     }
-                    onResult(null)
-                    return
+                    pendingResult = null
+                    clearEvidenceValidators()
+                    resultClaimed.set(true)
                 }
                 pendingResult = onResult
             }
@@ -198,6 +210,7 @@ class WebLoginActivity : android.app.Activity() {
                 intent(host, url, title, callbackPrefix)
                     .putExtra(EXTRA_KEEP_OPEN, keepOpenOnCallback)
                     .putExtra(EXTRA_REAL_UA, realUserAgent)
+                    .putExtra(EXTRA_DESKTOP_UA, desktopUa)
                     .putExtra(EXTRA_EXPECT_STATE, expectState)
                     .putExtra(EXTRA_EXPECT_TRACE, expectTrace)
                     .putExtra(EXTRA_MIRROR_LOG, mirrorLog)
@@ -212,7 +225,13 @@ class WebLoginActivity : android.app.Activity() {
         @Volatile private var current: WebLoginActivity? = null
 
         fun closeCurrent() {
-            runCatching { current?.finish() }
+            val a = current
+            if (a == null || a.isFinishing || a.isDestroyed) {
+                // 授权页已不在：复位单飞锁，避免下次登录被「已有一个登录在进行中」拒绝
+                flushPending()
+                return
+            }
+            runCatching { a.finish() }
         }
 
         fun isAlive(): Boolean = runCatching {
@@ -411,7 +430,10 @@ class WebLoginActivity : android.app.Activity() {
 
     private var keepOpenOnCallback = false
 
-    private var realUa = false
+    private var realUa = true
+
+    /** 渠道明确要求桌面 UA 时才用 [desktopUaString]。 */
+    private var desktopUa = false
 
     private var expectState = ""
 
@@ -469,9 +491,55 @@ class WebLoginActivity : android.app.Activity() {
 
     private var wafWaits = 0
 
-    private val hardcodedUa =
+    /** 桌面 UA，仅 [desktopUa]=true 的渠道使用。 */
+    private val desktopUaString =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+    /** 本机默认 WebView UA 去掉 wv / Version 标记后的移动 UA。 */
+    private fun mobileUa(): String {
+        val raw = runCatching { WebSettings.getDefaultUserAgent(this) }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
+            ?: return desktopUaString
+        return sanitizeWebViewUa(raw)
+    }
+
+    /** 抹平 webdriver 标志、补 plugins/languages，使 JS 环境与 UA 一致。 */
+    private fun injectEnvConsistency(desktop: Boolean) {
+        val platform = if (desktop) "Win32" else "Linux armv8l"
+        val maxTouch = if (desktop) 0 else 5
+        val js = """
+(function(){
+  if (window.__wbEnvOk) return;
+  window.__wbEnvOk = true;
+  try { Object.defineProperty(Navigator.prototype, 'webdriver', { get: function(){ return false; }, configurable: true }); } catch (e) {}
+  try { Object.defineProperty(navigator, 'platform', { get: function(){ return '$platform'; }, configurable: true }); } catch (e) {}
+  try { Object.defineProperty(navigator, 'maxTouchPoints', { get: function(){ return $maxTouch; }, configurable: true }); } catch (e) {}
+  try {
+    var langs = navigator.languages;
+    if (!langs || langs.length === 0) {
+      var l = navigator.language || 'zh-CN';
+      Object.defineProperty(navigator, 'languages', { get: function(){ return [l, l.split('-')[0]]; }, configurable: true });
+    }
+  } catch (e) {}
+  try {
+    if (!navigator.plugins || navigator.plugins.length === 0) {
+      var mk = function(n, f, d){ return { name: n, filename: f, description: d }; };
+      var arr = [
+        mk('PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+        mk('Chrome PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format'),
+        mk('Chromium PDF Viewer', 'internal-pdf-viewer', 'Portable Document Format')
+      ];
+      arr.item = function(i){ return this[i] || null; };
+      arr.namedItem = function(n){ for (var i=0;i<this.length;i++) if (this[i].name===n) return this[i]; return null; };
+      arr.refresh = function(){};
+      Object.defineProperty(navigator, 'plugins', { get: function(){ return arr; }, configurable: true });
+    }
+  } catch (e) {}
+})();
+""".trimIndent()
+        runCatching { web.evaluateJavascript(js, null) }
+    }
 
     private fun sanitizeWebViewUa(raw: String): String {
         var u = raw
@@ -729,7 +797,8 @@ class WebLoginActivity : android.app.Activity() {
         startUrl = extras?.getStringExtra(EXTRA_URL).orEmpty()
         callbackPrefix = extras?.getStringExtra(EXTRA_CALLBACK_PREFIX).orEmpty()
         keepOpenOnCallback = extras?.getBooleanExtra(EXTRA_KEEP_OPEN, false) == true
-        realUa = extras?.getBooleanExtra(EXTRA_REAL_UA, false) == true
+        realUa = extras?.getBooleanExtra(EXTRA_REAL_UA, true) != false
+        desktopUa = extras?.getBooleanExtra(EXTRA_DESKTOP_UA, false) == true
         callerListens = extras?.getBooleanExtra(EXTRA_CALLER_LISTENS, false) == true
         expectState = extras?.getStringExtra(EXTRA_EXPECT_STATE).orEmpty()
         stateOverwrittenByUpstream = extras?.getBooleanExtra(EXTRA_STATE_OVERWRITTEN, false) ?: false
@@ -740,6 +809,26 @@ class WebLoginActivity : android.app.Activity() {
             .split(",").map { it.trim() }.filter { it.isNotEmpty() }
         cookieEvidenceHost = extras?.getStringExtra(EXTRA_COOKIE_EVIDENCE_HOST).orEmpty()
         captureMode = extras?.hasExtra(EXTRA_INTERCEPT_API) == true
+        // TRAE 授权页：调用方没显式给兜底参数时按渠道常量补上（cookie 兜底 + SSO 中转识别）
+        if (!captureMode && runCatching { java.net.URI(startUrl).host.orEmpty() }
+                .getOrDefault("").let { it == "www.trae.cn" || it == "trae.cn" }) {
+            val trae = com.ribbon.gateway.channel.auth.TraeLogin
+            if (cookieEvidenceHost.isEmpty()) cookieEvidenceHost = trae.COOKIE_EVIDENCE_HOST
+            if (ssoHopHost.isEmpty()) ssoHopHost = trae.SSO_CALLBACK_HOST
+            if (ssoTicketKeys.isEmpty()) ssoTicketKeys = trae.SSO_TICKET_KEYS.split(",")
+            if (extras?.hasExtra(EXTRA_DESKTOP_UA) != true) desktopUa = trae.webDesktopUa()
+            val (st, tr) = trae.sessionBinding()
+            if (expectState.isEmpty()) expectState = st
+            if (expectTrace.isEmpty()) expectTrace = tr
+            // cookie 兜底交付前先真换票校验，访客态不交付；换票带本页 UA
+            if (evidenceValidator == null && evidenceValidatorUa == null) {
+                setEvidenceValidator(uaAware = { cookie, ua ->
+                    runCatching {
+                        trae.loginFromWebPayload(cookie, ua)
+                    }.getOrNull() != null
+                })
+            }
+        }
         cookieDomain = withScheme(extras?.getStringExtra(EXTRA_COOKIE_DOMAIN).orEmpty())
         captureCookieDomain =
             withScheme(extras?.getStringExtra(EXTRA_CAPTURE_COOKIE_DOMAIN).orEmpty())
@@ -895,20 +984,23 @@ class WebLoginActivity : android.app.Activity() {
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
         s.databaseEnabled = true
-        s.loadWithOverviewMode = true
-        s.useWideViewPort = true
+        // 移动 UA 时按设备宽度渲染（尊重页面 viewport）；桌面 UA 才用宽视口缩放。
+        val mobileLayout = !desktopUa && realUa && !uaRetried
+        s.loadWithOverviewMode = !mobileLayout
+        s.useWideViewPort = !mobileLayout
         s.builtInZoomControls = true
         s.displayZoomControls = false
         s.cacheMode = WebSettings.LOAD_DEFAULT
         @Suppress("DEPRECATION")
         s.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-        val chosenUa = if (realUa && !uaRetried) {
-            runCatching { WebSettings.getDefaultUserAgent(this) }
-                .getOrNull()?.takeIf { it.isNotEmpty() }
-                ?.let { sanitizeWebViewUa(it) } ?: hardcodedUa
-        } else hardcodedUa
+        // UA 选择：渠道声明桌面 UA → 桌面串；否则本机移动 UA（realUa=false 才退桌面）。
+        val chosenUa = when {
+            desktopUa -> desktopUaString
+            realUa && !uaRetried -> mobileUa()
+            else -> desktopUaString
+        }
         s.userAgentString = chosenUa
-        appendDiag("ENV UA=${chosenUa} realUa=$realUa")
+        appendDiag("ENV UA=${chosenUa} realUa=$realUa desktopUa=$desktopUa")
 
         val cm = CookieManager.getInstance()
         cm.setAcceptCookie(true)
@@ -980,6 +1072,7 @@ class WebLoginActivity : android.app.Activity() {
                 statusView.visibility = View.VISIBLE
                 statusView.text = LOADING_HINT
                 statusView.setTextColor(getColor(R.color.text_secondary))
+                injectEnvConsistency(desktopUa || !realUa || uaRetried)
                 injectHook()
             }
 
@@ -998,6 +1091,7 @@ class WebLoginActivity : android.app.Activity() {
                         " 命中回调前缀=${url.orEmpty().startsWith(callbackPrefix) && callbackPrefix.isNotEmpty()}")
                 statusView.visibility = View.GONE
                 watchBlankPage()
+                injectEnvConsistency(desktopUa || !realUa || uaRetried)
                 injectHook()
                 installRequestHook()
                 startLoginProbe()
@@ -1032,12 +1126,12 @@ class WebLoginActivity : android.app.Activity() {
                 appendDiag(
                     "ERR 主文档 code=$code desc=$desc url=${failedUrl.take(180)} " +
                         "cur=${view?.url.orEmpty().take(140)} ua=${view?.settings?.userAgentString?.take(60)}")
-                if (realUa && !uaRetried && !errorPage &&
+                if (realUa && !desktopUa && !uaRetried && !errorPage &&
                     !(callbackPrefix.isNotEmpty() && failedUrl.startsWith(callbackPrefix))) {
                     uaRetried = true
-                    appendDiag("UA 降级：真机 UA 加载失败，改用写死 UA 重试一次")
+                    appendDiag("UA 降级：本机移动 UA 加载失败，改用桌面 UA 重试一次")
                     runCatching {
-                        view?.settings?.userAgentString = hardcodedUa
+                        view?.settings?.userAgentString = desktopUaString
                         view?.loadUrl(failedUrl.ifEmpty { startUrl })
                     }
                     return
@@ -2439,7 +2533,8 @@ class WebLoginActivity : android.app.Activity() {
 
     override fun onDestroy() {
         stopCallbackServer()
-        if (current === this) current = null
+        val wasCurrent = current === this
+        if (wasCurrent) current = null
         if (this::web.isInitialized) {
             web.stopLoading()
             (web.parent as? ViewGroup)?.removeView(web)
@@ -2449,6 +2544,15 @@ class WebLoginActivity : android.app.Activity() {
             delivered = true
             deliver(null)
             deliverCaptured(null)
+        }
+        // 本页仍是当前授权页时复位单飞锁（deliver 已复位时这里是幂等的）；
+        // 已被新授权页顶替时不动锁，避免释放别人的会话。
+        if (wasCurrent) {
+            synchronized(resultClaimed) {
+                pendingResult = null
+                resultClaimed.set(false)
+                clearEvidenceValidators()
+            }
         }
         super.onDestroy()
     }

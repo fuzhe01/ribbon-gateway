@@ -47,7 +47,8 @@ import java.io.InputStream
  * 3. **响应是私有 SSE**：event:output / event:token_usage / event:done / event:error
  *    需要渠道内转换成 OpenAI chunk 再交出
  */
-object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, OAuthProtocol {
+object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, OAuthProtocol,
+    com.ribbon.gateway.channel.auth.CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, autoDailyGrant = true),
@@ -519,6 +520,10 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     /** 用回调 URL（或网页登录态）换账号。 */
     override suspend fun complete(payload: String?): Account? = oauth.complete(payload)
+
+    /** cookie 兜底入口：网页登录态 → GetRefreshToken → ExchangeToken。 */
+    override suspend fun loginFromCookie(raw: String, nickname: String): Account? =
+        withContext(Dispatchers.IO) { TraeLogin.loginFromWebPayload(raw) }
 
     /**
      * 积分余额。

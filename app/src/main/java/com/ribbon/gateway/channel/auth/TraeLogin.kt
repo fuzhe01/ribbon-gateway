@@ -1,6 +1,5 @@
 package com.ribbon.gateway.channel.auth
 
-import com.ribbon.gateway.channel.ChannelTuning
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
@@ -52,14 +51,54 @@ object TraeLogin {
     /** cookie 兜底要抓的域。 */
     const val COOKIE_EVIDENCE_HOST = "https://www.trae.cn"
 
-    private val PLUGIN_VERSION: String
-        get() = ChannelTuning.str(PROVIDER, ChannelTuning.K_PLUGIN_VERSION, "2.3.62834")
-    private val IDE_VERSION: String
-        get() = ChannelTuning.str(PROVIDER, ChannelTuning.K_IDE_VERSION, "0.1.52")
-    private val UA: String
-        get() = ChannelTuning.str(PROVIDER, ChannelTuning.K_UA, "Trae/0.1.52")
-    private val OS_VERSION: String
-        get() = ChannelTuning.str(PROVIDER, ChannelTuning.K_CLIENT_PLATFORM, "macOS 15.7.4")
+    /** WebView cookie 兜底回传的前缀（与 WebLoginActivity.COOKIE_EVIDENCE_PREFIX 一致）。 */
+    private const val COOKIE_EVIDENCE_PREFIX = "trae-cookie:"
+
+    /** 授权页是否用桌面 UA；默认移动 UA。 */
+    fun webDesktopUa(): Boolean = false
+
+    /** 本次会话的设备指纹（start() 生成）；cookie 校验器换票要用同一套。 */
+    @Volatile private var sessionMachineId: String = ""
+    @Volatile private var sessionDeviceId: String = ""
+
+    /** 本会话已换到的账号；同串 cookie 的重复换票直接复用，不重复消耗一次性 refreshToken。 */
+    @Volatile private var sessionAccount: Account? = null
+    @Volatile private var sessionAccountCookie: String = ""
+
+    /** 用网页登录态换账号（CookieLoginChannel 入口）；未 start() 过时补一套设备指纹。 */
+    fun loginFromWebPayload(raw: String, ua: String = ""): Account? {
+        val cookie = if (raw.startsWith(COOKIE_EVIDENCE_PREFIX)) {
+            raw.removePrefix(COOKIE_EVIDENCE_PREFIX).trim()
+        } else CookieCredential.split(raw).cookie
+        if (cookie.isBlank()) return null
+        sessionAccount?.let { if (cookie == sessionAccountCookie) return it }
+        var mid = sessionMachineId
+        var did = sessionDeviceId
+        if (mid.isEmpty() || did.isEmpty()) {
+            mid = OAuthLoopback.randomHex(32)
+            did = OAuthLoopback.randomHex(32)
+        }
+        val acc = loginFromCookie(cookie, mid, did, ua)
+        if (acc != null) {
+            sessionAccount = acc
+            sessionAccountCookie = cookie
+        }
+        return acc
+    }
+
+    /** cookie 换票端点路径。 */
+    private const val EP_GET_REFRESH = "/cloudide/api/v3/trae/oauth/GetRefreshToken"
+
+    /** ExchangeToken 端点路径（与 TraeChannel.EP_OAUTH 同值）。 */
+    private const val EP_EXCHANGE = "/cloudide/api/v3/trae/oauth/ExchangeToken"
+
+    /** GetUserInfo 端点路径。 */
+    private const val EP_USERINFO = "/cloudide/api/v3/trae/GetUserInfo"
+
+    private const val PLUGIN_VERSION = "2.3.62834"
+    private const val IDE_VERSION = "0.1.52"
+    private const val UA = "Trae/0.1.52"
+    private const val OS_VERSION = "macOS 15.7.4"
 
     private val WEB_UA =
         "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 " +
@@ -174,7 +213,7 @@ object TraeLogin {
         val body = JSONObject().put("clientID", CLIENT_ID)
         val req = try {
             Request.Builder()
-                .url("$CONSOLE_API/cloudide/api/v3/trae/oauth/GetRefreshToken")
+                .url(CONSOLE_API + EP_GET_REFRESH)
                 .headers(Headers.Builder()
                     .add("Content-Type", "application/json")
                     .add("Accept", "application/json")
@@ -362,7 +401,7 @@ object TraeLogin {
             .put("UserID", "")
         val req1 = try {
             Request.Builder()
-                .url("$OAUTH_HOST/cloudide/api/v3/trae/oauth/ExchangeToken")
+                .url(OAUTH_HOST + EP_EXCHANGE)
                 .headers(Headers.Builder()
                     .add("Content-Type", "application/json")
                     .add("Accept", "application/json")
@@ -411,7 +450,7 @@ object TraeLogin {
                 .put("ReqSource", "IDE")
                 .put("IDEVersion", IDE_VERSION)
             val req2 = Request.Builder()
-                .url("$OAUTH_HOST/cloudide/api/v3/trae/GetUserInfo")
+                .url(OAUTH_HOST + EP_USERINFO)
                 .headers(Headers.Builder()
                     .add("Content-Type", "application/json")
                     .add("Accept", "application/json")
@@ -468,10 +507,18 @@ object TraeLogin {
         private var machineId = ""
         private var deviceId = ""
 
+        /** 已换票成功的账号；同一会话重复 complete 直接复用，不重复消耗一次性 refreshToken。 */
+        @Volatile private var cachedAccount: Account? = null
+
         override suspend fun start(): OAuthStart {
             val (url, mid, did) = buildAuthUrl()
             machineId = mid
             deviceId = did
+            sessionMachineId = mid
+            sessionDeviceId = did
+            cachedAccount = null
+            sessionAccount = null
+            sessionAccountCookie = ""
             return OAuthStart(
                 authUrl = url,
                 callbackPrefix = sessionCallbackPrefix(),
@@ -481,17 +528,22 @@ object TraeLogin {
 
         override suspend fun complete(payload: String?): Account? {
             val p = payload.orEmpty()
-            if (p.isEmpty()) return null
+            if (p.isEmpty()) return cachedAccount ?: sessionAccount
+            // WebView cookie 兜底：剥掉交付前缀再换票（同串 cookie 复用已换账号）
+            if (p.startsWith(COOKIE_EVIDENCE_PREFIX)) {
+                return loginFromWebPayload(p)?.also { cachedAccount = it }
+            }
             // cookie 形态（WebView 抓到的登录态）
             if (CookieCredential.looksLikeCookiePayload(p) ||
                 p.contains("---STORAGE---") || p.contains("---REQUESTS---")
             ) {
-                val cookie = CookieCredential.split(p).cookie
-                return loginFromCookie(cookie, machineId, deviceId)
+                return loginFromWebPayload(p)?.also { cachedAccount = it }
             }
             return when (classifyCallback(p)) {
-                CallbackKind.SSO_HOP -> parseSsoCallback(p)?.let { exchange(it, machineId, deviceId) }
-                CallbackKind.LOOPBACK -> parseCallback(p)?.let { exchange(it, machineId, deviceId) }
+                CallbackKind.SSO_HOP -> parseSsoCallback(p)
+                    ?.let { exchange(it, machineId, deviceId) }?.also { cachedAccount = it }
+                CallbackKind.LOOPBACK -> parseCallback(p)
+                    ?.let { exchange(it, machineId, deviceId) }?.also { cachedAccount = it }
                 CallbackKind.NONE -> {
                     RLog.w("TraeLogin", "回调既不是 loopback 也不是 SSO 中转：${p.take(120)}")
                     null
