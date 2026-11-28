@@ -80,7 +80,7 @@ object ModelProbeRunner {
         val results = mutableListOf<ModelProbe.Result>()
         for ((idx, m) in models.withIndex()) {
             // 串行 + 间隔，避免探测本身触发限流。
-            if (idx > 0) runCatching { Thread.sleep(400) }
+            if (idx > 0) runCatching { kotlinx.coroutines.delay(400) }
             val r = probeOne(channel, account, m)
             results += r
             ModelProbe.put(r)
