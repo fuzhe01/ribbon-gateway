@@ -917,7 +917,8 @@ class WebLoginActivity : android.app.Activity() {
                         )
                         statusView.setTextColor(getColor(R.color.text_secondary))
                         if (cookieValidator != null) {
-                            cookieUsable(cookieOnly, "手动确认登录") { ok ->
+                            // 校验器吃完整捕获体（cookie+STORAGE），localStorage 型渠道靠 STORAGE 段
+                            cookieUsable(merged, "手动确认登录") { ok ->
                                 if (ok && !delivered) finishWithCaptured(merged)
                                 else if (!ok) statusView.text = "登录还没完成，请继续完成页面上的步骤"
                             }
@@ -1429,7 +1430,8 @@ class WebLoginActivity : android.app.Activity() {
         dumpStorageThen(cookie) { merged ->
             if (merged.isBlank() || delivered) return@dumpStorageThen
             if (cookieValidator != null) {
-                cookieUsable(cookie, "自动探测") { ok ->
+                // 校验器吃完整捕获体：localStorage 型渠道（麦吉等）凭据在 STORAGE 段
+                cookieUsable(merged, "自动探测") { ok ->
                     if (ok && !delivered) finishWithCaptured(merged)
                 }
             } else {

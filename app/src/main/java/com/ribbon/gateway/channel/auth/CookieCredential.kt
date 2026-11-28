@@ -29,7 +29,7 @@ object CookieCredential {
 
     /** cookie 本身就是凭据的渠道（accessToken 与 refreshToken 都存整串）。 */
     private val COOKIE_IS_TOKEN = setOf(
-        "xfyun", "astudio", "meoo", "dumate",
+        "xfyun", "meoo", "dumate",
     )
 
     /** 优先当 accessToken 用的 cookie 键。 */
@@ -42,14 +42,12 @@ object CookieCredential {
     /** 各渠道 cookie 所在域（带 scheme）。未列出的按登录页 host 推导。 */
     private val COOKIE_DOMAINS = mapOf(
         "trae" to "https://www.trae.cn",
-        "doubao" to "https://www.doubao.com",
         "buddy" to "https://copilot.tencent.com",
         "loomy" to "https://loomyad.xunfei.cn",
         "raccoon" to "https://xiaohuanxiong.com",
         "qodercn" to "https://qoder.com.cn",
         "magicrew" to "https://letsmagic.cn",
         "monkeycode" to "https://monkeycode-ai.com",
-        "astudio" to "https://agent.xfyun.cn",
         "marvis" to "https://yybadaccess.3g.qq.com",
         "codearts" to "https://www.huaweicloud.com",
         "autoclaw-cn" to "https://autoglm.cn",
@@ -159,7 +157,7 @@ object CookieCredential {
         val seed = identity ?: if (token.contains('.')) token else cookie
         val prefix = when (channelId) {
             "qwen_office" -> "qwen"
-            "xfyun", "astudio" -> "xfyun"
+            "xfyun" -> "xfyun"
             "dumate" -> "dumate"
             else -> channelId
         }

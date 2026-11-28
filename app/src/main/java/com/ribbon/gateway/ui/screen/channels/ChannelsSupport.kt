@@ -739,7 +739,7 @@ internal class CreateZipDocumentContract : ActivityResultContract<String, Uri?>(
     override fun createIntent(context: Context, input: String): Intent =
         Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/zip"
+            type = "application/json"
             putExtra(Intent.EXTRA_TITLE, input)
         }
 

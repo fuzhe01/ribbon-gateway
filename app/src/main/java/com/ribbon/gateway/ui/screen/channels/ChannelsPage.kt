@@ -138,6 +138,13 @@ class ChannelsPage(
                 onBack = { openRenewalLog = null },
             )
 
+            // 活动页从渠道详情打开，必须先于 detail 分支判断，否则永远进不去
+            openAutomation != null -> AutomationPage(
+                channelId = openAutomation!!,
+                accounts = store.byProvider(openAutomation!!),
+                onBack = { openAutomation = null },
+            )
+
             openChannel != null -> ChannelDetailScreen(
                 store = store,
                 channelId = openChannel!!,
@@ -154,12 +161,6 @@ class ChannelsPage(
             )
 
             openRouting -> routingPage.Content()
-
-            openAutomation != null -> AutomationPage(
-                channelId = openAutomation!!,
-                accounts = store.byProvider(openAutomation!!),
-                onBack = { openAutomation = null },
-            )
 
             else -> ChannelListScreen(
                 store = store,
@@ -451,7 +452,7 @@ private fun ChannelListScreen(
                     ExportScope.ENABLED_ONLY -> "仅已启用"
                     else -> "全部"
                 }
-                exportAllLauncher.launch("AP无限聚合-" + label + "-" + totalAccounts + "个账号.zip")
+                exportAllLauncher.launch("ribbon-accounts-" + label + "-" + totalAccounts + "个账号.json")
             },
             onDismiss = { exportPickOpen = false },
             content = {
@@ -622,7 +623,7 @@ private fun ChannelDetailScreen(
                     } else {
                         val chName = ChannelRegistry.byId(channelId)?.displayName ?: channelId
                         exportLauncher.launch(
-                            "WorkBuddy-" + chName + "-" + mine.size + "个账号.zip"
+                            "ribbon-accounts-" + chName + "-" + mine.size + "个账号.json"
                         )
                     }
                 },
@@ -654,8 +655,7 @@ private fun ChannelDetailScreen(
                 sortActive = sortMode != 0,
                 showLogin = channel != null && channel.loginKind != Channel.LoginKind.NONE,
                 // 判据与列表页卡片一致（ChannelCards 的 ChannelCard：有账号 且 渠道支持续期）。
-                // 只判 mine.isNotEmpty() 会让 7 个 supported=false 的渠道
-                // （loomy/meoo/openai_compat/qianwenoffice/raccoon/zcode 等）也显示
+                // 只判 mine.isNotEmpty() 会让不支持续期的渠道也显示
                 // 「续期设置」，点进去是一句「此渠道不支持续期」——入口通向死页面。
                 showRenewalLog = mine.isNotEmpty() && channel?.supportsRefresh == true,
                 allDisabled = mine.isNotEmpty() && mine.none { it.enabled },

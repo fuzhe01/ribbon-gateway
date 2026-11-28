@@ -162,9 +162,8 @@ internal fun AccountDetailScreen(
         val creditRows = creditRows(acc)
         if (creditRows.isNotEmpty()) {
             item(key = "credits") {
-                // 单位空串 = 未知（ZCode 的渠道级常量表达不了账号级的 MCP 次数包，。
-                // 卡片标题用中性词「额度」：这里标的是**这张卡片装的是什么**，不是某个数值的单位，
-                // 所以「余额」偏窄（还含次数包/积分）、「积分」则会把 ZCode 说成积分（比原 tokens 更错）。
+                // 单位空串 = 未知。卡片标题用中性词「额度」：
+                // 这里标的是这张卡片装的内容（可能含次数包/积分），不是某个数值的单位。
                 // 不用 `?: "积分"`：空串不是 null，`?:` 接不住它，会原样显示成空标题。
                 FieldCard(title = (ch?.creditUnit).orEmpty().ifEmpty { "额度" }, rows = creditRows)
             }

@@ -26,20 +26,47 @@ object AccountTransfer {
         val error: String = "",
     )
 
-    /** 从 SAF URI 导入。 */
+    /** 从 SAF URI 导入。支持 JSON 文件与 zip 包（取包内第一个 .json）。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
-        val text = runCatching {
-            ctx.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+        val bytes = runCatching {
+            ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
         }.getOrElse { e ->
             return ImportResult(0, 0, 0, 0, emptyMap(), "读取文件失败：${e.message}")
         } ?: return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
+        if (bytes.isEmpty()) return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
+
+        // zip 魔数 PK\x03\x04：解包取第一个 .json 条目；其余按 UTF-8 JSON 文本
+        val text = if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            val extracted = runCatching {
+                java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory && entry.name.endsWith(".json", ignoreCase = true)) {
+                            return@use zis.readBytes().toString(Charsets.UTF_8)
+                        }
+                        entry = zis.nextEntry
+                    }
+                    null
+                }
+            }.getOrElse { e ->
+                return ImportResult(0, 0, 0, 0, emptyMap(), "zip 解包失败：${e.message}")
+            }
+            extracted ?: return ImportResult(0, 0, 0, 0, emptyMap(),
+                "zip 包里没有 .json 账号文件；请选导出的 JSON 文件或含它的 zip")
+        } else {
+            bytes.toString(Charsets.UTF_8)
+        }
 
         val arr = runCatching {
             val trimmed = text.trim()
             if (trimmed.startsWith("[")) JSONArray(trimmed)
             else JSONObject(trimmed).optJSONArray("accounts") ?: JSONArray()
-        }.getOrElse { e ->
-            return ImportResult(0, 0, 0, 0, emptyMap(), "解析失败：${e.message}")
+        }.getOrElse {
+            return ImportResult(0, 0, 0, 0, emptyMap(),
+                "解析失败：不是账号 JSON（需要 {\"accounts\":[...]} 或裸数组）")
+        }
+        if (arr.length() == 0) {
+            return ImportResult(0, 0, 0, 0, emptyMap(), "文件里没有账号条目")
         }
 
         var added = 0
