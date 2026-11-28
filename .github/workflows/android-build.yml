@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,17 +26,37 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
+      # SDK 组件缓存必须在安装之前恢复，否则每次都要重新下载
+      - name: Restore Android SDK components
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/lib/android/sdk/platforms/android-37.1
+            /usr/local/lib/android/sdk/build-tools/37.0.0
+          key: ${{ runner.os }}-android-sdk-37.1-37.0.0
+          restore-keys: |
+            ${{ runner.os }}-android-sdk-
+
       - name: Setup Android SDK
         run: |
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "sdk.dir=$SDK" > local.properties
           echo "ANDROID_HOME=$SDK" >> $GITHUB_ENV
           echo "ANDROID_SDK_ROOT=$SDK" >> $GITHUB_ENV
-          # runner 已预装大部分组件；缺的用 sdkmanager 补，缺什么补什么
           SDKMGR="$SDK/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMGR" ] || SDKMGR="$(find "$SDK/cmdline-tools" -name sdkmanager | head -1)"
-          yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
-          "$SDKMGR" "platform-tools" "platforms;android-37.1" "build-tools;37.0.0" >/dev/null
+          # 缓存命中时组件已就位，只在缺失时才装
+          MISSING=""
+          [ -d "$SDK/platforms/android-37.1" ] || MISSING="$MISSING platforms;android-37.1"
+          [ -d "$SDK/build-tools/37.0.0" ] || MISSING="$MISSING build-tools;37.0.0"
+          [ -d "$SDK/platform-tools" ] || MISSING="$MISSING platform-tools"
+          if [ -n "$MISSING" ]; then
+            echo "安装缺失组件：$MISSING"
+            yes | "$SDKMGR" --licenses >/dev/null 2>&1 || true
+            "$SDKMGR" $MISSING >/dev/null
+          else
+            echo "SDK 组件全部命中缓存，跳过下载"
+          fi
 
       - name: Cache Gradle packages
         uses: actions/cache@v4
@@ -47,7 +71,8 @@ jobs:
       - name: Build Debug APK
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace > build.log 2>&1 || true
+          ./gradlew assembleDebug --stacktrace --parallel --build-cache \
+            -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g" > build.log 2>&1 || true
           grep -q 'BUILD SUCCESSFUL' build.log || {
             echo "=== 错误摘要 ==="
             grep -B2 -A5 -E 'FAILURE|error:|^e:|Unresolved|Could not|What went wrong' build.log | tail -80
