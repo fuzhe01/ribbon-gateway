@@ -44,15 +44,17 @@ class ConcurrencyGate(
                 if (globalInFlight.compareAndSet(cur, cur + 1)) break
             }
         }
-        // 单账号
+        // 单账号：CAS 占槽，占不到回退全局计数
         if (maxPerAccount > 0) {
             val counter = accountInFlight.computeIfAbsent(accountKey) { AtomicInteger(0) }
-            if (counter.get() >= maxPerAccount) {
-                // 全局已占，需要回退
-                if (maxGlobal > 0) globalInFlight.decrementAndGet()
-                return false
+            while (true) {
+                val cur = counter.get()
+                if (cur >= maxPerAccount) {
+                    if (maxGlobal > 0) globalInFlight.decrementAndGet()
+                    return false
+                }
+                if (counter.compareAndSet(cur, cur + 1)) break
             }
-            counter.incrementAndGet()
         }
         if (minIntervalMs > 0) {
             lastRequestAt[accountKey] = com.ribbon.gateway.core.TimeSource.millis()
@@ -77,19 +79,48 @@ class ConcurrencyGate(
     }
 }
 
-/** 网关限流器单例，延迟创建、不可变引用。 */
+/** 网关限流器单例：按当前偏好创建，偏好变更时自动重建。 */
 object Gate {
-    @Volatile private var inst: ConcurrencyGate? = null
+    /** 创建实例时用的配置快照，用于检测偏好变更。 */
+    private data class Config(val maxGlobal: Int, val maxPerAccount: Int, val minIntervalMs: Long)
 
-    /** 单例。配置在 App 启动时注入。 */
+    @Volatile private var inst: ConcurrencyGate? = null
+    @Volatile private var config: Config? = null
+
+    private fun currentConfig() = Config(
+        StrategyPrefs.maxGlobal,
+        StrategyPrefs.maxPerAccount,
+        StrategyPrefs.minRequestIntervalMs,
+    )
+
+    /** 单例。配置与偏好不一致时重建；在途请求仍持有旧实例并照常释放。 */
     val gate: ConcurrencyGate
-        get() = inst ?: synchronized(this) {
-            inst ?: ConcurrencyGate(
-                maxGlobal = StrategyPrefs.maxGlobal,
-                maxPerAccount = StrategyPrefs.maxPerAccount,
-                minIntervalMs = StrategyPrefs.minRequestIntervalMs,
-            ).also { inst = it }
+        get() {
+            val cfg = currentConfig()
+            inst?.let { if (config == cfg) return it }
+            return synchronized(this) {
+                val fresh = currentConfig()
+                val cur = inst
+                if (cur != null && config == fresh) return@synchronized cur
+                ConcurrencyGate(
+                    maxGlobal = fresh.maxGlobal,
+                    maxPerAccount = fresh.maxPerAccount,
+                    minIntervalMs = fresh.minIntervalMs,
+                ).also {
+                    inst = it
+                    config = fresh
+                }
+            }
         }
+
+    /** 按当前偏好立即重建（设置页保存后调用）。 */
+    fun rebuild() {
+        synchronized(this) {
+            val cfg = currentConfig()
+            inst = ConcurrencyGate(cfg.maxGlobal, cfg.maxPerAccount, cfg.minIntervalMs)
+            config = cfg
+        }
+    }
 
     fun key(provider: String, uid: String) = "$provider/$uid"
 }

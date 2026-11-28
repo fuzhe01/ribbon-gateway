@@ -6,10 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * 熔断器状态。
- *
- * 照搬旧项目概念，但**不挂静态全局状态**。
- * 旧项目把熔断器塞进 GatewayService 的静态字段里，这里每个账号独立持有一个。
+ * 熔断器状态。每个账号独立持有一个实例。
  */
 enum class BreakerState { CLOSED, OPEN, HALF_OPEN }
 
@@ -40,35 +37,37 @@ class CircuitBreaker(
     /** 当前状态。 */
     val current: BreakerState get() = state.get()
 
-    /** 是否允许放行。 */
+    /** 是否允许放行。半开状态只放一个试探请求，槽位由结果回调释放。 */
     fun allowRequest(): Boolean {
-        val s = state.get()
-        return when (s) {
-            BreakerState.CLOSED -> true
-            BreakerState.OPEN -> {
-                // 冷却到期 → 进入半开
-                if (TimeSource.millis() - openedAt.get() >= openCooldownMs) {
-                    state.set(BreakerState.HALF_OPEN)
-                    true
-                } else false
-            }
-            BreakerState.HALF_OPEN -> {
-                // 半开只放一个试探请求，放行后由调用方调 onSuccess/onFailure
-                halfOpenInflight.get() == 0 && halfOpenInflight.compareAndSet(0, 1)
+        while (true) {
+            when (state.get()) {
+                BreakerState.CLOSED -> return true
+                BreakerState.OPEN -> {
+                    // 冷却未到期不放行
+                    if (TimeSource.millis() - openedAt.get() < openCooldownMs) return false
+                    // 冷却到期：CAS 进半开，只有胜出者重置试探计数；随后按半开分支抢槽
+                    if (state.compareAndSet(BreakerState.OPEN, BreakerState.HALF_OPEN)) {
+                        halfOpenInflight.set(0)
+                    }
+                }
+                BreakerState.HALF_OPEN -> {
+                    // 只放一个试探请求，放行后由调用方调 onSuccess/onFailure 释放
+                    return halfOpenInflight.compareAndSet(0, 1)
+                }
             }
         }
     }
 
-    /** 记录一次成功。半开时释放试探槽位。 */
+    /** 记录一次成功。释放试探槽位并闭合。 */
     fun onSuccess() {
-        halfOpenInflight.set(0)
+        halfOpenInflight.updateAndGet { if (it > 0) it - 1 else 0 }
         consecutiveFailures.set(0)
         state.set(BreakerState.CLOSED)
     }
 
-    /** 记录一次失败。半开时释放试探槽位并重新打开。 */
+    /** 记录一次失败。释放试探槽位；半开或达到阈值时重新打开。 */
     fun onFailure() {
-        halfOpenInflight.set(0)
+        halfOpenInflight.updateAndGet { if (it > 0) it - 1 else 0 }
         val failures = consecutiveFailures.incrementAndGet()
         val s = state.get()
         if (s == BreakerState.HALF_OPEN || failures >= failureThreshold) {
@@ -114,17 +113,7 @@ class Breakers {
     }
 
     companion object {
-        /**
-         * 进程级默认实例。
-         *
-         * 网关层按需自建实例（[Breakers] 本身不带状态，实例化很轻）；
-         * 这个默认实例只给**界面只读快照**用 —— 账号卡片要显示「熔断中」标记，
-         * 而 UI 拿不到网关层的实例。
-         *
-         * ⚠️ 只有网关层真正调用了 [breakerFor] 的实例才有状态。
-         * 如果网关用的是自建实例，这个默认实例是空的，UI 不会显示熔断标记。
-         * 将来若要严格一致，应把网关层的实例注入到这里（或反过来，让网关用这个）。
-         */
+        /** 进程级默认实例：网关路由与 UI 熔断快照共用这一份状态。 */
         val default: Breakers by lazy { Breakers() }
     }
 }

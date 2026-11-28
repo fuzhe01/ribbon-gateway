@@ -8,28 +8,13 @@ import com.ribbon.gateway.store.AccountPool
 /**
  * 路由选号：把「模型名」变成「用哪个账号发请求」。
  *
- * ## 职责
- * - 解析模型名（`provider/model` / 裸名 / 友好名 / 显示名）
- * - 从账号池里选一个可用的账号
- * - 熔断：连续失败的账号暂时跳过
- * - 会话粘性：同一个对话留在同一个账号上
- *
- * ## 与旧项目的区别
- * 旧项目把路由逻辑塞在 `GatewayServer` 里（`resolveCandidates` + `resolveModel`），
- * 与 HTTP 服务、转发、统计混在一起。这里独立成类，只关心「选谁」。
+ * 职责：解析模型名（`group/组名` / `provider/model` / 裸名）、
+ * 按策略选号、熔断过滤、会话粘性。
  */
 class Router(
     private val pool: AccountPool,
     private val breakers: com.ribbon.gateway.data.Breakers = com.ribbon.gateway.data.Breakers(),
-    /**
-     * 会话粘性存储。
-     *
-     * 上游缓存按账号隔离，中途换号等于作废整段对话的缓存，
-     * 下一次请求要重算全部上下文 —— 延迟和费用都翻倍。
-     * 所以同一个 sessionKey 必须尽量留在同一个账号上。
-     *
-     * null = 不启用粘性（测试或不需要的场景）。
-     */
+    /** 会话粘性存储：同一 sessionKey 尽量留在同一账号，保住上游按账号隔离的缓存。null = 不启用。 */
     private val sticky: com.ribbon.gateway.store.StickySessionStore? = null,
 ) {
     /** 轮询计数器：groupKey → 已发次数。ROUND_ROBIN 用它取模。 */
@@ -65,11 +50,9 @@ class Router(
     fun resolve(raw: String, sessionKey: String = ""): Resolution {
         if (raw.isEmpty()) return Resolution(null, "", emptyList())
 
-        // ① 路由组优先
-        // 用户给组起个名当模型名用（如 "写代码"），命中就按组成员选号。
-        // 这是「按路由组传」的实现点：组内的号用组的策略，
-        // 组外的号才走客户端 provider。
-        val group = com.ribbon.gateway.data.RoutingGroups.findAny(raw)
+        // ① 路由组优先：剥掉 group/ 前缀后按 id 或名字找组
+        val groupName = if (raw.startsWith("group/")) raw.removePrefix("group/") else raw
+        val group = com.ribbon.gateway.data.RoutingGroups.findAny(groupName)
         if (group != null && group.enabled && group.members.isNotEmpty()) {
             // 组成员是 provider/model 对，逐个找对应账号
             val memberKeys = group.members.map { it.key }.toSet()
@@ -81,8 +64,8 @@ class Router(
                         acc.knownModels.any { m -> m.equals(k.substring(slash + 1), ignoreCase = true) }
                 }
             }
-            // 组内一个号都没有时**不要**退回 provider 解析 ——
-            // 那会绕开用户设定的组，静默用别的号。宁可报「组内无可用号」。
+            // 组内一个号都没有时不退回 provider 解析，报「组内无可用号」。
+            // model 兜底取第一个成员；实际发送时按选中账号用 [modelFor] 取对应成员的 model。
             val fallbackModel = group.members.firstOrNull()?.model.orEmpty()
             return Resolution(
                 provider = group.members.firstOrNull()?.provider,
@@ -103,9 +86,7 @@ class Router(
             }
         }
 
-        // ② 裸名：在所有渠道的已知模型里找。
-        // 多渠道同名模型时返回**全部候选**，不是只用第一个 ——
-        // 否则「候选列表」语义不成立，故障转移也无从谈起。
+        // ② 裸名：在所有渠道的已知模型里找，多渠道同名时返回全部候选供故障转移
         val bare = raw.substringAfterLast('/')
         val hits = pool.usable().filter { acc ->
             acc.knownModels.any { it.equals(bare, ignoreCase = true) }
@@ -123,19 +104,11 @@ class Router(
     /**
      * 从候选列表里选一个账号。
      *
-     * ## 顺序
-     * 1. **过滤**：`isUsable()` 且熔断器允许
-     * 2. **粘性**：sessionKey 之前用过的号还在候选里就用它
-     * 3. **策略**：按 [strategy] 排序后取第一个
+     * 顺序：过滤 `isAvailable` → 粘性命中且熔断放行则用它 →
+     * 按 [strategy] 排序取第一个熔断放行的。熔断放行只对选中的账号消费。
      *
-     * ## 为什么粘性优先于策略
-     * 粘性是「不要打断已有对话」的硬约束，策略是「怎么分摊负载」的软偏好。
-     * 为了负载均衡而打断用户的对话，代价是整段上下文重算 —— 不划算。
-     * 但粘性只在「那个号还可用」时生效，它挂了照样按策略换。
-     *
-     * @param strategy 排序策略。null = FAILOVER（按优先级）
+     * @param strategy 排序策略。null = FAILOVER（按额度降序）
      * @param groupKey 轮询计数器的 key。同一路由组共用一个计数器。
-     *        空串时用 candidates 的 provider 集合拼一个。
      */
     fun pick(
         candidates: List<Account>,
@@ -145,30 +118,30 @@ class Router(
     ): Account? {
         if (candidates.isEmpty()) return null
 
-        // ① 过滤：可用 + 熔断放行
-        val alive = candidates.filter { acc ->
-            acc.isUsable() && breakers.breakerFor(acc.provider, acc.uid).allowRequest()
-        }
+        // ① 过滤：可用且不在风控/限流中；熔断放行在选定那一刻才消费（半开试探槽只有一个）
+        val alive = candidates.filter { it.isAvailable }
         if (alive.isEmpty()) return null
 
-        // ② 粘性：之前那个号还在就用它
+        // ② 粘性：之前那个号还在且熔断放行就用它
         if (sessionKey.isNotEmpty() && sticky != null) {
             val prev = sticky.get(sessionKey)
             if (prev != null) {
                 val hit = alive.firstOrNull { keyOf(it) == prev }
-                if (hit != null) {
-                    // 不写日志：粘性命中是每个请求的正常路径，
-                    // 写进去会把真正需要排查的续期/熔断日志淹没。
+                if (hit != null &&
+                    breakers.breakerFor(hit.provider, hit.uid).allowRequest()
+                ) {
                     return hit
                 }
-                // 原号不可用了：清掉映射，下面按策略重选
+                // 原号不可用或熔断中：清掉映射，下面按策略重选
                 sticky.remove(sessionKey)
             }
         }
 
-        // ③ 按策略排序
+        // ③ 按策略排序，取第一个熔断放行的
         val ordered = orderBy(alive, strategy, groupKey)
-        val picked = ordered.firstOrNull()
+        val picked = ordered.firstOrNull {
+            breakers.breakerFor(it.provider, it.uid).allowRequest()
+        }
 
         // ④ 记住这次选择，供下次粘性使用
         if (picked != null && sessionKey.isNotEmpty() && sticky != null) {
@@ -177,18 +150,34 @@ class Router(
         return picked
     }
 
+    /** 读当前会话的粘性映射。null = 无映射或未启用粘性。 */
+    fun stickyOf(sessionKey: String): String? =
+        if (sessionKey.isEmpty()) null else sticky?.get(sessionKey)
+
+    /** 写回粘性映射：传 null 清除。失败回滚与换号纠正用。 */
+    fun writeSticky(sessionKey: String, accountKey: String?) {
+        if (sessionKey.isEmpty() || sticky == null) return
+        if (accountKey == null) sticky.remove(sessionKey)
+        else sticky.put(sessionKey, accountKey)
+    }
+
+    /** 该账号本次请求要用的上游 model：组命中时取对应成员的 model，否则用解析结果。 */
+    fun modelFor(account: Account, resolution: Resolution): String {
+        val group = resolution.group ?: return resolution.model
+        val member = group.members.firstOrNull { m ->
+            m.provider == account.provider &&
+                account.knownModels.any { it.equals(m.model, ignoreCase = true) }
+        }
+        return member?.model ?: resolution.model
+    }
+
     /** 账号的唯一键。与 [com.ribbon.gateway.store.StickySessionStore] 的存储格式一致。 */
     private fun keyOf(acc: Account): String = acc.provider + "/" + acc.uid
 
     /**
      * 按策略给候选排序。
-     *
-     * 四种策略的语义：
-     * - **FAILOVER**：按剩余额度降序。额度多的先试，失败再换下一个。
-     *   用额度而不是固定优先级，是因为固定顺序会让第一个号被持续打爆。
-     * - **ROUND_ROBIN**：按计数器轮转。真正的「每次换一个」。
-     * - **BALANCED**：随机打乱。让长期分布均匀，且不会所有客户端同时打同一个。
-     * - **COST_FIRST**：免费额度多的优先。先用完免费的再花真钱。
+     * FAILOVER/null：额度降序；ROUND_ROBIN：计数器轮转；
+     * BALANCED：随机打乱；COST_FIRST：额度降序（免费额度优先用完）。
      */
     private fun orderBy(
         list: List<Account>,
