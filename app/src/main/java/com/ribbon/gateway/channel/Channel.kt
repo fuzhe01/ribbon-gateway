@@ -124,11 +124,6 @@ interface Channel {
      */
     val iconName: String get() = "ic_ch_$id"
 
-    /** 区域。国际站与国内站是两个独立渠道（端点、账号体系都不同）。 */
-    val region: Region get() = Region.CN
-
-    enum class Region { CN, INTL }
-
     /** 登录方式。决定界面上弹什么登录面板。 */
     val loginKind: LoginKind get() = LoginKind.NONE
 

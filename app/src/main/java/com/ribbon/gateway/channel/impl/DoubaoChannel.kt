@@ -54,7 +54,6 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val vendor = "字节跳动"
     override val brandColor = 0xFF325AB4
     override val loginKind = Channel.LoginKind.COOKIE
-    override val region = Channel.Region.CN
 
     /** 主域名。可调参。 */
     private val BASE: String

@@ -171,7 +171,8 @@ internal fun AccountDetailScreen(
         }
 
         val d = acc.creditDetail
-        if (d != null) {
+        // failed 快照没有可信的包数据，跳过包区（避免渲染「可用额度 无」误导）。
+        if (d != null && !d.failed) {
             val alive = d.packages.filterNot { isDeadPackage(it, now) }
             val hidden = d.packages.size - alive.size
             items(count = alive.size, key = { index -> "pkg-" + alive[index].name + index }) { index ->
@@ -398,7 +399,8 @@ internal fun creditRows(acc: Account): List<Pair<String, String>> {
             rows.add(p.name.ifEmpty { "额度" } to chNumExact(p.remaining) + unit)
         }
     }
-    if (d.total != 0.0) rows.add("合计" to chNumExact(d.total))
+    // failed 快照的 total=-1 是「未知」，不是数值，不显示合计。
+    if (d.total > 0) rows.add("合计" to chNumExact(d.total))
     return rows
 }
 

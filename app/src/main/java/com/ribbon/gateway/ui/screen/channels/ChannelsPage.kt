@@ -27,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -150,7 +149,7 @@ class ChannelsPage(
                 onOpenLoginTasks = { openAutomation = "raccoon" },
                 onOpenLoomyRedeem = { openAutomation = "loomy" },
                 onOpenXfyunTasks = { openAutomation = "xfyun" },
-                onOpenAutoClawTasks = { openAutomation = "autoclaw" },
+                onOpenAutoClawTasks = { openAutomation = "autoclaw-cn" },
                 onOpenRenewalLog = { openRenewalLog = openChannel },
             )
 
@@ -253,22 +252,13 @@ private fun ChannelListScreen(
         }
     }
 
-    var regionFilter by rememberSaveable { mutableIntStateOf(0) }
     val allChannels = remember { ChannelRegistry.all() }
-    val channels = remember(regionFilter, allChannels.size) {
-        allChannels.filter { ch ->
-            when (regionFilter) {
-                1 -> ch.region == Channel.Region.CN
-                2 -> ch.region == Channel.Region.INTL
-                else -> true
-            }
-        }
-    }
+    val channels = allChannels
     val totalAccounts = accounts.size
     // pool 传入是为了让「可用 N」与网关真实可达性同口径（isAvailable && isCredentialUsable），
     // 见 ChannelCards.channelStats 的注释。注意 remember 的 key 里要带 store：
     // 账号池状态变化（如续期隔离）时要重算，否则渠道卡数字不更新。
-    val channelStats = remember(accounts, now, regionFilter, store) { channelStats(channels, accounts, now, store.pool) }
+    val channelStats = remember(accounts, now, store) { channelStats(channels, accounts, now, store.pool) }
 
     var exportPickOpen by remember { mutableStateOf(false) }
     var exportScope by remember { mutableIntStateOf(ExportScope.ALL) }
@@ -372,8 +362,6 @@ private fun ChannelListScreen(
                 Spacer(Modifier.height(WbTheme.dimens.md))
                 RoutingGroupsEntry(onOpen = onOpenRouting, revision = revision)
 
-                Spacer(Modifier.height(WbTheme.dimens.md))
-                RegionBar(selected = regionFilter, onSelect = { regionFilter = it })
                 Spacer(Modifier.height(WbTheme.dimens.sm))
             }
         }
@@ -794,14 +782,14 @@ private fun ChannelDetailScreen(
         //
         // 这四条各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
         if (channelId == "raccoon" || channel?.supportsActivityAutomation == true ||
-            channelId == "autoclaw" || channelId == "loomy" || channelId == "xfyun") {
+            channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun") {
             item(key = "activity-tasks-entry") {
                 ChCard(onClick = {
                     when (channelId) {
                         "raccoon" -> onOpenLoginTasks()
                         "loomy" -> onOpenLoomyRedeem()
                         "xfyun" -> onOpenXfyunTasks()
-                        "autoclaw" -> onOpenAutoClawTasks()
+                        "autoclaw-cn" -> onOpenAutoClawTasks()
                         else -> onOpenAutomation(channelId)
                     }
                 }) {
@@ -810,19 +798,14 @@ private fun ChannelDetailScreen(
                             "raccoon" -> "登录任务"
                             "loomy" -> "积分与邀请"
                             "xfyun" -> "一次性奖励"
-                            "autoclaw" -> "一次性任务"
+                            "autoclaw-cn" -> "一次性任务"
                             else -> "活动任务"
                         },
                         subtitle = when (channelId) {
                             "raccoon" -> "桌面端、移动端一次性登录奖励"
                             "loomy" -> "兑换码充值、邀请码绑定与新手任务"
                             "xfyun" -> "客户端下载奖励，每个号只能领一次"
-                            "autoclaw" -> "下载客户端、新手任务等，每个号只能领一次"
-                            // 只列 buddy：buddy_intl 的 supportsActivityAutomation 是 false
-                            // （CodeBuddyClient.kt:31 为 region == CN，国际版是 INTL），
-                            // 它进不到上面这个 if 块，写 "buddy_intl" 是永远走不到的死分支。
-                            // 国际版目前只接通了每日签到（见 AutomationPage 里的同款说明），
-                            // 所以这里也不该出现「成长任务、伙伴旅行与抽奖」。
+                            "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
                             "buddy" -> "签到、成长任务、伙伴旅行与抽奖"
                             else -> "签到、成长计划任务与抽奖"
                         },
@@ -1299,16 +1282,4 @@ internal fun ChSelectRow(
             maxLines = 1,
         )
     }
-}
-
-@Composable
-private fun RegionBar(selected: Int, onSelect: (Int) -> Unit) {
-    // 只有三档：API Key 渠道已整体移除（2026-11-27 用户要求），
-    // 它的专属筛选档一并删掉，否则会留下一个永远空白的分类。
-    val items = listOf("全部" to 0, "国内" to 1, "国际" to 2)
-    com.ribbon.gateway.ui.compose.LiquidSegmentedBar(
-        labels = items.map { it.first },
-        selectedIndex = items.indexOfFirst { it.second == selected }.coerceAtLeast(0),
-        onSelect = { idx -> items.getOrNull(idx)?.let { onSelect(it.second) } },
-    )
 }

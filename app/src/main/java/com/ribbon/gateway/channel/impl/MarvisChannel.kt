@@ -67,7 +67,6 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     override val id = "marvis"
     override val displayName = "腾讯 Marvis"
     override val vendor = "腾讯 · 应用宝 AI"
-    override val region = Channel.Region.CN
     override val brandColor = 0xFF0052D9
 
     /** QQ / 微信 OAuth。 */
