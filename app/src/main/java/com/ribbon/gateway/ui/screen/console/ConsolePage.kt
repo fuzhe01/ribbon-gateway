@@ -1048,6 +1048,7 @@ private fun RecentCard(
                     aborted = r.aborted,
                     localIncomplete = r.localIncomplete,
                     localConfigIssue = r.localConfigIssue,
+                    breakerSkipped = r.breakerSkipped,
                     detail = r.detail,
                     errorText = r.errorText,
                 ),
@@ -1098,10 +1099,11 @@ private fun recentMeta(r: RequestRecord): String =
         // 0 = 上游没报 usage：传 null 省略 token 段，不显示「0 tok」。
         r.totalTokens.takeIf { it > 0L }?.toInt(),
         r.durationMs,
-        // 文案与颜色同源：非故障的两类不说「失败」，否则红色降成黄色但字还说失败，自相矛盾。
+        // 文案与颜色同源：非故障的几类不说「失败」，否则红色降成黄色但字还说失败，自相矛盾。
         status = when {
             r.aborted -> "中止"
-            r.localIncomplete -> "排队超时"
+            r.breakerSkipped -> "熔断跳过"
+            r.localIncomplete -> "本地未完成"
             !r.ok -> "失败"
             else -> ""
         },

@@ -37,6 +37,8 @@ class GatewayRuntime {
     // ── 请求统计（原子计数，多线程并发写入） ─────────────────────────
 
     private val totalRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val successRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
+    private val failedRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
     private val totalTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val inTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val outTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
@@ -45,6 +47,10 @@ class GatewayRuntime {
     private val todayRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
     val totalRequests: Int get() = totalRequestsCounter.get()
+    /** 成功请求累计（进程生命周期内，不受记录窗口上限影响）。 */
+    val successRequests: Int get() = successRequestsCounter.get()
+    /** 失败请求累计（含中止/本地未完成，与 totalRequests - successRequests 一致）。 */
+    val failedRequests: Int get() = failedRequestsCounter.get()
     val totalTokens: Long get() = totalTokensCounter.get()
     val inTokens: Long get() = inTokensCounter.get()
     val outTokens: Long get() = outTokensCounter.get()
@@ -201,6 +207,8 @@ class GatewayRuntime {
             }
         }
         totalRequestsCounter.incrementAndGet()
+        if (rec.ok) successRequestsCounter.incrementAndGet()
+        else failedRequestsCounter.incrementAndGet()
         totalTokensCounter.addAndGet(rec.totalTokens)
         inTokensCounter.addAndGet(rec.promptTokens)
         outTokensCounter.addAndGet(rec.completionTokens)

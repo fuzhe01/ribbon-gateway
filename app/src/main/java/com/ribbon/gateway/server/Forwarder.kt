@@ -29,6 +29,8 @@ class Forwarder {
         val totalTokens: Long = 0L,
         /** 响应头已写给客户端。true 时不能再重试或补写错误响应。 */
         val committed: Boolean = false,
+        /** 客户端断开导致的中止（写客户端 IOException），不是上游故障。 */
+        val aborted: Boolean = false,
     )
 
     /** 上游 usage 计数。 */
@@ -134,6 +136,7 @@ class Forwarder {
                 // 首帧前先判错：还没写响应头时错误可换号重试；写出后只能透传并标失败。
                 val parser = SseParser()
                 var interrupted = false
+                var clientGone = false
                 var headWritten = false
                 var doneSeen = false
                 var failKind: com.ribbon.gateway.channel.ErrorKind? = null
@@ -167,13 +170,20 @@ class Forwarder {
                                     failReason = errPayload.second
                                 }
                             }
-                            if (!headWritten) {
-                                out.write(head)
+                            // 写客户端与读上游分开捕获：写失败 = 客户端断开（中止）
+                            try {
+                                if (!headWritten) {
+                                    out.write(head)
+                                    out.flush()
+                                    headWritten = true
+                                }
+                                out.write("data: ${event.data}\n\n".toByteArray(Charsets.UTF_8))
                                 out.flush()
-                                headWritten = true
+                            } catch (io: java.io.IOException) {
+                                RLog.w("Forwarder", "客户端断开，停止转发")
+                                clientGone = true
+                                break
                             }
-                            out.write("data: ${event.data}\n\n".toByteArray(Charsets.UTF_8))
-                            out.flush()
                         }
                     }
                 } catch (e: Exception) {
@@ -185,6 +195,16 @@ class Forwarder {
                 if (!headWritten) {
                     // 上游一帧都没给：未写客户端，按失败处理可换号
                     return ForwardOutcome(false, 502, reason = "上游未返回内容")
+                }
+                if (clientGone) {
+                    return ForwardOutcome(
+                        false, 200, reason = "客户端断开",
+                        promptTokens = usage?.prompt ?: 0L,
+                        completionTokens = usage?.completion ?: 0L,
+                        cachedTokens = usage?.cached ?: 0L,
+                        totalTokens = usage?.total ?: 0L,
+                        committed = true, aborted = true,
+                    )
                 }
                 // 上游没发 [DONE] 就断流：补一个终止标记，客户端不用干等
                 if (!interrupted && !doneSeen) {

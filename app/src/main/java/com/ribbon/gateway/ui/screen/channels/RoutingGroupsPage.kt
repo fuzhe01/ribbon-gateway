@@ -1179,8 +1179,8 @@ private suspend fun loadOneChannel(
                     var anySucceeded = false
                     val catalogTicket = ModelCatalog.beginFetch(provider)
                     for (a in list) {
-                        // 凭据不可用的号在发请求前跳过，避免无关失败污染 lastErr
-                        if (!store.isCredentialUsable(a)) continue
+                        // 凭据不可用或已标失效的号在发请求前跳过，避免无关失败污染 lastErr
+                        if (a.authInvalid || !store.isCredentialUsable(a)) continue
                         val r = runCatching {
                             store.fetchAndCacheModels(a)
                         }

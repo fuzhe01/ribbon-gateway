@@ -315,12 +315,12 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         )
     }
 
-    /** 分类上游错误：业务码优先。 */
+    /** 分类上游错误：业务码在 HTTP 200 的 JSON body 里，凭据类码优先。 */
     private fun classifyUpstream(code: Int, text: String, org: String): ErrorKind {
         val biz = runCatching { JSONObject(text) }.getOrNull()?.let { o ->
             when (o.optInt("code", -1)) {
-                3102, 3103, 2155, 2179 -> ErrorKind.AuthInvalid
-                3109 -> ErrorKind.PolicyBlocked
+                // 403 token无效（网关）、2155 用户不存在、2179 auth_token 不存在
+                403, 2155, 2179 -> ErrorKind.AuthInvalid
                 else -> null
             }
         }

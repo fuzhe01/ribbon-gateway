@@ -71,8 +71,8 @@ class AccountStore(
         pool.save()
     }
 
-    /** 凭据是否可发请求：启用 + 未失效 + 有 token + 未过期。 */
-    fun isCredentialUsable(acc: Account): Boolean = acc.isUsable()
+    /** 凭据本身是否可用（有 token 且未过期）；与 [AccountPool.isCredentialUsable] 同一口径。 */
+    fun isCredentialUsable(acc: Account): Boolean = pool.isCredentialUsable(acc)
 
     /** 存储是否降级：读账号池最近一次写盘结果。 */
     fun isStorageDegraded(): Boolean = pool.isDegraded

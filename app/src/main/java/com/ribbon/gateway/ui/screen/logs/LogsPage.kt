@@ -965,8 +965,14 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                 item {
                     DetailLine(
                         tokens, "结果",
-                        // 文案与圆点/颜色同源：非故障的两类不说「失败」，否则颜色黄了字还写失败。
-                        (if (rec.aborted) "中止" else if (rec.localIncomplete) "排队超时" else if (rec.ok) "成功" else "失败") + " · " +
+                        // 文案与圆点/颜色同源：非故障的几类不说「失败」，否则颜色黄了字还写失败。
+                        (when {
+                            rec.aborted -> "中止"
+                            rec.breakerSkipped -> "熔断跳过"
+                            rec.localIncomplete -> "本地未完成"
+                            rec.ok -> "成功"
+                            else -> "失败"
+                        }) + " · " +
                             (if (rec.stream) "流式" else "整段") + " · " +
                             formatDuration(rec.durationMs),
                     )

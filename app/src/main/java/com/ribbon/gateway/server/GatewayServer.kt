@@ -551,7 +551,9 @@ class GatewayServer(
                             flightId,
                             when {
                                 outcome.ok -> InFlightOutcome.SUCCEEDED
-                                // 已写客户端且带错误分类：上游故障；无分类的中断才是本地未完成
+                                // 客户端断开与无分类中断都是本地未完成
+                                outcome.aborted -> InFlightOutcome.INCOMPLETE
+                                // 已写客户端且带错误分类：上游故障
                                 outcome.committed && outcome.errorKind != null ->
                                     InFlightOutcome.FAILED
                                 outcome.committed -> InFlightOutcome.INCOMPLETE
@@ -561,7 +563,7 @@ class GatewayServer(
                         )
                         lastOutcome = outcome
 
-                        // 熔断与账号健康：本地失败（无 errorKind）与参数/模型类错误不计账号
+                        // 熔断与账号健康：本地失败（无 errorKind）、客户端中止与参数/模型类错误不计账号
                         val kind = outcome.errorKind
                         if (outcome.ok) {
                             router.reportResult(account, true)
@@ -569,12 +571,12 @@ class GatewayServer(
                             runtime.hitAccount(account.uid, account.provider)
                             // 成功号写回粘性：并发闸门换号后以实际发请求的号为准
                             router.writeSticky(pickSession, account.provider + "/" + account.uid)
-                        } else if (kind != null &&
+                        } else if (!outcome.aborted && kind != null &&
                             kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone
                         ) {
                             router.reportResult(account, false)
                         }
-                        if (!outcome.ok && kind != null) {
+                        if (!outcome.ok && !outcome.aborted && kind != null) {
                             writeBackHealth(account, kind, outcome.reason, model)
                         }
 
@@ -597,9 +599,12 @@ class GatewayServer(
                                 account = account.nickname.ifEmpty { account.uid },
                                 attempts = attempts,
                                 streaming = streaming,
+                                // 客户端断开：中止档，不算上游故障也不算本地未完成
+                                aborted = outcome.aborted,
                                 // 已写客户端的失败分两类：流内错误帧是上游故障（红），
                                 // 转发中断才是本地未完成（黄）。总时限超时也是本地未完成。
-                                localIncomplete = !outcome.ok && outcome.errorKind == null &&
+                                localIncomplete = !outcome.ok && !outcome.aborted &&
+                                    outcome.errorKind == null &&
                                     (outcome.committed || outcome.httpCode == 504),
                             )
                         )
@@ -620,8 +625,8 @@ class GatewayServer(
                                 " " + elapsed + "ms" +
                                 if (outcome.reason.isEmpty()) "" else " " + outcome.reason
                         )
-                        // 对话失败原因写进 ChannelErrors，账号卡据此显示
-                        if (!outcome.ok && outcome.reason.isNotEmpty()) {
+                        // 对话失败原因写进 ChannelErrors，账号卡据此显示；客户端中止不算账号错误
+                        if (!outcome.ok && !outcome.aborted && outcome.reason.isNotEmpty()) {
                             com.ribbon.gateway.channel.ChannelErrors.reportFor(
                                 account.provider, account.uid,
                                 com.ribbon.gateway.channel.ChannelErrors.CHAT,
@@ -643,8 +648,23 @@ class GatewayServer(
 
                 val finalOutcome = lastOutcome
                 if (finalOutcome == null) {
-                    // 没发出去任何请求：恢复原粘性映射再报错
+                    // 没发出去任何请求：恢复原粘性映射，记一条熔断跳过再报错
                     router.writeSticky(pickSession, prevSticky)
+                    runtime.recordRequest(
+                        RequestRecord(
+                            provider = resolution.provider.orEmpty(),
+                            model = modelRaw,
+                            ok = false,
+                            promptTokens = 0L, completionTokens = 0L,
+                            cachedTokens = 0L, totalTokens = 0L, elapsedMs = 0L,
+                            error = "所有账号均不可用",
+                            groupName = resolution.group?.name.orEmpty(),
+                            detail = "候选账号全部被熔断或不可用，未发出请求",
+                            breakerSkipped = true,
+                            streaming = streaming,
+                        )
+                    )
+                    runtime.addLog("熔断跳过 " + modelRaw)
                     writeJson(out, 503, errorJson("no_available_account",
                         "所有账号均不可用（熔断或限流中）"))
                     return
@@ -730,11 +750,11 @@ class GatewayServer(
                     .put("providers", org.json.JSONArray(providers)))
             }
             path == "/v1/usage" && method == "GET" -> {
-                val recs = runtime.records
+                // 成功/失败用累计计数器，与 total_requests 同口径（不受记录窗口上限影响）
                 writeJson(out, 200, JSONObject()
                     .put("total_requests", runtime.totalRequests)
-                    .put("success_requests", recs.count { it.ok })
-                    .put("failed_requests", recs.count { !it.ok })
+                    .put("success_requests", runtime.successRequests)
+                    .put("failed_requests", runtime.failedRequests)
                     .put("total_tokens", runtime.totalTokens)
                     .put("in_tokens", runtime.inTokens)
                     .put("out_tokens", runtime.outTokens)

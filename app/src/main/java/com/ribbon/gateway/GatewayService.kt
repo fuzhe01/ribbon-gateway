@@ -50,6 +50,8 @@ object GatewayService {
     val lastError: String get() = runtime.lastError
 
     val totalRequests: Int get() = runtime.totalRequests
+    val successRequests: Int get() = runtime.successRequests
+    val failedRequests: Int get() = runtime.failedRequests
     val totalTokens: Long get() = runtime.totalTokens
     val inTokens: Long get() = runtime.inTokens
     val outTokens: Long get() = runtime.outTokens
