@@ -103,7 +103,9 @@ class ModelsPage : WbPage {
             loading = true
             error = null
             noAccount = false
-            val result = withContext(Dispatchers.IO) { fetchModels(appContext, store, pid) }
+            val result = runCatching {
+                withContext(Dispatchers.IO) { fetchModels(appContext, store, pid) }
+            }.getOrElse { LoadResult.Failed(it.message ?: it.javaClass.simpleName) }
             loading = false
             when (result) {
                 is LoadResult.Ok -> {
@@ -208,7 +210,7 @@ class ModelsPage : WbPage {
                     error != null -> CenterHint(
                         tokens,
                         "拉取模型失败\n\n" + error + "\n\n" +
-                            "点右上角「刷新」再试一次。如果还是不行，多半是这个号的登录过期了，去「渠道」页重新登录这个号",
+                            "点右上角「同步」再试一次。如果还是不行，多半是这个号的登录过期了，去「渠道」页重新登录这个号",
                     )
                     current == null || current.isEmpty() -> CenterHint(
                         tokens,
@@ -274,6 +276,9 @@ class ModelsPage : WbPage {
                                 probeMsg = "这个渠道当前没有可校验的模型，先点「同步」拉一次清单"
                                 return@TextButton
                             }
+                            // 启动时快照渠道与名字映射：协程存活期间切渠道/切页不影响本次结果。
+                            val probeChannel = selectedId
+                            val nameOf = items?.associate { it.id to it.name }.orEmpty()
                             probing = true
                             probeDone = 0
                             probeTotal = list.size
@@ -281,7 +286,7 @@ class ModelsPage : WbPage {
                             probeResults = null
                             appScope.launch {
                                 val outcome = withContext(Dispatchers.IO) {
-                                    ModelProbeRunner.run(appContext, selectedId, list) {
+                                    ModelProbeRunner.run(appContext, probeChannel, list) {
                                         probeDone += 1
                                     }
                                 }
@@ -289,8 +294,6 @@ class ModelsPage : WbPage {
                                 when (outcome) {
                                     is ModelProbeRunner.Outcome.Done -> {
                                         probeMsg = ModelProbeRunner.summarize(outcome.results)
-                                        // 名字取当前列表的可读名，缺省用 id。
-                                        val nameOf = items?.associate { it.id to it.name }.orEmpty()
                                         probeResults = outcome.results.map { r ->
                                             ModelProbeRunner.ProbeRow(
                                                 name = nameOf[r.model] ?: r.model,
@@ -303,9 +306,9 @@ class ModelsPage : WbPage {
                                         probeResults = null
                                         probeMsg = when (outcome.reason) {
                                             ModelProbeRunner.Blocked.NoChannel ->
-                                                "找不到「" + channelName(selectedId) + "」这个渠道，请回到「渠道」页确认"
+                                                "找不到「" + channelName(probeChannel) + "」这个渠道，请回到「渠道」页确认"
                                             ModelProbeRunner.Blocked.NoAccount ->
-                                                "「" + channelName(selectedId) + "」没有可用账号 · 已停用或凭据失效，" +
+                                                "「" + channelName(probeChannel) + "」没有可用账号 · 已停用或凭据失效，" +
                                                     "先在「渠道」页把号登好再校验"
                                             ModelProbeRunner.Blocked.EmptyList ->
                                                 "这个渠道当前没有可校验的模型"

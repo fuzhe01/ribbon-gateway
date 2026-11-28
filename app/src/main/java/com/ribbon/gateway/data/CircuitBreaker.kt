@@ -37,6 +37,12 @@ class CircuitBreaker(
     /** 当前状态。 */
     val current: BreakerState get() = state.get()
 
+    /** OPEN 状态剩余冷却毫秒；非 OPEN 或已到期返回 0。 */
+    fun remainMs(nowMs: Long = TimeSource.millis()): Long {
+        if (state.get() != BreakerState.OPEN) return 0L
+        return (openedAt.get() + openCooldownMs - nowMs).coerceAtLeast(0L)
+    }
+
     /** 是否允许放行。半开状态只放一个试探请求，槽位由结果回调释放。 */
     fun allowRequest(): Boolean {
         while (true) {
@@ -97,9 +103,9 @@ class Breakers {
             )
         }
 
-    /** 快照：key、状态、打开时间。 */
+    /** 快照：key（provider/uid）、状态、剩余冷却毫秒。 */
     fun snapshot(): List<Triple<String, BreakerState, Long>> =
-        breakers.map { (k, b) -> Triple(k, b.current, 0L) }
+        breakers.map { (k, b) -> Triple(k, b.current, b.remainMs()) }
             .sortedByDescending { it.second.ordinal }
 
     /** 清除某账号的熔断器（重新登录后调用）。 */

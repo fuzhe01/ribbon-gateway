@@ -88,7 +88,9 @@ fun BrowserLoginPanel(
                             return@Button
                         }
                         status = "正在跳转…"
-                        if (useOAuthCallback) {
+                        // 有真实回调前缀走 loopback 拦截；poll 型（前缀空）开
+                        // cookie 登录模式抓网页登录态，交付即换票，关窗兜底轮询
+                        if (useOAuthCallback && callbackPrefix.isNotEmpty()) {
                             WebLoginActivity.start(
                                 host = activity,
                                 url = url,

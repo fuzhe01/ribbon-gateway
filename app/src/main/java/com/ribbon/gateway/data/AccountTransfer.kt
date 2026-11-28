@@ -86,9 +86,10 @@ object AccountTransfer {
                 failed++
                 continue
             }
-            val existing = pool.get(acc.provider, acc.uid) != null
-            if (existing) {
-                pool.put(acc)  // 覆盖更新
+            val existing = pool.get(acc.provider, acc.uid)
+            if (existing != null) {
+                // 覆盖凭据，保留本机的开关与优先级
+                pool.put(acc.copy(enabled = existing.enabled, priority = existing.priority))
                 updated++
             } else {
                 pool.put(acc)

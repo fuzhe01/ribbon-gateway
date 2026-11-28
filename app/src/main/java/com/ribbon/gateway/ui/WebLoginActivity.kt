@@ -1411,31 +1411,32 @@ class WebLoginActivity : android.app.Activity() {
         runCatching { web.postDelayed({ cookieLoginProbeTick() }, 3000) }
     }
 
-    /** 检测到 cookie 出现登录态变化时交付；同一串只交付一次。 */
+    /** 检测到登录态变化时交付；同一捕获体只校验一次，成败都记指纹。 */
     private fun tryCookieLoginAuto() {
         if (delivered || cookieDomain.isEmpty()) return
         val cookie = bestCookie(cookieDomain)
-        if (cookie.isBlank()) return
-        // 值变化即候选：会话 cookie 登录后可能同长度换值（匿名→登录态），
-        // 不能只按长度增量判。访客态由渠道校验器（换票试真）兜底拒掉。
-        if (!hasLoginHintKey(cookie)) return
-        if (cookie == cookieDomainLastSeen) return
-        // 连续两轮拿到同一串才算登录完成，避免把访客态的半成品 cookie 交出去
-        if (cookie != cookieDomainPending) {
-            cookieDomainPending = cookie
-            appendDiag("COOKIE 登录候选：长度=${cookie.length} 等下一轮确认")
-            return
-        }
-        cookieDomainLastSeen = cookie
-        appendDiag("COOKIE 登录自动探测：长度=${cookie.length} 基线=$cookieDomainBaseline")
+        // localStorage 型渠道（麦吉）cookie 全是埋点、没有登录特征键：
+        // 有校验器时空 cookie 也往下走，凭据由 STORAGE 段供给、校验器判真伪。
+        if (cookie.isBlank() && cookieValidator == null) return
+        if (cookie.isNotEmpty() && !hasLoginHintKey(cookie) && cookieValidator == null) return
+        appendDiag("COOKIE 登录探测：长度=${cookie.length} 基线=$cookieDomainBaseline")
         dumpStorageThen(cookie) { merged ->
             if (merged.isBlank() || delivered) return@dumpStorageThen
             if (cookieValidator != null) {
-                // 校验器吃完整捕获体：localStorage 型渠道（麦吉等）凭据在 STORAGE 段
+                // 校验器吃完整捕获体：localStorage 型渠道（麦吉等）凭据在 STORAGE 段。
+                // cookieUsable 按捕获体指纹去重，访客态失败后同串不再重试。
                 cookieUsable(merged, "自动探测") { ok ->
                     if (ok && !delivered) finishWithCaptured(merged)
                 }
             } else {
+                // 无校验器：连续两轮同一串 cookie 才交付，防半成品访客态
+                if (cookie == cookieDomainLastSeen) return@dumpStorageThen
+                if (cookie != cookieDomainPending) {
+                    cookieDomainPending = cookie
+                    appendDiag("COOKIE 登录候选：长度=${cookie.length} 等下一轮确认")
+                    return@dumpStorageThen
+                }
+                cookieDomainLastSeen = cookie
                 finishWithCaptured(merged)
             }
         }
@@ -1974,9 +1975,9 @@ class WebLoginActivity : android.app.Activity() {
                 "passport.baidu.com", "console.bce.baidu.com", "login.bce.baidu.com",
                 "bce.baidu.com", "dumate.baidu.com", "dumate-svc.baidu.com", "baidu.com",
             ),
-            // 腾讯：马维斯登录在 3g.qq.com，业务在 copilot.tencent.com
+            // 腾讯：WorkBuddy 业务在 copilot.tencent.com，授权页可能跳 QQ/微信登录
             "qq.com" to listOf(
-                "yybadaccess.3g.qq.com", "qq.com", "www.qq.com", "graph.qq.com",
+                "qq.com", "www.qq.com", "graph.qq.com",
                 "open.weixin.qq.com", "weixin.qq.com",
                 "copilot.tencent.com", "www.workbuddy.cn", "www.codebuddy.cn",
                 "workbuddy.cn", "codebuddy.cn", "tencent.com",
@@ -2043,6 +2044,15 @@ class WebLoginActivity : android.app.Activity() {
     private var validationToken = 0
     private var cookieValidationDone = false
 
+    /** 自动探测已校验失败的捕获体指纹；同串不重试，手动确认不受限。 */
+    private val autoTriedFingerprints = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun captureFingerprint(s: String): String = runCatching {
+        java.security.MessageDigest.getInstance("SHA-256")
+            .digest(s.toByteArray(Charsets.UTF_8))
+            .take(8).joinToString("") { "%02x".format(it) }
+    }.getOrDefault(s.length.toString())
+
     private fun cookieUsable(cookie: String, what: String, onValid: (Boolean) -> Unit) {
         val validator = cookieValidator
         if (validator == null || cookieValidationDone) {
@@ -2053,6 +2063,8 @@ class WebLoginActivity : android.app.Activity() {
             onValid(true)
             return
         }
+        val fp = captureFingerprint(cookie)
+        if (what == "自动探测" && autoTriedFingerprints.contains(fp)) return
         if (validating) return
         validating = true
         val token = ++validationToken
@@ -2071,6 +2083,10 @@ class WebLoginActivity : android.app.Activity() {
                         cookieValidationDone = true
                     } else {
                         lastValidatedCookie = ""
+                        if (what == "自动探测") {
+                            if (autoTriedFingerprints.size > 64) autoTriedFingerprints.clear()
+                            autoTriedFingerprints.add(fp)
+                        }
                         statusView.text = "登录还没完成，请继续完成页面上的步骤"
                     }
                     appendDiag("校验凭据 · $what→ ${if (ok) "可用" else "还不可用，继续等待"}")

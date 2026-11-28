@@ -272,13 +272,20 @@ internal fun ResiliencePage(onBack: () -> Unit) {
             StSection(title = "当前熔断中") {
                 tripped.forEachIndexed { index, (key, st, remainMs) ->
                     if (index > 0) StRowGap()
-                    val label = key.removePrefix("p:").removePrefix("m:")
-                        .replace("/", " / ")
+                    // key = provider/uid：渠道名 + 账号短标识
+                    val provider = key.substringBefore('/')
+                    val uid = key.substringAfter('/', "")
+                    val chName = com.ribbon.gateway.channel.ChannelRegistry.byId(provider)
+                        ?.displayName ?: provider
+                    val label = if (uid.isEmpty()) chName
+                    else chName + " / " + if (uid.length <= 10) uid else "…" + uid.takeLast(8)
                     StRow(
                         title = label,
-                        hint = if (key.startsWith("p:")) "渠道级熔断" else "模型级熔断",
+                        hint = "账号级熔断",
                         value = when (st) {
-                            BreakerState.OPEN -> "熔断中，剩余 " + (remainMs / 1000L) + " 秒"
+                            BreakerState.OPEN ->
+                                if (remainMs > 0) "熔断中，剩余 " + (remainMs / 1000L) + " 秒"
+                                else "冷却已到，等待试探"
                             BreakerState.HALF_OPEN -> "半开试探中"
                             BreakerState.CLOSED -> "正常"
                         },
@@ -290,7 +297,7 @@ internal fun ResiliencePage(onBack: () -> Unit) {
                 dialog = StDialogSpec.confirm(
                     title = "全部重置熔断",
                     message = "把当前 " + tripped.size + " 个熔断器全部恢复成正常？\n\n" +
-                        "被熔断的渠道会立刻重新接收请求。若上游其实还没恢复，" +
+                        "被熔断的账号会立刻重新接收请求。若上游其实还没恢复，" +
                         "它们会很快再次被熔断。",
                     confirmText = "重置",
                     danger = true,

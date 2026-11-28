@@ -52,6 +52,30 @@ class Forwarder {
     }
 
     /**
+     * 判定一帧/一段 JSON 是否错误载荷：error 对象、非空 error_code、
+     * 或无 choices 时的非 0 数字 code。返回 (kind, message)，非错误返回 null。
+     */
+    private fun errorPayloadOf(o: JSONObject, raw: String): Pair<com.ribbon.gateway.channel.ErrorKind, String>? {
+        val errObj = o.optJSONObject("error")
+        val errorCode = o.optString("error_code").takeIf { it.isNotEmpty() && it != "null" }
+        val bizCode = if (!o.has("choices") && o.has("code")) {
+            when (val c = o.opt("code")) {
+                is Number -> c.toInt().takeIf { it != 0 }
+                is String -> c.trim().toIntOrNull()?.takeIf { it != 0 }
+                else -> null
+            }
+        } else null
+        if (errObj == null && errorCode == null && bizCode == null) return null
+        val kind = ErrorClassifier.classify(200, raw)
+        val msg = errObj?.optString("message")?.takeIf { it.isNotEmpty() }
+            ?: o.optString("error_msg").takeIf { it.isNotEmpty() }
+            ?: o.optString("message").takeIf { it.isNotEmpty() }
+            ?: o.optString("msg").takeIf { it.isNotEmpty() }
+            ?: "上游返回错误"
+        return kind to msg
+    }
+
+    /**
      * 转发一次对话请求。
      *
      * 成功路径把响应写进 [out]；失败路径不写 [out]，由调用方决定重试或写错误。
@@ -77,14 +101,16 @@ class Forwarder {
                     }
                     runCatching { result.stream.close() }
                     val parsed = runCatching { JSONObject(text) }.getOrNull()
-                    // 200 里夹带 error JSON 的按失败处理，不当正文转发
-                    if (parsed != null && parsed.has("error")) {
-                        val kind = ErrorClassifier.classify(200, text)
-                        val msg = parsed.optJSONObject("error")?.optString("message")
-                            ?.takeIf { it.isNotEmpty() } ?: "上游返回错误"
-                        return ForwardOutcome(false, 502, kind, msg)
+                    // 200 里夹带错误 JSON（error / error_code / 非 0 code）按失败处理，不当正文转发
+                    val errPayload = parsed?.let { errorPayloadOf(it, text) }
+                    if (errPayload != null) {
+                        return ForwardOutcome(false, 502, errPayload.first, errPayload.second)
                     }
-                    val usage = parsed?.optJSONObject("usage")?.let { Usage.from(it) }
+                    // 空体或非 JSON：不能当成功正文交给客户端
+                    if (parsed == null) {
+                        return ForwardOutcome(false, 502, reason = "上游返回了无法识别的内容")
+                    }
+                    val usage = parsed.optJSONObject("usage")?.let { Usage.from(it) }
                     writeJsonResponse(out, text)
                     return ForwardOutcome(
                         true, 200, committed = true,
@@ -98,29 +124,53 @@ class Forwarder {
                 if (!wantStream) {
                     return aggregate(result, body, out)
                 }
-                // 写 SSE 响应头
+                // SSE 响应头延迟到首帧写出：首帧前的错误还能换号重试。
                 val head = ("HTTP/1.1 200 OK\r\n" +
                     "Content-Type: text/event-stream; charset=utf-8\r\n" +
                     "Cache-Control: no-cache\r\nConnection: close\r\n\r\n")
                     .toByteArray(Charsets.US_ASCII)
-                out.write(head)
-                out.flush()
 
-                // 逐帧转发；带 usage 的帧顺手提取 token 计数
+                // 逐帧转发；带 usage 的帧顺手提取 token 计数。
+                // 首帧前先判错：还没写响应头时错误可换号重试；写出后只能透传并标失败。
                 val parser = SseParser()
                 var interrupted = false
+                var headWritten = false
+                var doneSeen = false
+                var failKind: com.ribbon.gateway.channel.ErrorKind? = null
+                var failReason = ""
                 var usage: Usage? = null
                 try {
                     for (event in parser.parse(result.stream)) {
                         if (event.isDone) {
+                            doneSeen = true
+                            if (!headWritten) {
+                                out.write(head)
+                                headWritten = true
+                            }
                             out.write("data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
                             out.flush()
                             break
                         }
                         if (!event.isEmpty) {
-                            if (event.data.contains("\"usage\"")) {
-                                runCatching { JSONObject(event.data).optJSONObject("usage") }
-                                    .getOrNull()?.let { usage = Usage.from(it) }
+                            val frame = runCatching { JSONObject(event.data) }.getOrNull()
+                            if (frame != null) {
+                                frame.optJSONObject("usage")?.let { usage = Usage.from(it) }
+                                val errPayload = errorPayloadOf(frame, event.data)
+                                if (errPayload != null && !headWritten) {
+                                    // 错误先到且未写头：按失败返回，调用方换号
+                                    return ForwardOutcome(
+                                        false, 502, errPayload.first, errPayload.second,
+                                    )
+                                }
+                                if (errPayload != null) {
+                                    failKind = errPayload.first
+                                    failReason = errPayload.second
+                                }
+                            }
+                            if (!headWritten) {
+                                out.write(head)
+                                out.flush()
+                                headWritten = true
                             }
                             out.write("data: ${event.data}\n\n".toByteArray(Charsets.UTF_8))
                             out.flush()
@@ -132,9 +182,26 @@ class Forwarder {
                 } finally {
                     runCatching { result.stream.close() }
                 }
+                if (!headWritten) {
+                    // 上游一帧都没给：未写客户端，按失败处理可换号
+                    return ForwardOutcome(false, 502, reason = "上游未返回内容")
+                }
+                // 上游没发 [DONE] 就断流：补一个终止标记，客户端不用干等
+                if (!interrupted && !doneSeen) {
+                    runCatching {
+                        out.write("data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+                val ok = !interrupted && failKind == null
                 return ForwardOutcome(
-                    !interrupted, 200,
-                    reason = if (interrupted) "流式转发中断" else "",
+                    ok, 200,
+                    errorKind = failKind,
+                    reason = when {
+                        interrupted -> "流式转发中断"
+                        failKind != null -> failReason
+                        else -> ""
+                    },
                     promptTokens = usage?.prompt ?: 0L,
                     completionTokens = usage?.completion ?: 0L,
                     cachedTokens = usage?.cached ?: 0L,
@@ -162,6 +229,10 @@ class Forwarder {
         val parser = SseParser()
         val content = StringBuilder()
         val reasoning = StringBuilder()
+        // tool_calls 增量按 index 合并：id/name 取首个非空，arguments 逐段拼接。
+        val toolIds = LinkedHashMap<Int, String>()
+        val toolNames = LinkedHashMap<Int, String>()
+        val toolArgs = LinkedHashMap<Int, StringBuilder>()
         var id = ""
         var model = body.optString("model")
         var created = 0L
@@ -173,12 +244,11 @@ class Forwarder {
                 if (event.isDone) break
                 if (event.isEmpty) continue
                 val frame = runCatching { JSONObject(event.data) }.getOrNull() ?: continue
-                // 流里夹带的错误帧按失败返回，此时还没写客户端，可以换号重试
-                if (frame.has("error")) {
-                    val kind = ErrorClassifier.classify(200, event.data)
-                    val msg = frame.optJSONObject("error")?.optString("message")
-                        ?.takeIf { it.isNotEmpty() } ?: "上游返回错误"
-                    return ForwardOutcome(false, 502, kind, msg)
+                // 流里夹带的错误帧（error / error_code / 非 0 code）按失败返回，
+                // 此时还没写客户端，可以换号重试
+                val errPayload = errorPayloadOf(frame, event.data)
+                if (errPayload != null) {
+                    return ForwardOutcome(false, 502, errPayload.first, errPayload.second)
                 }
                 if (id.isEmpty()) id = frame.optString("id")
                 frame.optString("model").takeIf { it.isNotEmpty() }?.let { model = it }
@@ -190,6 +260,23 @@ class Forwarder {
                     delta.optString("role").takeIf { it.isNotEmpty() }?.let { role = it }
                     content.append(delta.optString("content"))
                     reasoning.append(delta.optString("reasoning_content"))
+                    delta.optJSONArray("tool_calls")?.let { calls ->
+                        for (i in 0 until calls.length()) {
+                            val tc = calls.optJSONObject(i) ?: continue
+                            val idx = tc.optInt("index", i)
+                            tc.optString("id").takeIf { it.isNotEmpty() }
+                                ?.let { toolIds.putIfAbsent(idx, it) }
+                            val fn = tc.optJSONObject("function")
+                            fn?.optString("name")?.takeIf { it.isNotEmpty() }
+                                ?.let { toolNames.putIfAbsent(idx, it) }
+                            val argPart = fn?.optString("arguments").orEmpty()
+                            if (argPart.isNotEmpty()) {
+                                toolArgs.getOrPut(idx) { StringBuilder() }.append(argPart)
+                            } else {
+                                toolArgs.putIfAbsent(idx, StringBuilder())
+                            }
+                        }
+                    }
                 }
                 choice.optString("finish_reason")
                     .takeIf { it.isNotEmpty() && it != "null" }?.let { finishReason = it }
@@ -200,11 +287,31 @@ class Forwarder {
         } finally {
             runCatching { result.stream.close() }
         }
-        if (content.isEmpty() && reasoning.isEmpty() && usage == null) {
+        if (content.isEmpty() && reasoning.isEmpty() && usage == null && toolArgs.isEmpty()) {
             return ForwardOutcome(false, 502, reason = "上游未返回内容")
         }
-        val message = JSONObject().put("role", role).put("content", content.toString())
+        val message = JSONObject().put("role", role)
+        // 有 tool_calls 时 content 按 OpenAI 惯例置 null，无内容时给空串
+        if (toolArgs.isNotEmpty()) {
+            message.put("content", JSONObject.NULL)
+        } else {
+            message.put("content", content.toString())
+        }
         if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
+        if (toolArgs.isNotEmpty()) {
+            val calls = JSONArray()
+            toolArgs.keys.sorted().forEach { idx ->
+                calls.put(JSONObject()
+                    .put("id", toolIds[idx] ?: ("call_" + idx))
+                    .put("type", "function")
+                    .put("function", JSONObject()
+                        .put("name", toolNames[idx].orEmpty())
+                        .put("arguments", toolArgs[idx]?.toString().orEmpty())))
+            }
+            message.put("tool_calls", calls)
+            // 上游没给 finish_reason 时按工具调用收尾
+            if (finishReason == "stop") finishReason = "tool_calls"
+        }
         val completion = JSONObject()
             .put("id", id.ifEmpty { "chatcmpl-" + java.util.UUID.randomUUID() })
             .put("object", "chat.completion")

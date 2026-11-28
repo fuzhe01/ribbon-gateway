@@ -129,6 +129,7 @@ class GatewayServer(
                             "请在设置里更换端口或关闭占用端口的应用，再重新打开网关开关"
                     )
                     RLog.e("Gateway", "绑定失败 $addr:$listenPort", lastErr)
+                    com.ribbon.gateway.GatewayService.notifyStateChanged()
                 }
                 return@Thread
             }
@@ -136,6 +137,7 @@ class GatewayServer(
             try {
                 runtime.markRunning(listenPort)
                 RLog.i("Gateway", "监听 $addr:$listenPort")
+                com.ribbon.gateway.GatewayService.notifyStateChanged()
                 while (running) {
                     val socket = ss.accept()
                     workers.execute { handle(socket) }
@@ -149,6 +151,7 @@ class GatewayServer(
                     runtime.recordError(
                         "网关异常停止：${e.message ?: "未知原因"}。请重新打开网关开关重试"
                     )
+                    com.ribbon.gateway.GatewayService.notifyStateChanged()
                 }
             } finally {
                 runCatching { ss.close() }
@@ -285,6 +288,9 @@ class GatewayServer(
                     // 无渠道提供该模型 → 404；有渠道但账号全不可用 → 503
                     if (resolution.provider == null) {
                         writeJson(out, 404, errorJson("model_not_found", "没有渠道提供模型「$modelRaw」"))
+                    } else if (resolution.group != null) {
+                        writeJson(out, 503, errorJson("no_available_account",
+                            "路由组「${resolution.group.displayName}」内没有可用账号"))
                     } else {
                         writeJson(out, 503, errorJson("no_available_account",
                             "渠道「${resolution.provider}」没有可用账号"))
@@ -298,8 +304,17 @@ class GatewayServer(
                 val prevSticky = router.stickyOf(sessionKey)
                 var attempts = 0
                 var lastOutcome: Forwarder.ForwardOutcome? = null
+                // 单请求总时限：0 = 不限。超预算后不再开新一轮尝试。
+                val budgetMs = requestTimeoutMs
+                val deadlineAt = if (budgetMs > 0L)
+                    com.ribbon.gateway.core.TimeSource.millis() + budgetMs else Long.MAX_VALUE
 
                 while (attempts < attemptLimit) {
+                    if (com.ribbon.gateway.core.TimeSource.millis() >= deadlineAt) {
+                        lastOutcome = Forwarder.ForwardOutcome(
+                            false, 504, reason = "单请求总时限已到（" + (budgetMs / 1000) + " 秒）")
+                        break
+                    }
                     val remaining = resolution.candidates.filter {
                         (it.provider + "/" + it.uid) !in tried
                     }
@@ -337,9 +352,10 @@ class GatewayServer(
                     // 组命中时按选中账号取对应成员的 model
                     val model = router.modelFor(account, resolution)
                     if (!acquired) {
-                        // 所有候选都占不到槽位 → 429（稍后重试）
+                        // 所有候选都占不到槽位 → 429（稍后重试）。
+                        // 不带 errorKind：本地并发闸门不算上游限流，不写账号冷却。
                         lastOutcome = Forwarder.ForwardOutcome(
-                            false, 429, ErrorKind.RateLimited, "并发已满，请稍后重试")
+                            false, 429, reason = "并发已满，请稍后重试")
                         runtime.recordRequest(
                             RequestRecord(
                                 provider = account.provider,
@@ -405,20 +421,31 @@ class GatewayServer(
                     // finally 保证槽位与串行锁必释放
                     var serialLock: java.util.concurrent.locks.ReentrantLock? = null
                     try {
-                        // 声明串行发车的渠道，同模型排队；排队超过时限就换号或报错
+                        // 声明串行发车的渠道，同模型排队；排队超过时限就换号或报错。
+                        // 排队预算 = min(排队超时, 总时限剩余 - 排队预留)，保证上游有时间返回。
                         if (channel.serializeUpstream) {
                             runtime.updateInFlightPhase(flightId, InFlightPhase.QUEUING)
                             val lock = serializeLockOf(account.provider, model)
-                            val queueMs = com.ribbon.gateway.data.StrategyPrefs.queueTimeoutMs
-                            val got = if (queueMs <= 0L) {
+                            val configuredQueueMs = com.ribbon.gateway.data.StrategyPrefs.queueTimeoutMs
+                            val queueMs = if (budgetMs > 0L) {
+                                val reserve = com.ribbon.gateway.data.StrategyPrefs.queueReserveMs
+                                val left = deadlineAt - com.ribbon.gateway.core.TimeSource.millis() - reserve
+                                val capped = left.coerceAtLeast(0L)
+                                if (configuredQueueMs <= 0L) capped
+                                else minOf(configuredQueueMs, capped)
+                            } else configuredQueueMs
+                            val got = if (queueMs <= 0L && budgetMs <= 0L) {
                                 lock.lock(); true
+                            } else if (queueMs <= 0L) {
+                                lock.tryLock(0L, java.util.concurrent.TimeUnit.MILLISECONDS)
                             } else {
                                 lock.tryLock(queueMs, java.util.concurrent.TimeUnit.MILLISECONDS)
                             }
                             if (!got) {
-                                // 排队超时是本地调度未完成：记一条本地失败，换下一个候选
+                                // 排队超时是本地调度未完成：记一条本地失败，换下一个候选。
+                                // 不带 errorKind：本地排队不算上游限流，不写账号冷却。
                                 lastOutcome = Forwarder.ForwardOutcome(
-                                    false, 429, ErrorKind.RateLimited, "排队超时，请稍后重试")
+                                    false, 429, reason = "排队超时，请稍后重试")
                                 runtime.endInFlight(flightId, InFlightOutcome.INCOMPLETE, "排队超时")
                                 runtime.recordRequest(
                                     RequestRecord(
@@ -443,16 +470,29 @@ class GatewayServer(
                             serialLock = lock
                         }
                         runtime.updateInFlightPhase(flightId, InFlightPhase.REQUESTING)
-                        // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）
+                        // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）。
+                        // 总时限有预算时给本次尝试加超时：超了按本地未完成收口。
                         val startedAt = com.ribbon.gateway.core.TimeSource.millis()
-                        val outcome = runBlocking {
-                            forwarder.forward(channel, account, json, out)
+                        val outcome = if (budgetMs > 0L) {
+                            val left = (deadlineAt - startedAt).coerceAtLeast(1L)
+                            val r = runBlocking {
+                                kotlinx.coroutines.withTimeoutOrNull(left) {
+                                    forwarder.forward(channel, account, json, out)
+                                }
+                            }
+                            r ?: Forwarder.ForwardOutcome(
+                                false, 504, reason = "单请求总时限已到（" + (budgetMs / 1000) + " 秒）")
+                        } else {
+                            runBlocking { forwarder.forward(channel, account, json, out) }
                         }
                         val elapsed = com.ribbon.gateway.core.TimeSource.millis() - startedAt
                         runtime.endInFlight(
                             flightId,
                             when {
                                 outcome.ok -> InFlightOutcome.SUCCEEDED
+                                // 已写客户端且带错误分类：上游故障；无分类的中断才是本地未完成
+                                outcome.committed && outcome.errorKind != null ->
+                                    InFlightOutcome.FAILED
                                 outcome.committed -> InFlightOutcome.INCOMPLETE
                                 else -> InFlightOutcome.FAILED
                             },
@@ -466,6 +506,8 @@ class GatewayServer(
                             router.reportResult(account, true)
                             clearAccountError(account)
                             runtime.hitAccount(account.uid, account.provider)
+                            // 成功号写回粘性：并发闸门换号后以实际发请求的号为准
+                            router.writeSticky(sessionKey, account.provider + "/" + account.uid)
                         } else if (kind != null &&
                             kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone
                         ) {
@@ -494,7 +536,10 @@ class GatewayServer(
                                 account = account.nickname.ifEmpty { account.uid },
                                 attempts = attempts,
                                 streaming = streaming,
-                                localIncomplete = !outcome.ok && outcome.committed,
+                                // 已写客户端的失败分两类：流内错误帧是上游故障（红），
+                                // 转发中断才是本地未完成（黄）。总时限超时也是本地未完成。
+                                localIncomplete = !outcome.ok && outcome.errorKind == null &&
+                                    (outcome.committed || outcome.httpCode == 504),
                             )
                         )
                         com.ribbon.gateway.data.DailyLogStore.record(
@@ -503,6 +548,8 @@ class GatewayServer(
                             ok = outcome.ok,
                             elapsedMs = elapsed,
                             reason = outcome.reason,
+                            tokens = outcome.totalTokens,
+                            cachedTokens = outcome.cachedTokens,
                         )
                         // 原始日志：请求走哪个渠道、哪个账号、耗时多少
                         runtime.addLog(
@@ -523,6 +570,8 @@ class GatewayServer(
 
                         // 成功或响应头已写给客户端：不能再重试
                         if (outcome.ok || outcome.committed) break
+                        // 总时限超时：预算用尽，不再换号
+                        if (outcome.httpCode == 504) break
                         // 参数/模型类错误换号也不会成功，直接结束
                         if (kind == ErrorKind.ParamError || kind == ErrorKind.ModelGone) break
                     } finally {
@@ -533,6 +582,8 @@ class GatewayServer(
 
                 val finalOutcome = lastOutcome
                 if (finalOutcome == null) {
+                    // 没发出去任何请求：恢复原粘性映射再报错
+                    router.writeSticky(sessionKey, prevSticky)
                     writeJson(out, 503, errorJson("no_available_account",
                         "所有账号均不可用（熔断或限流中）"))
                     return
@@ -540,8 +591,13 @@ class GatewayServer(
                 if (finalOutcome.ok || finalOutcome.committed) return
                 // 全部尝试失败且未写客户端：回滚粘性映射，写最终错误
                 router.writeSticky(sessionKey, prevSticky)
-                val type = finalOutcome.errorKind?.name?.lowercase()
-                    ?: if (finalOutcome.httpCode == 501) "not_implemented" else "upstream_error"
+                val type = finalOutcome.errorKind?.name?.lowercase() ?: when {
+                    finalOutcome.httpCode == 501 -> "not_implemented"
+                    // 本地闸门/排队失败无 errorKind，按限流语义报
+                    finalOutcome.httpCode == 429 -> "rate_limited"
+                    finalOutcome.httpCode == 504 -> "timeout"
+                    else -> "upstream_error"
+                }
                 writeJson(out, finalOutcome.httpCode, errorJson(type, finalOutcome.reason))
             }
             path == "/v1/models" && method == "GET" -> {

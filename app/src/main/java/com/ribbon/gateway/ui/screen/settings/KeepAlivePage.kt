@@ -526,8 +526,8 @@ private fun readSnapshot(context: Context): KaSnapshot = KaSnapshot(
     overlayAttached = FloatingService.overlayAttached,
     floatingIntent = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_FLOATING, false),
     gatewayRunning = GatewayService.isRunning,
-    wakelock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WAKELOCK, true),
-    wifiLock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WIFI_LOCK, true),
+    wakelock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WAKELOCK, false),
+    wifiLock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WIFI_LOCK, false),
     alarmTask = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_ALARM_TASK, false),
     bootStart = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_BOOT_START, true),
 )

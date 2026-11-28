@@ -243,9 +243,11 @@ fun StLoginDialog(
                             onDismiss()
                             return@BrowserLoginPanel
                         }
-                        // poll 型渠道没有回调 URL，关页时必须换票；
-                        // cookie 捕获型（实现了 CookieLoginChannel）交付走 onResult，
-                        // 关页只关窗，complete(null) 对它们只会失败。
+                        // poll 型渠道没有回调 URL，关页时必须换票（WorkBuddy/Qoder
+                        // 靠 complete(null) 内部轮询）；cookie 捕获交付走 onResult，
+                        // 已换过票就不再重复触发。
+                        // 双协议渠道（Dumate/QwenOffice：complete 只吃 cookie 捕获体）
+                        // 关页不触发 complete(null)，那只会失败。
                         val cookieCapture = com.ribbon.gateway.channel.auth
                             .CookieLoginChannel.of(channel) != null
                         if (!s.waitForCallback && !cookieCapture && !finishTried) {
@@ -280,23 +282,13 @@ private fun oauthCookieValidator(channel: Channel): ((String) -> Boolean)? {
     }
 }
 
-/** 渠道登录入口 URL。默认用渠道的官网域名。 */
+/** 渠道登录入口 URL。COOKIE/BROWSER 渠道用；指向登录页而不是营销首页。 */
 private fun loginUrlOf(channel: Channel): String {
     val domain = when (channel.id) {
-        "trae" -> "https://www.trae.cn"
-        "buddy" -> "https://copilot.tencent.com"
-        "loomy" -> "https://loomyad.xunfei.cn"
-        "raccoon" -> "https://xiaohuanxiong.com"
-        "qodercn" -> "https://qoder.com.cn"
-        "magicrew" -> "https://www.letsmagic.cn"
-        "marvis" -> "https://yybadaccess.3g.qq.com"
-        "codearts" -> "https://www.huaweicloud.com/codearts"
-        "autoclaw-cn" -> "https://autoglm.cn"
-        "minimax" -> "https://www.minimaxi.com"
-        "dumate" -> "https://dumate.baidu.com"
-        "xfyun" -> "https://agent.xfyun.cn/xingchen-studio"
+        "raccoon" -> "https://xiaohuanxiong.com/login?lang=zh"
+        "magicrew" -> "https://www.letsmagic.cn/super?from=official_website"
+        "xfyun" -> "https://agent.xfyun.cn/overview/"
         "meoo" -> "https://meoo.com"
-        "qwen_office" -> "https://qwenwork.cn"
         else -> ""
     }
     // vendor 是中文，不能拼域名

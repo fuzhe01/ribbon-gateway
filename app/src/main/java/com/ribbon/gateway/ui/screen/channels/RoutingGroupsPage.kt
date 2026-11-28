@@ -484,7 +484,7 @@ private fun GroupDetailScreen(
                 }
                 Spacer(Modifier.height(WbTheme.dimens.md))
                 ChText(
-                    text = "优先级大的先试；同优先级内按权重随机。",
+                    text = "数字小的先试（P 值越小越优先）；均衡策略按权重分配。",
                     style = WbTheme.type.micro,
                     color = WbTheme.colors.textTertiary,
                     maxLines = 2,
@@ -735,12 +735,12 @@ private fun MemberCard(
             ChIconButton(
                 icon = Icons.Filled.KeyboardArrowUp,
                 contentDescription = "提高优先级",
-                onClick = { onMove(10) },
+                onClick = { onMove(-10) },
             )
             ChIconButton(
                 icon = Icons.Filled.KeyboardArrowDown,
                 contentDescription = "降低优先级",
-                onClick = { onMove(-10) },
+                onClick = { onMove(10) },
             )
             ChIconButton(
                 icon = Icons.Filled.Close,

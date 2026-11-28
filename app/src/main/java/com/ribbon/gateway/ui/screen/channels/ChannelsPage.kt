@@ -272,7 +272,7 @@ private fun ChannelListScreen(
         importTitle = if (n < 0) "导出失败" else "导出完成"
         importResult = if (n > 0) {
             "已导出 " + n + " 个账号。\n\n" +
-                "这个压缩包里的登录凭据是明文的，" +
+                "这个文件里的登录凭据是明文的，" +
                 "任何拿到文件的人都能直接使用这些账号。\n\n" +
                 "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。"
         } else if (n < 0) {
@@ -442,9 +442,9 @@ private fun ChannelListScreen(
         val countEnabled = accounts.count { it.enabled }
         ChDialog(
             title = "导出账号",
-            message = "共 " + totalAccounts + " 个账号。选一个范围，点「选择目录并导出」。\n\n" +
-                "导出包没有加密，里面的登录凭据是明文的。",
-            confirmText = "选择目录并导出",
+            message = "共 " + totalAccounts + " 个账号。选一个范围，点「选择位置并导出」。\n\n" +
+                "导出文件没有加密，里面的登录凭据是明文的。",
+            confirmText = "选择位置并导出",
             discardText = null,
             onConfirm = {
                 exportPickOpen = false
@@ -566,7 +566,7 @@ private fun ChannelDetailScreen(
             DetailDialog.Info(
                 "导出完成",
                 "已导出 " + n + " 个账号。\n\n" +
-                    "这个压缩包里的登录凭据是明文的，" +
+                    "这个文件里的登录凭据是明文的，" +
                     "任何拿到文件的人都能直接使用这些账号。\n\n" +
                     "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。"
             )
@@ -762,11 +762,12 @@ private fun ChannelDetailScreen(
         // 活动任务入口的准入。
         //
         // 主路径看能力标记 supportsActivityAutomation；
-        // 以下三条 id 字面量必须保留，删了它们的入口直接消失：
+        // 以下 id 字面量必须保留，删了它们的入口直接消失：
         // 这些渠道的 supportsActivityAutomation 为 false，标记指不到它们。
         // 它们各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
         if (channelId == "raccoon" || channel?.supportsActivityAutomation == true ||
-            channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun") {
+            channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun" ||
+            channelId == "buddy") {
             item(key = "activity-tasks-entry") {
                 ChCard(onClick = {
                     when (channelId) {
@@ -790,8 +791,8 @@ private fun ChannelDetailScreen(
                             "loomy" -> "兑换码充值、邀请码绑定与新手任务"
                             "xfyun" -> "客户端下载奖励，每个号只能领一次"
                             "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
-                            "buddy" -> "签到、成长任务、伙伴旅行与抽奖"
-                            else -> "签到、成长计划任务与抽奖"
+                            "buddy" -> "伙伴旅行与奖励领取"
+                            else -> "成长计划任务自动完成"
                         },
                         trailing = { ChChevron() },
                     )

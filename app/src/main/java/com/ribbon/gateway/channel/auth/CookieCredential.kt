@@ -47,7 +47,6 @@ object CookieCredential {
         "raccoon" to "https://xiaohuanxiong.com",
         "qodercn" to "https://qoder.com.cn",
         "magicrew" to "https://www.letsmagic.cn",
-        "marvis" to "https://yybadaccess.3g.qq.com",
         "codearts" to "https://www.huaweicloud.com",
         "autoclaw-cn" to "https://autoglm.cn",
         "minimax" to "https://www.minimaxi.com",

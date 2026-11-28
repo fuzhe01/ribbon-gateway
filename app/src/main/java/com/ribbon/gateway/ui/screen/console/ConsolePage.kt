@@ -32,6 +32,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
@@ -90,6 +91,9 @@ class ConsolePage(
 
     private var visible by mutableStateOf(false)
 
+    // 网关状态版本号：启停/异常停止时由 stateListeners 递增，驱动界面立即重读。
+    private var gateTick by mutableIntStateOf(0)
+
     override fun onShow() { visible = true }
 
     override fun onHide() { visible = false }
@@ -102,6 +106,12 @@ class ConsolePage(
         val backdrop = rememberLayerBackdrop()
         val reduceMotion = WbTheme.reduceMotion
         val offsetPx = with(LocalDensity.current) { tokens.gapSm.toPx() }
+
+        androidx.compose.runtime.DisposableEffect(Unit) {
+            val listener: () -> Unit = { gateTick++ }
+            GatewayService.stateListeners.add(listener)
+            onDispose { GatewayService.stateListeners.remove(listener) }
+        }
 
         val now by produceState(initialValue = System.currentTimeMillis(), visible) {
             while (true) {
@@ -126,8 +136,10 @@ class ConsolePage(
             }
         }
 
-        val running = GatewayService.isRunning
-        val startError = GatewayService.lastError
+        val gateRev = gateTick
+        val running = remember(gateRev, now) { GatewayService.isRunning }
+        val starting = remember(gateRev, now) { GatewayService.isStarting }
+        val startError = remember(gateRev, now) { GatewayService.lastError }
         // 存储降级：写盘被跳过时改动只在内存，重启即丢。
         // 读 store 而不是读静态量，是因为状态位在 AccountStore 实例上（@Volatile 字段）。
         // 依赖 now：produceState 每 1.5s 更新一次，降级/恢复会在 1.5s 内自动反映到界面。
@@ -147,7 +159,12 @@ class ConsolePage(
         }
         val done = pointAccounts.count { it.credits >= 0.0 }
         val unqueried = pointAccounts.size - done
-        val totalCredits = store.totalCredits()
+        // 大数字与「N 个未获取」同一口径：只累加积分渠道的新鲜额度（6h 内查过）。
+        val totalCredits = remember(accounts, now) {
+            pointAccounts.filter {
+                it.creditsCheckedAtMs > 0 && now - it.creditsCheckedAtMs < 6 * 3600_000L
+            }.sumOf { it.credits.coerceAtLeast(0.0) }
+        }
         // totalCredits 只在点刷新时从上游拉；显示查询时间供用户判断新鲜度
         val creditsCheckedAt = remember(now) { store.lastCreditsCheckedAtMs() }
         // 与 GatewayServer /health、/status 及 ChannelCards 同一口径：
@@ -206,6 +223,7 @@ class ConsolePage(
                     backdrop = backdrop,
                     modifier = introModifier(1, reduceMotion, offsetPx),
                     running = running,
+                    starting = starting,
                     startError = startError,
                     storageDegraded = storageDegraded,
                     uptime = if (running) formatUptime(GatewayService.startedAt, now) else "",
@@ -317,7 +335,8 @@ class ConsolePage(
         }
 
         if (missingShown) {
-            val missing = accounts.filter { it.credits < 0.0 }
+            // 与 unqueried 计数同一过滤口径：只列积分渠道里未查到额度的号
+            val missing = pointAccounts.filter { it.credits < 0.0 }
             CcMissingAccountsDialog(
                 tokens = tokens,
                 accounts = missing,
@@ -338,6 +357,7 @@ private fun HeroCard(
     backdrop: Backdrop,
     modifier: Modifier,
     running: Boolean,
+    starting: Boolean,
     startError: String,
     storageDegraded: Boolean,
     uptime: String,
@@ -361,17 +381,19 @@ private fun HeroCard(
     val edge = HeroGlass.edge(tokens.wbColors)
     val blurPx = with(LocalDensity.current) { HeroGlass.BlurRadius.toPx() }
 
-    // 状态文案四态；存储降级与运行中可并存，合并显示
+    // 状态文案：启动中/运行中/存储降级/启动失败/未启动；存储降级与运行中可并存。
     val statusText = when {
         storageDegraded && running -> "运行中 · 存储降级"
         storageDegraded -> "存储降级"
         running -> "运行中"
+        starting -> "启动中…"
         startError.isNotEmpty() -> "启动失败"
         else -> "未启动"
     }
     val statusColor = when {
         storageDegraded -> tokens.warn
         running -> tokens.textSecondary
+        starting -> tokens.textSecondary
         startError.isNotEmpty() -> tokens.bad
         else -> tokens.textTertiary
     }
@@ -402,6 +424,7 @@ private fun HeroCard(
                         .background(
                             when {
                                 running -> tokens.accent
+                                starting -> tokens.textSecondary
                                 startError.isNotEmpty() -> tokens.bad
                                 else -> tokens.textTertiary
                             }
@@ -483,7 +506,7 @@ private fun HeroCard(
             }
 
 
-            if (!running && startError.isNotEmpty()) {
+            if (!running && !starting && startError.isNotEmpty()) {
                 CcText(
                     text = gatewayErrorText(startError),
                     style = tokens.caption,
@@ -542,8 +565,13 @@ private fun HeroCard(
                 horizontalArrangement = Arrangement.spacedBy(tokens.gapSm),
             ) {
                 WbButton(
-                    text = if (running) "暂停网关" else "启动网关",
+                    text = when {
+                        running -> "暂停网关"
+                        starting -> "启动中…"
+                        else -> "启动网关"
+                    },
                     onClick = onToggle,
+                    enabled = !starting,
                     modifier = Modifier.weight(1f),
                     style = if (running) WbButtonStyle.Secondary else WbButtonStyle.Primary,
                     fillWidth = true,
@@ -696,10 +724,9 @@ private fun GuideImportCard(
                 maxLines = 1,
             )
             CcText(
-                text = "在「渠道」页选择平台，登录或导入账号 ZIP。" +
+                text = "在「渠道」页选择平台，登录或导入账号文件。" +
                     "支持 Trae / Qoder / WorkBuddy / Loomy 等渠道，" +
-                    "同一渠道可加多个账号，按「选号策略」调度" +
-                    "默认稳定优先：同一会话固定一个号，只有它失效才换。",
+                    "同一渠道可加多个账号，按路由组策略调度。",
                 style = tokens.caption,
                 color = tokens.textSecondary,
             )
@@ -1116,7 +1143,14 @@ private fun refreshAllCredits(
     }
 
     val total = targets.size
-    val before = store.totalCredits()
+    // 与卡片大数字同一口径：只累加积分渠道的新鲜额度。
+    fun pointSum(): Double = store.snapshot().filter {
+        it.enabled && !it.authInvalid &&
+            ChannelRegistry.byId(it.provider)?.creditUnit == "积分" &&
+            it.creditsCheckedAtMs > 0 &&
+            System.currentTimeMillis() - it.creditsCheckedAtMs < 6 * 3600_000L
+    }.sumOf { it.credits.coerceAtLeast(0.0) }
+    val before = pointSum()
     val ok = intArrayOf(0)
     val fail = intArrayOf(0)
     val done = intArrayOf(0)
@@ -1128,7 +1162,7 @@ private fun refreshAllCredits(
             onDone()
             return
         }
-        val after = store.totalCredits()
+        val after = pointSum()
         val gained = after - before
         val msg = when {
             fail[0] > 0 && ok[0] == 0 -> "刷新失败：" + fail[0] + " 个账号都没查到额度"
@@ -1217,12 +1251,15 @@ private fun toggleGateway(context: Context, store: AccountStore) {
             if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow("还没有账号，先到「渠道」页登录或导入")) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, "还没有账号，先到「渠道」页登录或导入", Toast.LENGTH_SHORT)
             return
         }
-        
+        // 清掉上次启动错误再启动，避免旧错误文案盖住新状态。
+        GatewayService.recordError("")
         GatewayService.start(context)
     } catch (t: Throwable) {
         val reason = t.message ?: t.javaClass.simpleName
-        
         com.ribbon.gateway.core.RLog.e("Gate", "控制台：网关启停失败", t)
+        // 同步异常也写进 lastError，让卡片显示失败态而不是停留在「未启动」。
+        GatewayService.recordError(reason)
+        GatewayService.notifyStateChanged()
         val shown = gatewayErrorText(reason)
         if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(shown)) {
             com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(

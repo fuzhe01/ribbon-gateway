@@ -120,12 +120,26 @@ object DailyLogStore {
     private val hourBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
 
     /** 记录一次请求；失败时 reason 入失败原因桶。落盘按 5 秒节流。 */
-    fun record(provider: String, model: String, ok: Boolean, elapsedMs: Long, reason: String = "") {
+    fun record(
+        provider: String,
+        model: String,
+        ok: Boolean,
+        elapsedMs: Long,
+        reason: String = "",
+        tokens: Long = 0L,
+        cachedTokens: Long = 0L,
+    ) {
         val now = TimeSource.millis()
         val day = dayKey(now)
         val hour = hourOf(now)
         synchronized(lock) {
             var cur = (days[day] ?: DayStats(day = day)).plus(provider, ok, elapsedMs)
+            if (tokens > 0L || cachedTokens > 0L) {
+                cur = cur.copy(
+                    tokens = cur.tokens + tokens.coerceAtLeast(0L),
+                    cachedTokens = cur.cachedTokens + cachedTokens.coerceAtLeast(0L),
+                )
+            }
             if (!ok && reason.isNotBlank()) {
                 val key = if (cur.failReasons.size >= FAIL_REASON_CAP &&
                     !cur.failReasons.containsKey(reason)
@@ -230,9 +244,9 @@ data class DayStats(
     /** 平均耗时，分母是 ok + failed。 */
     val avgMs: Long get() = if (ok + failed == 0) 0 else totalMs / (ok + failed)
 
-    /** 成功率 0..100。 */
+    /** 成功率 0..100，分母是有结果的请求数（ok + failed）。 */
     val successRate: Double
-        get() = if (requests == 0) 0.0 else ok * 100.0 / requests
+        get() = if (ok + failed == 0) 0.0 else ok * 100.0 / (ok + failed)
 
     fun plus(provider: String, success: Boolean, elapsedMs: Long): DayStats {
         val prev = channels[provider] ?: ChannelDay()
@@ -265,6 +279,7 @@ data class DayStats(
             failed = failed + other.failed,
             totalMs = totalMs + other.totalMs,
             tokens = tokens + other.tokens,
+            cachedTokens = cachedTokens + other.cachedTokens,
             channels = merged,
             failReasons = reasons,
         )
@@ -277,6 +292,7 @@ data class DayStats(
         put("failed", failed)
         put("total_ms", totalMs)
         put("tokens", tokens)
+        put("cached_tokens", cachedTokens)
         val ch = JSONObject()
         channels.forEach { (k, v) ->
             ch.put(k, JSONObject().apply {
@@ -321,6 +337,7 @@ data class DayStats(
                 failed = o.optInt("failed", 0),
                 totalMs = o.optLong("total_ms", 0L),
                 tokens = o.optLong("tokens", 0L),
+                cachedTokens = o.optLong("cached_tokens", 0L),
                 channels = ch,
                 failReasons = reasons,
             )

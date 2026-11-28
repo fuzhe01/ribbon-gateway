@@ -52,8 +52,10 @@ class Router(
     fun resolve(raw: String, sessionKey: String = ""): Resolution {
         if (raw.isEmpty()) return Resolution(null, "", emptyList())
 
-        // ① 路由组优先：剥掉 group/ 前缀后按 id 或名字找组
-        val groupName = if (raw.startsWith("group/")) raw.removePrefix("group/") else raw
+        // ① 路由组优先：剥掉 group/ 前缀后按 id 或名字找组。
+        // 显式带 group/ 前缀时只认路由组，找不到直接报未知模型，不回落 provider 解析。
+        val explicitGroup = raw.startsWith("group/")
+        val groupName = if (explicitGroup) raw.removePrefix("group/") else raw
         val group = com.ribbon.gateway.data.RoutingGroups.findAny(groupName)
         if (group != null && group.enabled && group.members.isNotEmpty()) {
             // 组成员是 provider/model 对，逐个找对应账号
@@ -75,6 +77,10 @@ class Router(
                 candidates = accounts,
                 group = group,
             )
+        }
+        if (explicitGroup) {
+            RLog.w("Router", "路由组「$groupName」不存在、已停用或没有成员")
+            return Resolution(null, raw, emptyList())
         }
 
         // ② 显式 provider/model

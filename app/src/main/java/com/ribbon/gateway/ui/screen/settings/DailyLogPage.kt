@@ -190,7 +190,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
                 // 宁可今天汇总没写进去，也不能把日志清了却漏掉统计。
                 val ok = DailyLogStore.cleanDetail()
                 if (ok) {
-                    GatewayService.clearDetailViews()
+                    GatewayService.clearLogs()
                     DailyLogPrefs.setLastCleanDay(ctx, DayKey.today())
                     stToast(ctx, "汇总已落盘，日志已清空")
                 } else {

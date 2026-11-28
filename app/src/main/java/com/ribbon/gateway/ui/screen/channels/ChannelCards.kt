@@ -176,12 +176,12 @@ internal fun ChannelCard(
                     },
                 )
             }
-            // 熔断标识：熔断器按「渠道」和「渠道/模型」两级计，不按账号计，
-            // 所以账号卡片上不会有它。这里在渠道卡片上把 OPEN/HALF_OPEN 显式标出来。
-            val breakerOpen = remember(channel.id) {
+            // 熔断标识：熔断器按账号计（key = provider/uid），
+            // 渠道卡聚合本渠道所有账号的 OPEN/HALF_OPEN 状态。
+            val breakerOpen = remember(channel.id, stats.total) {
                 com.ribbon.gateway.data.Breakers.default.snapshot().any { (k, st, _) ->
                     st != com.ribbon.gateway.data.BreakerState.CLOSED &&
-                        (k == "p:" + channel.id || k.startsWith("m:" + channel.id + "/"))
+                        k.startsWith(channel.id + "/")
                 }
             }
             if (breakerOpen) {

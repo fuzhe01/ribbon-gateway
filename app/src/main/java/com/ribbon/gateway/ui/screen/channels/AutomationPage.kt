@@ -54,6 +54,8 @@ fun AutomationPage(
                 "dumate" -> "成长计划"
                 "loomy" -> "积分与邀请"
                 "autoclaw-cn" -> "一次性任务"
+                "raccoon" -> "登录任务"
+                "xfyun" -> "一次性奖励"
                 else -> "活动任务"
             },
             subtitle = when (channelId) {
@@ -61,6 +63,8 @@ fun AutomationPage(
                 "dumate" -> "成长计划任务自动完成"
                 "loomy" -> "兑换码充值、邀请码绑定、新手任务"
                 "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
+                "raccoon" -> "桌面端、移动端一次性登录奖励"
+                "xfyun" -> "客户端下载奖励，每个号只能领一次"
                 else -> "签到与一次性任务"
             },
             onBack = onBack,

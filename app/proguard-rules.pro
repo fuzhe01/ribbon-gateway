@@ -22,6 +22,4 @@
     <fields>;
 }
 
-# ── QIMEI SDK：Marvis 按类名/方法名反射调用（sdk.QimeiSDK / ao.d / codez.jni.X）──
--keep class com.tencent.qimei.** { *; }
--dontwarn com.tencent.qimei.**
+# ── QIMEI SDK 已随 Marvis 渠道移除 ──

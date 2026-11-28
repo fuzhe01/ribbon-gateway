@@ -183,7 +183,9 @@ class LogsPage : WbPage {
             } else {
                 ScopeLine(
                     tokens = tokens,
-                    text = "仅显示最近 " + snap.windowCap + " 条 · 累计 " + snap.total + " 次",
+                    text = (if (filter == 0) "成功与失败各保留最近 " + snap.windowCap +
+                        " 条" else "仅显示最近 " + snap.windowCap + " 条") +
+                        " · 累计 " + snap.total + " 次",
                 )
             }
 
@@ -256,6 +258,8 @@ class LogsPage : WbPage {
     /** 清空日志唯一入口 [GatewayService.clearLogs]；accountHits 是累计统计，不随日志清。 */
     private fun clearAllLogs() {
         GatewayService.clearLogs()
+        // 立即重读快照，不等下一轮定时刷新。
+        showTick++
     }
 
     private companion object {
@@ -1113,7 +1117,7 @@ private data class LogSnapshot(
 )
 
 private const val WINDOW_RECORDS = 200
-private const val WINDOW_FAILED = 300
+private const val WINDOW_FAILED = 200
 
 private fun readSnapshot(
     ctx: Context,
@@ -1122,11 +1126,12 @@ private fun readSnapshot(
     filter: Int,
     level: LogLevel,
 ): LogSnapshot {
-    val all = GatewayService.records.toList()
+    // 「全部」合并成功与失败两条环形缓冲，按时间倒序；单侧过滤各读各的。
     val visible = when (filter) {
-        1 -> all.filter { it.ok }
+        1 -> GatewayService.records.toList()
         2 -> GatewayService.failedRecords.toList()
-        else -> all
+        else -> (GatewayService.records.toList() + GatewayService.failedRecords.toList())
+            .sortedByDescending { it.atMs }
     }
     val raw = if (!showRaw) {
         emptyList()

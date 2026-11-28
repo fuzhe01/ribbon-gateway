@@ -24,7 +24,6 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.MiniMaxChannel)
         register(com.ribbon.gateway.channel.impl.MagicrewChannel)
         register(com.ribbon.gateway.channel.impl.AutoClawCNChannel)
-        register(com.ribbon.gateway.channel.impl.MarvisChannel)
         register(com.ribbon.gateway.channel.impl.OfficeAceChannel)
         register(com.ribbon.gateway.channel.impl.QoderCNChannel)
         register(com.ribbon.gateway.channel.impl.QwenOfficeChannel)
