@@ -607,7 +607,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }.getOrElse { TimeSource.millis() + 86_400_000L }
     }
 
-    /** 拉模型表并写目录。对照旧项目 CodeArtsClient.kt:1204-1241。 */
+    /** 拉模型表并写目录。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         val url = SNAP + EP_MODELS
         val cred = credentialOf(account)
@@ -661,7 +661,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         return 0
     }
 
-    /** 取常规时段的计费倍率。对照旧项目 CodeArtsClient.kt:1252-1267。 */
+    /** 取常规时段的计费倍率。 */
     private fun ratioOf(credit: org.json.JSONArray?): String? {
         if (credit == null) return null
         for (i in 0 until credit.length()) {
