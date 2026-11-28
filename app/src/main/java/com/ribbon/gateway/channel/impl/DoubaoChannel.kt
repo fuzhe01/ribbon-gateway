@@ -7,7 +7,6 @@ import com.ribbon.gateway.channel.CredentialChannel
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.channel.Credits
 import com.ribbon.gateway.channel.CheckinResult
-import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
@@ -56,8 +55,6 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     /** 主域名。 */
     private const val BASE = "https://www.doubao.com"
-
-    private const val EP_CHAT = "/v1/chat/completions"
 
     /** 额度路径未知，留空表示无额度端点。 */
     private const val EP_QUOTA = ""
@@ -164,67 +161,15 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         return url + (if (url.contains('?')) "&" else "?") + "msToken=" + token
     }
 
-    /** 发起对话。 */
-    override suspend fun chat(account: Account, body: JSONObject): ChatResult {
-        val cookie = cookieOf(account)
-        if (!sessionUsable(cookie)) {
-            return ChatResult.Failed(
-                code = -1, kind = ErrorKind.AuthInvalid, message = "缺少 sessionid，请重新登录",
-            )
-        }
-        val req = Request.Builder()
-            .url(BASE + EP_CHAT)
-            .headers(
-                buildHeaders(
-                    cookie,
-                    mapOf("Content-Type" to "application/json", "Accept" to "text/event-stream"),
-                ).toHeaders()
-            )
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
-            .build()
-
-        return withContext(Dispatchers.IO) {
-            try {
-                val resp = Http.client.newCall(req).execute()
-                if (!resp.isSuccessful) {
-                    val text = resp.body?.string().orEmpty()
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code,
-                        kind = classify(resp.code, text),
-                        message = "HTTP ${resp.code}: ${text.take(200)}",
-                        raw = text,
-                    )
-                }
-                val respBody = resp.body
-                if (respBody == null) {
-                    resp.close()
-                    return@withContext ChatResult.Failed(
-                        code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
-                }
-                ChatResult.Streaming(
-                    stream = respBody.byteStream(),
-                    contentType = resp.header("Content-Type"),
-                    headers = resp.headers.toMap(),
-                )
-            } catch (e: Exception) {
-                RLog.e("Doubao", "请求失败", e)
-                ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
-            }
-        }
-    }
-
-    /** 业务码分类：指纹被拒会伪装成限流码。 */
-    private fun classify(httpCode: Int, text: String): ErrorKind {
-        val o = runCatching { JSONObject(text) }.getOrNull()
-        val biz = o?.optString("code").orEmpty().ifEmpty { o?.optString("status_code").orEmpty() }
-        return when (biz) {
-            "710022004" -> ErrorKind.ClientFingerprint
-            "710020202" -> ErrorKind.ParamError
-            "2035" -> ErrorKind.AuthInvalid
-            else -> ErrorClassifier.classify(httpCode, text)
-        }
-    }
+    /**
+     * 对话：两个真源都没有豆包对话协议（参考项目 doubao-upstream.ts 缺失，
+     * 旧项目无此渠道实现），不发编造端点的请求，直接返回失败。
+     */
+    override suspend fun chat(account: Account, body: JSONObject): ChatResult =
+        ChatResult.Failed(
+            code = 501, kind = ErrorKind.Unknown,
+            message = "豆包对话协议真源缺失，暂不可用；登录/额度不受影响",
+        )
 
     /** 额度查询（doubao-quota.ts fetchQuota）。路径未配置时不发请求。 */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {

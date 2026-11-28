@@ -28,7 +28,6 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.security.MessageDigest
 import java.util.UUID
@@ -196,10 +195,8 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                 )
             }
             // 上游 SSE 外层还包了一层 body 字符串，转成 OpenAI chunk 再交出
-            val converted = openAiStream(stream)
-            runCatching { resp.close() }
             ChatResult.Streaming(
-                stream = converted,
+                stream = openAiStream(stream),
                 contentType = "text/event-stream",
                 headers = respHeaders,
             )
@@ -389,18 +386,57 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     // ── SSE 转换 ────────────────────────────────────────────────────
 
     /** 上游 SSE → OpenAI chunk 流。 */
-    private fun openAiStream(raw: InputStream): InputStream {
-        val sb = StringBuilder()
-        val parser = SseParser()
-        for (ev in parser.parse(raw)) {
-            if (ev.isDone) {
-                sb.append("data: [DONE]\n\n")
-                continue
-            }
-            val line = transformEvent(ev.data) ?: continue
-            sb.append("data: ").append(line).append("\n\n")
+    private fun openAiStream(raw: InputStream): InputStream =
+        QwenSseToOpenAi(SseParser().parse(raw).iterator(), raw)
+
+    /** 逐帧转换；上游流在读完或 close 时关闭。 */
+    private class QwenSseToOpenAi(
+        private val events: Iterator<SseParser.Event>,
+        private val source: InputStream,
+    ) : InputStream() {
+
+        private var buf = ByteArray(0)
+        private var pos = 0
+        private var finished = false
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
         }
-        return ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8))
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            while (pos >= buf.size) {
+                val next = nextFrame() ?: return -1
+                buf = next
+                pos = 0
+            }
+            val n = minOf(len, buf.size - pos)
+            System.arraycopy(buf, pos, b, off, n)
+            pos += n
+            return n
+        }
+
+        override fun close() {
+            source.close()
+        }
+
+        private fun nextFrame(): ByteArray? {
+            while (!finished && events.hasNext()) {
+                val ev = events.next()
+                if (ev.isDone) {
+                    finished = true
+                    return "data: [DONE]\n\n".toByteArray(Charsets.UTF_8)
+                }
+                val line = transformEvent(ev.data) ?: continue
+                return ("data: " + line + "\n\n").toByteArray(Charsets.UTF_8)
+            }
+            if (!finished) {
+                finished = true
+                return "data: [DONE]\n\n".toByteArray(Charsets.UTF_8)
+            }
+            return null
+        }
     }
 
     /**

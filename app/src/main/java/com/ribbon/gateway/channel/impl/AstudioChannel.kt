@@ -134,7 +134,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             .ifEmpty { CookieCredential.cookieValue(cookie, "ssoSessionId") }
             .ifEmpty { CookieCredential.cookieValue(cookie, "sso_sessionid") }
 
-    private fun uidOf(seed: String): String = "xfyun-" + sha256Prefix(seed)
+    private fun uidOf(seed: String): String = "astudio-" + sha256Prefix(seed)
 
     private fun sha256Prefix(s: String): String =
         java.security.MessageDigest.getInstance("SHA-256")
@@ -562,7 +562,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      *
      * 实测响应：`{"flag":true,"code":0,"data":{"totalBalance":1400,
      * "memberBalance":0,"buyBalance":0,"activityBalance":1400,...}}`。
-     * 三类分开列：会员 / 购买 / 活动赠送。
+     * 分项列出：会员 / 购买 / 活动赠送 / 星火积分。
      */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
         val cookie = cookieOf(account)
@@ -579,7 +579,14 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             report(account.uid, ChannelErrors.CREDITS, "积分响应里没有 data")
             return@withContext null
         }
-        val total = d.optDouble("totalBalance", d.optDouble("totalAmount", 0.0))
+        // 通用与星火两套积分分开计；余额字段全缺判失败，不落 0
+        val total = numOf(d, "totalBalance", "totalAmount")
+        val spark = numOf(d, "sparkTotalBalance", "sparkTotalAmount")
+        if (total == null && spark == null) {
+            report(account.uid, ChannelErrors.CREDITS, "积分响应里没有可识别的余额字段")
+            return@withContext null
+        }
+        val sum = (total ?: 0.0).coerceAtLeast(0.0) + (spark ?: 0.0).coerceAtLeast(0.0)
         val packages = mutableListOf<CreditPackage>()
 
         val member = d.optDouble("memberBalance", 0.0)
@@ -594,17 +601,33 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         if (activity > 0) {
             packages.add(CreditPackage("活动赠送", activity, d.optDouble("activityTotal", activity), 0.0, "积分"))
         }
-        if (packages.isEmpty() && total > 0) {
-            packages.add(CreditPackage("可用积分", total, total, 0.0, "积分"))
+        if (spark != null && spark > 0) {
+            packages.add(CreditPackage("星火积分", spark, numOf(d, "sparkTotalAmount") ?: spark, 0.0, "积分"))
+        }
+        if (packages.isEmpty() && sum > 0) {
+            packages.add(CreditPackage("可用积分", sum, sum, 0.0, "积分"))
         }
         ChannelErrors.clearFor(id, account.uid, ChannelErrors.CREDITS)
-        Credits(total = total, unit = "积分", packages = packages)
+        Credits(total = sum, unit = "积分", packages = packages)
     }
 
-    /** 余额标量，签到前后对比用。取不到返回 -1。 */
+    /** 依次取第一个存在且有限的数字字段。 */
+    private fun numOf(o: JSONObject, vararg keys: String): Double? {
+        for (k in keys) {
+            if (!o.has(k)) continue
+            val v = o.optDouble(k, Double.NaN)
+            if (!v.isNaN() && v.isFinite()) return v
+        }
+        return null
+    }
+
+    /** 余额标量（通用 + 星火），签到前后对比用。取不到返回 -1。 */
     private fun totalOf(cookie: String): Double = runCatching {
         val d = popupGet(cookie, EP_CREDITS).optJSONObject("data") ?: return@runCatching -1.0
-        d.optDouble("totalBalance", d.optDouble("totalAmount", -1.0))
+        val total = numOf(d, "totalBalance", "totalAmount") ?: -1.0
+        val spark = numOf(d, "sparkTotalBalance", "sparkTotalAmount") ?: -1.0
+        if (total < 0 && spark < 0) -1.0
+        else total.coerceAtLeast(0.0) + spark.coerceAtLeast(0.0)
     }.getOrDefault(-1.0)
 
     // ── 签到 ──────────────────────────────────────────────────────────
