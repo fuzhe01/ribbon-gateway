@@ -358,6 +358,10 @@ class GatewayServer(
                             )
                         )
                         runtime.addLog("并发已满 " + model + " uid=" + account.uid.take(8))
+                        com.ribbon.gateway.data.DailyLogStore.record(
+                            provider = account.provider, model = model,
+                            ok = false, elapsedMs = 0L, reason = "并发已满",
+                        )
                         break
                     }
 
@@ -381,9 +385,13 @@ class GatewayServer(
                                 attempts = attempts, streaming = streaming,
                             )
                         )
+                        runtime.addLog("渠道不支持对话 " + account.provider + "/" + model)
+                        com.ribbon.gateway.data.DailyLogStore.record(
+                            provider = account.provider, model = model,
+                            ok = false, elapsedMs = 0L, reason = "渠道不支持对话",
+                        )
                         continue
                     }
-
                     // 上游只认真实模型 id，写回选中账号对应的 model
                     json.put("model", model)
                     val flightId = runtime.beginInFlight(
@@ -408,9 +416,28 @@ class GatewayServer(
                                 lock.tryLock(queueMs, java.util.concurrent.TimeUnit.MILLISECONDS)
                             }
                             if (!got) {
+                                // 排队超时是本地调度未完成：记一条本地失败，换下一个候选
                                 lastOutcome = Forwarder.ForwardOutcome(
                                     false, 429, ErrorKind.RateLimited, "排队超时，请稍后重试")
-                                runtime.endInFlight(flightId, InFlightOutcome.FAILED, "排队超时")
+                                runtime.endInFlight(flightId, InFlightOutcome.INCOMPLETE, "排队超时")
+                                runtime.recordRequest(
+                                    RequestRecord(
+                                        provider = account.provider, model = model, ok = false,
+                                        promptTokens = 0L, completionTokens = 0L,
+                                        cachedTokens = 0L, totalTokens = 0L, elapsedMs = queueMs,
+                                        error = "排队超时",
+                                        accountKey = account.provider + "/" + account.uid,
+                                        groupName = resolution.group?.name.orEmpty(),
+                                        detail = "排队超时，请稍后重试",
+                                        localIncomplete = true,
+                                        attempts = attempts, streaming = streaming,
+                                    )
+                                )
+                                runtime.addLog("排队超时 " + model + " uid=" + account.uid.take(8))
+                                com.ribbon.gateway.data.DailyLogStore.record(
+                                    provider = account.provider, model = model,
+                                    ok = false, elapsedMs = queueMs, reason = "排队超时",
+                                )
                                 continue
                             }
                             serialLock = lock

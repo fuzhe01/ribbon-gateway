@@ -41,8 +41,8 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
-        // 每日登录积分由服务端发放，没有手动签到接口
-        checkin = CheckinCapability(daily = false, autoDailyGrant = true),
+        // 每日登录积分：GET entitlement/init 触发发放，按发放记录判今日已领
+        checkin = CheckinCapability(daily = true, repeatable = false),
         // Cookie 型凭据上游不提供换票端点
         refresh = RefreshCapability(supported = false, oneShot = false),
         supportsCredits = true,
@@ -67,6 +67,9 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** 权益路径。 */
     private const val EP_ENTITLEMENT = "/api/mc/entitlement/get"
 
+    /** 权益初始化路径：触发每日登录积分发放。 */
+    private const val EP_ENTITLEMENT_INIT = "/api/mc/entitlement/init"
+
     /** 模型列表路径。 */
     private const val EP_MODELS = "/api/v1/agent/models"
 
@@ -77,10 +80,6 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private const val EP_MESSAGES = "/api/v1/agent/chat/messages"
 
     private const val CODE_NEED_LOGIN = "NEED_LOGIN"
-
-    /** 权益里代表积分的两类。 */
-    private const val BENEFIT_MODEL_CREDITS = "model_credits"
-    private const val BENEFIT_DAILY_LOGIN = "daily_login"
 
     private const val POLL_INTERVAL_MS = 1_500L
     private const val POLL_TIMEOUT_MS = 90_000L
@@ -235,11 +234,17 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return StartOutcome.Failed(
             ChatResult.Failed(
                 code = code,
-                kind = ErrorClassifier.classify(code, text),
+                kind = classifyFailure(code, text),
                 message = "HTTP " + code + ": " + text.take(200),
                 raw = text,
             )
         )
+    }
+
+    /** 429 只冷单模型；其余交统一分类器。 */
+    private fun classifyFailure(http: Int, text: String): ErrorKind = when (http) {
+        429 -> ErrorKind.ModelRateLimited
+        else -> ErrorClassifier.classify(http, text)
     }
 
     /** 轮询 messages 直到 assistant 正文完成。 */
@@ -348,15 +353,36 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         return@withContext emptyList()
                     }
                     val root = runCatching { JSONObject(text) }.getOrNull()
+                    if (isNeedLogin(root)) return@withContext emptyList()
                     val arr = root?.optJSONObject("data")?.optJSONArray("models")
                         ?: return@withContext emptyList()
-                    buildList {
-                        for (i in 0 until arr.length()) {
-                            val m = arr.optJSONObject(i) ?: continue
-                            val key = strOf(m, "key", "value", "apiModelId")
-                            if (key.isNotEmpty()) add(key)
+                    val out = mutableListOf<JSONObject>()
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val key = strOf(m, "key", "value", "apiModelId")
+                        if (key.isEmpty()) continue
+                        val o = JSONObject().put("id", key)
+                            .put("name", strOf(m, "label", "name").ifEmpty { key })
+                        numOf(m, "context_window")?.takeIf { it > 0 }
+                            ?.let { o.put("max_input_tokens", it.toInt()) }
+                        numOf(m, "max_token")?.takeIf { it > 0 }
+                            ?.let { o.put("max_output_tokens", it.toInt()) }
+                        m.optJSONArray("features")?.let { feats ->
+                            for (j in 0 until feats.length()) {
+                                val f = feats.optString(j)
+                                if (f.contains("思考") || f.contains("推理")) {
+                                    o.put("supports_reasoning", true)
+                                }
+                            }
                         }
+                        if (m.optBoolean("multimodal", false)) o.put("supports_images", true)
+                        out.add(o)
                     }
+                    if (out.isNotEmpty()) {
+                        com.ribbon.gateway.data.ModelCatalog.put(
+                            com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
+                    }
+                    out.map { it.optString("id") }
                 }
             } catch (e: Exception) {
                 RLog.e("Meoo", "模型列表失败", e)
@@ -364,57 +390,150 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
         }
 
-    /** 额度查询，额度在 benefits 里。 */
+    /** 额度查询：userPointInfo.account.availableBalance，get 取不到时补查 init。 */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) return@withContext null
+        val ent = entitlementGet(cookie) ?: entitlementInit(cookie) ?: return@withContext null
+        val account0 = ent.optJSONObject("userPointInfo")?.optJSONObject("account")
+        val balance = numOf(account0, "availableBalance", "balance") ?: return@withContext null
+        if (balance < 0) return@withContext null
+        val planCode = strOf(ent, "planCode")
+        val planName = if (planCode.isEmpty() || planCode == "free") displayName
+            else "$displayName · $planCode"
+        Credits(
+            total = balance, unit = "积分",
+            packages = listOf(
+                CreditPackage(
+                    name = planName, remaining = balance, total = balance,
+                    used = 0.0, unit = "积分",
+                )
+            ),
+        )
+    }
+
+    /** GET entitlement/get 的 data；失败或需登录返回 null。 */
+    private fun entitlementGet(cookie: String): JSONObject? =
+        entitlementCall(cookie, EP_ENTITLEMENT)
+
+    /** GET entitlement/init 的 data；触发每日登录积分发放。 */
+    private fun entitlementInit(cookie: String): JSONObject? =
+        entitlementCall(cookie, EP_ENTITLEMENT_INIT)
+
+    private fun entitlementCall(cookie: String, path: String): JSONObject? {
         val req = Request.Builder()
-            .url(BASE + EP_ENTITLEMENT)
-            .headers(headers(cookieOf(account), "application/json"))
+            .url(BASE + path)
+            .headers(headers(cookie, "application/json"))
             .get()
             .build()
-        try {
-            val resp = Http.client.newCall(req).execute()
-            val text = resp.body?.string().orEmpty()
-            val code = resp.code
-            resp.close()
-            if (code !in 200..299) return@withContext null
-            val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
-            if (!o.optBoolean("success", false)) return@withContext null
-            val d = o.optJSONObject("data") ?: return@withContext null
-            val benefits = d.optJSONArray("benefits") ?: return@withContext null
-
-            var total = 0.0
-            val packages = mutableListOf<CreditPackage>()
-            for (i in 0 until benefits.length()) {
-                val b = benefits.optJSONObject(i) ?: continue
-                val type = b.optString("typeCode")
-                if (type != BENEFIT_MODEL_CREDITS && type != BENEFIT_DAILY_LOGIN) continue
-                if (b.optString("valueType") != "QUOTA") continue
-
-                val quota = b.optDouble("quota", 0.0)
-                val used = b.optDouble("used", 0.0)
-                if (quota <= 0) continue
-                val remain = (quota - used).coerceAtLeast(0.0)
-
-                total += remain
-                packages.add(
-                    CreditPackage(
-                        name = b.optString("typeName").ifEmpty { type },
-                        remaining = remain,
-                        total = quota,
-                        used = used,
-                        unit = "积分",
-                    )
-                )
+        return try {
+            Http.client.newCall(req).execute().use { resp ->
+                val text = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) return null
+                val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+                if (isNeedLogin(root)) return null
+                root.optJSONObject("data")
             }
-            Credits(total = total, unit = "积分", packages = packages)
         } catch (e: Exception) {
-            RLog.e("Meoo", "查询额度失败", e)
+            RLog.w("Meoo", "权益接口失败：" + (e.message ?: e.javaClass.simpleName))
             null
         }
     }
 
-    /** Meoo 没有手动签到接口。 */
-    override suspend fun checkin(account: Account): CheckinResult? = null
+    /** 数字或数字字符串转 Double；缺失返回 null。 */
+    private fun numOf(o: JSONObject?, vararg keys: String): Double? {
+        if (o == null) return null
+        for (k in keys) {
+            if (!o.has(k) || o.isNull(k)) continue
+            when (val v = o.opt(k)) {
+                is Number -> return v.toDouble().takeIf { it.isFinite() }
+                is String -> v.trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.let { return it }
+                else -> Unit
+            }
+        }
+        return null
+    }
+
+    /** 今日登录积分发放记录。 */
+    private data class DailyGrant(val amount: Double, val effectiveMs: Long)
+
+    /** 从 activeGrants 里找 DAILY_LOGIN 发放，取最晚生效时间。 */
+    private fun dailyGrantOf(ent: JSONObject): DailyGrant? {
+        val grants = ent.optJSONObject("userPointInfo")?.optJSONArray("activeGrants") ?: return null
+        for (i in 0 until grants.length()) {
+            val g = grants.optJSONObject(i) ?: continue
+            if (g.optString("sourceType") != "DAILY_LOGIN") continue
+            val total = numOf(g, "totalInitialAmount") ?: 0.0
+            var effMs = 0L
+            g.optJSONArray("grantDetails")?.let { details ->
+                for (j in 0 until details.length()) {
+                    val d = details.optJSONObject(j) ?: continue
+                    val e = isoMsOf(d.optString("effectiveDate"))
+                    if (e > effMs) effMs = e
+                }
+            }
+            return DailyGrant(total, effMs)
+        }
+        return null
+    }
+
+    /** 无时区 ISO 串按上海时区解析为毫秒。 */
+    private fun isoMsOf(raw: String): Long = runCatching {
+        java.time.LocalDateTime
+            .parse(raw.trim().substringBefore('.').take(19))
+            .atZone(java.time.ZoneId.of("Asia/Shanghai"))
+            .toInstant().toEpochMilli()
+    }.getOrDefault(0L)
+
+    private fun todayBeijingStartMs(): Long =
+        java.time.LocalDate.now(java.time.ZoneId.of("Asia/Shanghai"))
+            .atStartOfDay(java.time.ZoneId.of("Asia/Shanghai"))
+            .toInstant().toEpochMilli()
+
+    /** 当前余额；取不到返回 null。 */
+    private fun balanceOf(cookie: String): Double? {
+        val ent = entitlementGet(cookie) ?: return null
+        return numOf(ent.optJSONObject("userPointInfo")?.optJSONObject("account"),
+            "availableBalance", "balance")
+    }
+
+    /**
+     * 每日登录积分：先查发放状态，今日已领直接返回；
+     * 未领则 GET init 触发发放，按余额差与发放记录判定结果。
+     */
+    override suspend fun checkin(account: Account): CheckinResult? = withContext(Dispatchers.IO) {
+        val cookie = cookieOf(account)
+        if (cookie.isEmpty()) {
+            return@withContext CheckinResult.Failed("账号没有 Cookie，请重新登录")
+        }
+        val before = entitlementGet(cookie)
+            ?: return@withContext CheckinResult.Failed("读不到今日发放状态，本次未签到")
+        val todayStart = todayBeijingStartMs()
+        val grantBefore = dailyGrantOf(before)
+        if (grantBefore != null && grantBefore.effectiveMs >= todayStart) {
+            return@withContext CheckinResult.AlreadyClaimed
+        }
+        if (before.optJSONObject("userPointInfo") == null) {
+            return@withContext CheckinResult.Failed("上游没有给出今日发放状态，未发起签到")
+        }
+        val balBefore = balanceOf(cookie)
+        val after = entitlementInit(cookie)
+            ?: return@withContext CheckinResult.Failed("触发发放失败，请稍后重试")
+        if (!after.optBoolean("initialized", false)) {
+            return@withContext CheckinResult.NotEligible("额度尚未初始化")
+        }
+        val afterFull = entitlementGet(cookie) ?: after
+        val grantAfter = dailyGrantOf(afterFull)
+        val granted = grantAfter != null && grantAfter.effectiveMs >= todayStart
+        val amount = grantAfter?.amount ?: 0.0
+        val balAfter = balanceOf(cookie)
+        val delta = if (balBefore != null && balAfter != null) balAfter - balBefore else null
+        when {
+            delta != null && delta > 0.0 -> CheckinResult.Claimed(delta, "积分")
+            granted && amount > 0.0 && delta == null -> CheckinResult.Claimed(amount, "积分")
+            else -> CheckinResult.AlreadyClaimed
+        }
+    }
 
     /** 网页登录捕获体 → 账号，cookie 即凭据。 */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? =

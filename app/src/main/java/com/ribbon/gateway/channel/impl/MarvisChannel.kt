@@ -170,8 +170,22 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         return raw
     }
 
-    override suspend fun fetchModels(account: Account): List<String> =
-        MODEL_TABLE.map { it.id }
+    override suspend fun fetchModels(account: Account): List<String> {
+        val out = MODEL_TABLE.map { s ->
+            JSONObject()
+                .put("id", s.id)
+                .put("name", s.display)
+                .put("max_input_tokens", s.context)
+                .put("max_output_tokens", 32_000)
+                .put("supports_reasoning", true)
+                .put("supports_tools", s.id != "hunyuan-turbos-vision")
+                .put("supports_images", s.vision)
+                .put("free", true)
+        }
+        com.ribbon.gateway.data.ModelCatalog.put(
+            com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
+        return MODEL_TABLE.map { it.id }
+    }
 
     // ── 凭据 ───────────────────────────────────────────────────────
 
@@ -185,7 +199,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     private fun credsOf(account: Account): Creds = Creds(
         openid = openidOf(account.uid),
         accessToken = account.accessToken,
-        guid = account.extra.optString(K_MACHINE_ID).ifEmpty { account.uid },
+        guid = normalizeGuid(account.extra.optString(K_MACHINE_ID).ifEmpty { account.uid }),
         loginType = account.extra.optString(K_DEVICE_ID).ifEmpty { "1" },
     )
 
@@ -479,6 +493,27 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                         -1, ErrorKind.Unknown, e.message ?: "网络请求失败")
                 }
                 if (resp.isSuccessful) {
+                    // 200 但非 SSE：可能是错误 JSON，判错后再交出
+                    val ctype = resp.header("Content-Type").orEmpty()
+                    if (!ctype.contains("event-stream", ignoreCase = true)) {
+                        val errText = readBody(resp)
+                        val o = runCatching { JSONObject(errText) }.getOrNull()
+                        if (o != null && (o.has("error") || o.has("error_code") ||
+                                o.optJSONObject("Response")?.has("Error") == true ||
+                                (o.has("code") && codeOf(o.opt("code")) != 0))
+                        ) {
+                            val biz = codeOf(o.opt("code"))
+                                .let { if (it != 0) it else codeOf(o.optJSONObject("error")?.opt("code")) }
+                            return@withContext ChatResult.Failed(
+                                resp.code, kindOf(biz, resp.code, errText),
+                                errText.take(200), errText)
+                        }
+                        return@withContext ChatResult.Streaming(
+                            stream = errText.byteInputStream(Charsets.UTF_8),
+                            contentType = ctype,
+                            headers = resp.headers.toMap(),
+                        )
+                    }
                     val stream = resp.body?.byteStream()
                     if (stream == null) {
                         resp.close()
@@ -634,7 +669,9 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 String::class.java, String::class.java, String::class.java,
                 String::class.java, String::class.java,
             ).invoke(null, QIMEI_APP_KEY, busInfo, QIMEI_BUSINESS_ID, q36, QIMEI_APP_VERSION) as? String
-            if (t.isNullOrEmpty() || t.startsWith("ERR_")) null else t
+            // 空 / ERR_ 前缀 / 纯负数都是 SDK 错误哨兵，不是票，不发假票
+            if (t.isNullOrEmpty() || t.startsWith("ERR_") ||
+                (t.startsWith("-") && t.drop(1).isNotEmpty() && t.drop(1).all { it.isDigit() })) null else t
         }.getOrElse { e ->
             RLog.w("Marvis", "uskey 取不到：" + e.javaClass.simpleName)
             null
@@ -762,7 +799,7 @@ object MarvisChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         val total = numOrNull(data, "total_tokens", "totalTokens") ?: return null
         val used = num(data, "used_tokens", "usedTokens")
         val frozen = num(data, "frozen_tokens", "frozenTokens")
-        val avail = numOrNull(data, "avail_tokens", "availTokens").takeIf { it != null && it > 0.0 }
+        val avail = numOrNull(data, "avail_tokens", "availTokens")
             ?: (total - used).coerceAtLeast(0.0)
         val pkgs = ArrayList<CreditPackage>(2)
         pkgs.add(

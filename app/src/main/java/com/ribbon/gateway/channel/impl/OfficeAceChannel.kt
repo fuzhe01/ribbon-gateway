@@ -111,6 +111,8 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
 
     private const val EP_MODELS = "/v2/models"
 
+    private const val EP_RATES = "/v1/model-token-rates"
+
     private const val EP_CHAT = "/v2/chat/completions"
 
     private const val EP_SUBSCRIPTION = "/v1/subscription"
@@ -789,7 +791,7 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
 
     // ── 模型列表 ───────────────────────────────────────────────────
 
-    /** GET {gateway}/v2/models，Basic 鉴权，取 id/model/model_name。 */
+    /** GET {gateway}/v2/models（Basic 鉴权）+ 倍率表，元数据写 ModelCatalog。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         try {
             val req = Request.Builder().url(gateway(account) + EP_MODELS)
@@ -806,13 +808,46 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList()
             val items = o.optJSONArray("data") ?: o.optJSONArray("models")
                 ?: return@withContext emptyList()
-            buildList {
-                for (i in 0 until items.length()) {
-                    val m = items.optJSONObject(i) ?: continue
-                    val mid = firstStr(m, "id", "model", "model_name")
-                    if (mid.isNotEmpty()) add(mid)
+            // 倍率表：model_name → cost_coefficient
+            val rates = HashMap<String, Double>()
+            runCatching {
+                val t = v11Call(account, "GET", gateway(account) + EP_RATES,
+                    mapOf("Content-Type" to "application/json"), null) ?: return@runCatching
+                val arr = JSONObject(t).optJSONArray("models") ?: return@runCatching
+                for (i in 0 until arr.length()) {
+                    val it = arr.optJSONObject(i) ?: continue
+                    val name = it.optString("model_name").trim().lowercase(java.util.Locale.US)
+                    val co = it.opt("cost_coefficient")
+                    if (name.isNotEmpty() && co is Number) rates[name] = co.toDouble()
                 }
             }
+            val out = mutableListOf<JSONObject>()
+            for (i in 0 until items.length()) {
+                val m = items.optJSONObject(i) ?: continue
+                val mid = firstStr(m, "id", "model", "model_name")
+                if (mid.isEmpty()) continue
+                val mo = JSONObject().put("id", mid)
+                    .put("name", m.optString("name").ifEmpty { mid })
+                firstInt(m, "context_length", "max_context_tokens", "max_input_tokens")
+                    .takeIf { it > 0 }?.let { mo.put("max_input_tokens", it) }
+                firstInt(m, "max_output_tokens", "max_tokens")
+                    .takeIf { it > 0 }?.let { mo.put("max_output_tokens", it) }
+                val img = m.opt("supports_images") ?: m.opt("vision")
+                if (img is Boolean && img) mo.put("supports_images", true)
+                val toolCall = m.opt("supports_tool_call") ?: m.opt("tool_call")
+                if (toolCall is Boolean && toolCall) mo.put("supports_tools", true)
+                val reasoning = m.opt("supports_reasoning") ?: m.opt("reasoning")
+                if (reasoning is Boolean && reasoning) mo.put("supports_reasoning", true)
+                rates[mid.trim().lowercase(java.util.Locale.US)]?.let {
+                    mo.put("credits", "x" + it.toString().removeSuffix(".0"))
+                }
+                out.add(mo)
+            }
+            if (out.isNotEmpty()) {
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
+            }
+            out.map { it.optString("id") }
         } catch (e: Exception) {
             RLog.e("OfficeAce", "模型表异常", e)
             emptyList()
@@ -822,6 +857,11 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
     private fun firstStr(o: JSONObject, vararg k: String): String {
         for (x in k) o.optString(x).takeIf { it.isNotBlank() }?.let { return it.trim() }
         return ""
+    }
+
+    private fun firstInt(o: JSONObject, vararg k: String): Int {
+        for (x in k) { val v = o.opt(x); if (v is Number) return v.toInt() }
+        return 0
     }
 
     // ── 额度 ───────────────────────────────────────────────────────

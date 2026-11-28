@@ -37,19 +37,10 @@ import com.ribbon.gateway.channel.auth.Pkce
 /**
  * CodeArts（华为云）。
  *
- * ## 端点
- * - 对话：`POST https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions`
- * - 账号信息：`GET /snap-manager/v1/statistics/plugin`
- * - 活动列表：`GET /v1/ops/delivery?channel=IDE`
- * - 领取：`POST /v1/ops/claim`
- * - 确认：`POST /v1/ops/confirm`
- *
- * ## 关键约束（实测）
- * 1. **尾斜杠必须补**：`/api/v2/chat/completions` → `/api/v2/chat/completions/`
- * 2. **只签 5 个头**：host / x-sdk-date / x-sdk-content-sha256 / x-security-token / content-type
- * 3. **UA 用 IDE 形状**：`CodeArts-Agent/1.0 (Windows NT 10.0; Win64; x64)`
- * 4. **maas_type: benefit 永不再发**：上游已下线该通道，带它会 404
- * 5. **会话 ID 复用**：Chat-Id / Session-Id 与 body.prompt_cache_key 一致，避免并发上限
+ * 端点：对话 /api/v2/chat/completions，账号信息 /snap-manager/v1/statistics/plugin，
+ * 活动 /v1/ops/delivery，领取 /v1/ops/claim，确认 /v1/ops/confirm。
+ * 签名只覆盖 host / x-sdk-date / x-sdk-content-sha256 / x-security-token / content-type
+ * 五个头，canonical URI 末尾补斜杠；UA 必须是 IDE 形状。
  */
 object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     com.ribbon.gateway.channel.ChannelWithCapabilities,
@@ -61,7 +52,6 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             repeatable = false,
             activityScoped = true,  // 活动按账号灰度下发
             autoDailyGrant = false,
-            claimableTasks = true,  // 有任务中心
         ),
         refresh = com.ribbon.gateway.channel.RefreshCapability(
             supported = true,
@@ -79,21 +69,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         stickySession = true,       // 会话按账号隔离
     )
 
-    /** 从 Account.extra 读出华为云三元组。所有请求共用这一个入口。 */
-    /**
-     * 从账号里取出华为云三元组。
-     *
-     * ## 两个来源都要看
-     * 实测导入的账号把三元组存在 **accessToken 的 JSON 字符串里**：
-     * ```json
-     * {"nick":"CodeArts(G9MP3B)","st":"...","uid":"...","rt":"...",
-     *  "cv":"...","sk":"...","ak":"...","exp":"...","jwk":"...","cid":"..."}
-     * ```
-     * 而登录流程写的是 `extra` 里的 ak/sk/st。
-     *
-     * 只读 extra 会让导入的账号签名失败（全空 → 401），
-     * 所以两个地方都要查，extra 优先（那是新格式）。
-     */
+    /** 从账号读华为云三元组：extra 优先，其次 accessToken 里的凭据 JSON。 */
     private fun credentialOf(account: Account): HuaweiSigner.Credential {
         val fromExtra = account.extra
         if (fromExtra.optString("ak").isNotEmpty()) {
@@ -175,13 +151,9 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     /** portal 授权的 client_id（同时也是 uri_scheme）。 */
     private val OAUTH_CLIENT_ID: String = OAuthLoopback.OAUTH_CLIENT_ID
 
-    private const val LOGIN_PLUGIN_NAME = "snap_vscode"
+    private const val LOGIN_PLUGIN_NAME = "snap_AIIDE"
 
-    private const val LOGIN_PLUGIN_VERSION = "1.0.0"
-
-    private val TICKET_PLUGIN_NAME: String = OAuthLoopback.PLUGIN_NAME
-
-    private val TICKET_PLUGIN_VERSION: String = OAuthLoopback.PLUGIN_VERSION
+    private const val LOGIN_PLUGIN_VERSION = "5.2.0"
 
     /** 票据换凭据端点。回调只给 secret 时用它。 */
     private const val EP_LOGIN_TICKET = "/snap-manager/v1/login/ticket"
@@ -194,6 +166,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val pkce: Pkce.Pair,
         val dpop: DPop.KeyPairJwk,
         val ticketId: String,
+        val state: String,
     )
 
     /** 回调里的凭据。三种至少有一样才能换票。 */
@@ -214,20 +187,32 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val pkce = Pkce.generate()
         val dpop = DPop.generateKeyPair()
         val ticketId = java.util.UUID.randomUUID().toString()
+        val state = Crypto.randomHex(16)
+        val callbackUrl = "http://$LOCAL_HOST:$port" + OAuthLoopback.OAUTH_CALLBACK_PATH
+        // portal 授权参数集：theme/locale/uri_scheme/client_id/port/PKCE/ticket_id/
+        // auth_callback_url/state/plugin 身份，逐个 pct 编码后拼接。
+        val query = listOf(
+            "theme" to "2",
+            "locale" to "zh-cn",
+            "uri_scheme" to OAUTH_CLIENT_ID,
+            "client_id" to OAUTH_CLIENT_ID,
+            "port" to port.toString(),
+            "code_challenge" to pkce.challenge,
+            "code_challenge_method" to "SHA-256",
+            "ticket_id" to ticketId,
+            "auth_callback_url" to callbackUrl,
+            "state" to state,
+            "plugin-name" to LOGIN_PLUGIN_NAME,
+            "plugin-version" to LOGIN_PLUGIN_VERSION,
+        ).joinToString("&") { (k, v) -> Crypto.pctEncode(k) + "=" + Crypto.pctEncode(v) }
         val session = LoginSession(
-            authUrl = OAuthLoopback.buildOAuthLoginUrl(
-                port = port,
-                pkce = pkce,
-                ticketId = ticketId,
-                clientId = OAUTH_CLIENT_ID,
-                pluginName = LOGIN_PLUGIN_NAME,
-                pluginVersion = LOGIN_PLUGIN_VERSION,
-            ),
-            callbackPrefix = "http://$LOCAL_HOST:$port" + OAuthLoopback.OAUTH_CALLBACK_PATH,
+            authUrl = "https://codearts.huaweicloud.com/portal/authorize?$query",
+            callbackPrefix = callbackUrl,
             port = port,
             pkce = pkce,
             dpop = dpop,
             ticketId = ticketId,
+            state = state,
         )
         synchronized(sessionLock) { pending = session }
         RLog.i("CodeArts", "授权地址已生成 端口=$port")
@@ -295,14 +280,22 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 credentialUrl = SNAP + EP_LOGIN_TICKET,
                 ticketId = ticketId,
                 secret = secret,
-                pluginName = TICKET_PLUGIN_NAME,
-                pluginVersion = TICKET_PLUGIN_VERSION,
-                maxAttempts = 30,
+                pluginName = LOGIN_PLUGIN_NAME,
+                pluginVersion = LOGIN_PLUGIN_VERSION,
+                maxAttempts = 120,
             )
         }.getOrElse { e ->
             RLog.e("CodeArts", "票据换凭据失败：" + (e.message ?: e.javaClass.simpleName))
             return null
         } ?: return null
+        // 票据凭据没有续期三件套：cv/jwk 用本次会话的值补上，rt 取响应顶层（可能为空）。
+        if (cred.optString("code_verifier").isEmpty()) {
+            val session = synchronized(sessionLock) { pending }
+            if (session != null) {
+                cred.put("code_verifier", session.pkce.verifier)
+                cred.put("dpop_private_key_jwk", session.dpop.privateKeyJwk)
+            }
+        }
         return accountFrom(cred)
     }
 
@@ -380,8 +373,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = SNAP + EP_CHAT
-        // 会话亲和：每账号最多 3 个并发会话，Chat-Id/Session-Id 必须复用。
-        // 优先用网关或客户端给的 prompt_cache_key，否则按账号+模型确定性生成。
+        // 会话亲和：Chat-Id/Session-Id 复用 prompt_cache_key，缺省时按账号+模型确定性生成
         val up = JSONObject(body.toString())
         val model = up.optString("model").ifEmpty { defaultModel }
         up.put("model", model).put("stream", true)
@@ -434,15 +426,27 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                     resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
-                        kind = ErrorClassifier.classify(resp.code, text),
+                        kind = classifyFailure(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
                         retryAfter = resp.header("Retry-After"),
                     )
                 }
+                // 200 但非 SSE：读 body 判业务错误，不当流交出
+                val ctype = resp.header("Content-Type").orEmpty()
+                if (!ctype.contains("event-stream", ignoreCase = true)) {
+                    val text = resp.body?.string().orEmpty()
+                    resp.close()
+                    return@withContext ChatResult.Failed(
+                        code = resp.code,
+                        kind = classifyFailure(resp.code, text),
+                        message = "上游返回非对话格式：" + text.take(200),
+                        raw = text,
+                    )
+                }
                 val body = resp.body
                 if (body == null) {
-                    resp.close()  // 不 close 会泄漏连接
+                    resp.close()
                     return@withContext ChatResult.Failed(
                         code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
                 }
@@ -462,33 +466,31 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }
     }
 
+    /** 华为云错误码分类：结构化 error_code 优先，其余交统一分类器。 */
+    private fun classifyFailure(httpCode: Int, text: String): ErrorKind {
+        val ec = runCatching { JSONObject(text).optString("error_code") }.getOrDefault("")
+            .lowercase()
+        return when {
+            // 签名校验失败是请求级可恢复错误，不标凭据失效
+            ec.contains("apig.0301") || ec.contains("apigw.0301") -> ErrorKind.Unknown
+            // 临时凭据过期：续期可救，不是长期凭据失效
+            ec.contains("apig.0602") || ec.contains("apigw.0602") -> ErrorKind.Unknown
+            // 无权调用该模型：模型级错误
+            ec.contains("tm.000010051") || ec.contains("tm.000010001") -> ErrorKind.ModelGone
+            ec.contains("001001020") -> ErrorKind.ModelGone
+            ec.contains("001001005") -> ErrorKind.ParamError
+            ec.contains("00001041") -> ErrorKind.RateLimited
+            else -> ErrorClassifier.classify(httpCode, text)
+        }
+    }
+
     /**
      * 续期：用 refresh_token + code_verifier + DPoP 私钥换新的 AK/SK/ST 三元组。
-     *
-     * ## 三件套缺一不可
-     * - `refresh_token`：一次性，用掉就废
-     * - `code_verifier`：登录时的 PKCE 原值
-     * - `dpop_private_key_jwk`：登录时生成的 P-256 私钥
-     *
-     * ## 实测行为
-     *
-     * 手工构造 ES256 DPoP JWT 后请求 STS，服务端**接受签名**，
-     * 返回 `STS5.1806 invalid refresh token: 'the refresh token has been used'`。
-     *
-     * 这说明：
-     * 1. DPoP 签名协议实现正确（否则会报签名验证失败，不是 token 问题）
-     * 2. refresh_token 确实是一次性的 —— 已用过的立即作废
-     * 3. `STS5.1806` 这个错误码必须判为终态，不能重试
-     *
-     * 导入的账号里三元组的键名是 rt / cv / jwk（不是 extra 里的全名），
-     * 所以两个来源都要查。
-     *
-     * 缺任何一个都返回 null（表示「无法续期」而非「失败」），
-     * 让调度器跳过而不是反复重试。
+     * 三件套从 extra 或 accessToken 的凭据 JSON（键名 rt/cv/jwk）读取，缺一返回 null。
+     * refresh_token 一次性，新值立即写回。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        // 三件套可能在两处：extra（登录时写的）或 accessToken 的 JSON（导入的账号）。
-        // 实测导入格式的键名不同：rt / cv / jwk。
+        // 三件套可能在 extra（全名键）或 accessToken 凭据 JSON（rt/cv/jwk）里
         val tokenJson = runCatching { JSONObject(account.accessToken) }.getOrNull()
         val refreshToken = account.extra.optString("refresh_token")
             .ifEmpty { tokenJson?.optString("rt").orEmpty() }
@@ -516,11 +518,20 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 dpop = dpop,
                 provider = id,
             )
-            // 新凭据写回。refresh_token 是一次性的，必须立即持久化
+            // 新凭据写回两处存储：extra 与 accessToken 凭据 JSON 同步更新；
+            // 原本不是凭据 JSON 的账号保持原样，只走 extra。
+            val expMs = parseExpiry(cred.expiresAt)
+            val newBlob = tokenJson?.apply {
+                put("ak", cred.accessKeyId)
+                put("sk", cred.secretAccessKey)
+                put("st", cred.securityToken)
+                put("exp", expMs)
+                put("rt", cred.refreshToken)
+            }
             account.copy(
-                accessToken = cred.securityToken,
+                accessToken = newBlob?.toString() ?: account.accessToken,
                 refreshToken = cred.refreshToken,
-                expiresAtMs = parseExpiry(cred.expiresAt),
+                expiresAtMs = expMs,
                 issuedAtMs = TimeSource.millis(),
                 authInvalid = false,
                 extra = JSONObject(account.extra.toString()).apply {
@@ -574,12 +585,19 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         )
     }
 
-    /** 解析 ISO 时间串为毫秒。失败按 24 小时兜底（华为 STS 默认寿命）。 */
+    /** 解析到期时间（ISO 串或秒/毫秒时间戳）为毫秒。失败按 24 小时兜底。 */
     private fun parseExpiry(raw: String): Long {
         if (raw.isEmpty()) return TimeSource.millis() + 86_400_000L
+        raw.trim().toLongOrNull()?.let {
+            return if (it < 1_000_000_000_000L) it * 1000 else it
+        }
+        val iso = raw.trim().replace(' ', 'T')
         return runCatching {
-            java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli()
-        }.getOrElse { TimeSource.millis() + 86_400_000L }
+            java.time.OffsetDateTime.parse(iso).toInstant().toEpochMilli()
+        }.getOrElse {
+            runCatching { java.time.Instant.parse(iso).toEpochMilli() }
+                .getOrDefault(TimeSource.millis() + 86_400_000L)
+        }
     }
 
     /** 拉模型表并写目录。 */
@@ -662,29 +680,22 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         try {
             val req = Request.Builder().url(url).headers(headers.toHeaders()).get().build()
             val resp = Http.client.newCall(req).execute()
-            if (!resp.isSuccessful) return@withContext null
+            val ok = resp.isSuccessful
             val text = resp.body?.string().orEmpty()
             resp.close()
+            if (!ok) return@withContext null
 
-            // **实测：metrics 和 package 都在顶层，没有 data 包裹**。
-            // 顶层 keys: metrics / model_metrics / start_date / end_date /
-            //            package / show / is_teadmin / is_white_list
+            // metrics / package 在顶层，兼容 data 包裹形态
             val root = JSONObject(text)
-            val pkg = root.optJSONObject("package") ?: return@withContext null
+            val data = root.optJSONObject("data") ?: root
+            val pkg = data.optJSONObject("package") ?: return@withContext null
 
             val isCredit = pkg.optBoolean("is_credit_package", false)
             if (!isCredit) return@withContext null
 
-            // 实测四类积分包（全部是 usage*PackageCredit）：
-            //   usageTotalPackageCredit      总额   600.00 / 剩 599.98 / 用 0.02
-            //   usageBasicPackageCredit      基础   500.00 / 剩 500.00
-            //   usageOnDemandPackageCredit   按需     0
-            //   usageBonusPackageCredit      赠送   100.00 / 剩  99.98
-            //
-            // ⚠️ 只报 usageTotalPackageCredit 的 remain 作为总额 ——
-            // 其余三类是它的**分项拆解**，加起来会重复计算。
-            val metrics = root.optJSONArray("metrics") ?: return@withContext null
-            var total = 0.0
+            // 四类积分包：Total 是总额，其余三类是它的分项拆解，不重复计入总额
+            val metrics = data.optJSONArray("metrics") ?: return@withContext null
+            var total: Double? = null
             val packages = mutableListOf<CreditPackage>()
             for (i in 0 until metrics.length()) {
                 val m = metrics.optJSONObject(i) ?: continue
@@ -695,7 +706,6 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 val remain = m.optDouble("package_credit_remain", 0.0)
                 if (amount <= 0 && remain <= 0) continue
 
-                // 只有 Total 计入总额，其余是分项
                 if (name == TOTAL_CREDIT_METRIC) total = remain
 
                 packages.add(
@@ -708,11 +718,10 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                     )
                 )
             }
-            if (total <= 0 && packages.isNotEmpty()) {
-                // 兜底：没有 Total 条目时用分项之和
-                total = packages.sumOf { it.remaining }
-            }
-            Credits(total = total, unit = "credit", packages = packages)
+            // 余额字段缺失判失败，不落 0；没有 Total 条目时用分项之和
+            val fallback = if (packages.isNotEmpty()) packages.sumOf { it.remaining } else null
+            val resolved = (total ?: fallback) ?: return@withContext null
+            Credits(total = resolved, unit = "credit", packages = packages)
         } catch (e: Exception) {
             RLog.e("CodeArts", "查询额度失败", e)
             null
@@ -730,9 +739,9 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             ).execute()
             val infoText = infoResp.body?.string().orEmpty()
             infoResp.close()
-            // 实测：metrics / package 在顶层，没有 data 包裹
             val infoRoot = JSONObject(infoText)
-            val pkg = infoRoot.optJSONObject("package") ?: return@withContext null
+            val infoData = infoRoot.optJSONObject("data") ?: infoRoot
+            val pkg = infoData.optJSONObject("package") ?: return@withContext null
             if (!pkg.optBoolean("is_credit_package", false)) {
                 return@withContext CheckinResult.NotEligible("非积分计费账号")
             }
@@ -745,12 +754,12 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             ).execute()
             val actText = actResp.body?.string().orEmpty()
             actResp.close()
-            // 实测：items 在 **data.items**，不在顶层。
-            // 响应：{"code":0,"message":"ok","data":{"channel":"IDE",
-            //        "serverTime":...,"items":[{"campaignId":34,
-            //        "type":"USER_LOGIN","title":"每日签到领100积分",
-            //        "claimable":false,"status":"CONFIRMED"}]}}
             val actRoot = JSONObject(actText)
+            if (actRoot.has("code") && actRoot.optInt("code", 0) != 0) {
+                return@withContext CheckinResult.Failed(
+                    "活动列表查询失败：" + actRoot.optString("message").take(120))
+            }
+            // items 在 data.items，兼容顶层形态
             val items = actRoot.optJSONObject("data")?.optJSONArray("items")
                 ?: actRoot.optJSONArray("items")
                 ?: return@withContext CheckinResult.Failed("活动列表缺少 items")
@@ -765,8 +774,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             }
             if (activity == null) return@withContext CheckinResult.NotEligible("未找到每日签到活动")
 
-            // 实测字段：claimable 布尔 + status 字符串
-            // status: ELIGIBLE / CLAIMED / CONFIRMED / CONSUMED
+            // claimable 布尔 + status 字符串（ELIGIBLE / CLAIMED / CONFIRMED / CONSUMED）
             if (!activity.optBoolean("claimable", false)) {
                 val status = activity.optString("status")
                 return@withContext if (status in CLAIMED_STATUSES) {
@@ -789,24 +797,45 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             val claimText = claimResp.body?.string().orEmpty()
             val claimCode = claimResp.code
             claimResp.close()
-            // 签到是写操作：非 2xx 直接失败，不能走到 Claimed(0) 假装成功
+            // 签到是写操作：非 2xx 或业务码非 0 都判失败
             if (claimCode !in 200..299) {
                 return@withContext CheckinResult.Failed("领取失败 HTTP $claimCode: ${claimText.take(150)}")
             }
-            val claimData = JSONObject(claimText).optJSONObject("data")
+            val claimRoot = runCatching { JSONObject(claimText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("领取响应不是 JSON")
+            if (claimRoot.has("code") && claimRoot.optInt("code", -1) != 0) {
+                return@withContext CheckinResult.Failed(
+                    claimRoot.optString("message").ifEmpty { "领取失败 code=" + claimRoot.optInt("code") })
+            }
+            val claimData = claimRoot.optJSONObject("data")
 
-            // ④ 确认
+            // ④ 确认（带重试，确认失败判失败）
             if (claimData?.opt("id") != null) {
                 val confirmUrl = SNAP + EP_CONFIRM
                 val confirmBody = JSONObject().put("campaignId", campaignId).toString()
-                val confirmHeaders = HuaweiSigner.sign(cred, "POST", confirmUrl, confirmBody.toByteArray()) + SNAP_EXTRA
-                Http.client.newCall(
-                    Request.Builder().url(confirmUrl).headers(confirmHeaders.toHeaders())
-                        .post(confirmBody.toRequestBody("application/json".toMediaType())).build()
-                ).execute().close()
+                var confirmed = false
+                repeat(4) { attempt ->
+                    if (confirmed) return@repeat
+                    if (attempt > 0) kotlinx.coroutines.delay(1200L)
+                    val confirmHeaders = HuaweiSigner.sign(
+                        cred, "POST", confirmUrl, confirmBody.toByteArray()) + SNAP_EXTRA
+                    val cResp = Http.client.newCall(
+                        Request.Builder().url(confirmUrl).headers(confirmHeaders.toHeaders())
+                            .post(confirmBody.toRequestBody("application/json".toMediaType())).build()
+                    ).execute()
+                    val cText = cResp.body?.string().orEmpty()
+                    val cOk = cResp.isSuccessful
+                    cResp.close()
+                    if (cOk && runCatching { JSONObject(cText).optInt("code", -1) }.getOrDefault(-1) == 0) {
+                        confirmed = true
+                    }
+                }
+                if (!confirmed) {
+                    return@withContext CheckinResult.Failed("签到确认失败，请稍后重试")
+                }
             }
 
-            val credit = claimData?.optDouble("benefitAmount", 0.0)
+            val credit = claimData?.optDouble("benefitAmount", 0.0)?.takeIf { it > 0 }
                 ?: activity.optDouble("benefitAmount", 0.0)
             CheckinResult.Claimed(credit = credit, unit = "credit")
         } catch (e: Exception) {

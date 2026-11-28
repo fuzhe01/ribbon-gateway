@@ -106,11 +106,7 @@ private fun earliestSummary(
     return "最早到期：" + fmtLeft(soon) + " · " + fmtAbs(soon)
 }
 
-/**
- * 续期票（refresh token）到期。与 access 到期是两回事：access 过期还能用 rt 换新票，
- * rt 过期就再也换不出来，只能重新登录——所以这条比 access 到期更要命，必须显式显示。
- * 取该渠道 refreshExpiresAtMs>0 的最早一个；全 0 如实说上游不告知，不拿 access 顶替。
- */
+/** 续期票（refresh token）到期摘要：取该渠道 refreshExpiresAtMs>0 的最早一个；全 0 显示上游不告知。 */
 private fun refreshTicketSummary(
     list: List<com.ribbon.gateway.store.Account>,
     now: Long,
@@ -142,56 +138,26 @@ private fun nextRenewSummary(
                 " 个未成功，到点会再试"
         }
     }
-    if (policy.mode == com.ribbon.gateway.channel.RefreshCapability.RefreshMode.FIXED) {
-        // FIXED：App 内定时器与闹钟都按寿命一成提前续（fixedGraceMs），
-        // wake 开关只决定闹钟这条入口是否存在，不改变定时器的触发时点。
-        val at = list.mapNotNull { a ->
-            val exp = a.expiresAtMs
-            if (exp <= 0) return@mapNotNull null
-            val issued = a.issuedAtMs.takeIf { it > 0 && it < exp }
-                ?: jwtIatMs(a.accessToken).takeIf { it > 0 && it < exp }
-            val life = if (issued != null) exp - issued else policy.lifespanMs
-            exp - com.ribbon.gateway.channel.Channel.fixedGraceMs(life)
-        }.filter { it > now }.sorted()
-        if (at.isEmpty()) return "下次续期：全部已到续期点，等下一轮定时续期"
-        val inMin = (at.first() - now) / 60_000L
-        val rest = at.size - 1
-        val tail = if (wakeOn) " · 定时器到点续，闹钟唤醒也会补续" else " · 定时器到点续"
-        val head = if (rest <= 0) "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后"
-        else "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后，另有 " + rest + " 个随后"
-        return head + tail
-    }
-    val percent = policy.renewAtPercent.coerceIn(1, 99)
-    val due = list.mapNotNull { a ->
+    // 与调度器共用 triggerAt：签发时间缺失时回退 JWT iat，保证展示与实际触发一致
+    val at = list.mapNotNull { a ->
         val exp = a.expiresAtMs
         if (exp <= 0) return@mapNotNull null
         val issued = a.issuedAtMs.takeIf { it > 0 && it < exp }
-            ?: jwtIatMs(a.accessToken).takeIf { it > 0 && it < exp }
-        val base: Long
-        val life: Long
-        if (issued != null) {
-            base = issued
-            life = exp - issued
-        } else if (policy.lifespanMs > 0) {
-            base = exp - policy.lifespanMs
-            life = policy.lifespanMs
-        } else {
-            return@mapNotNull null
-        }
-        if (life <= 0) return@mapNotNull null
-        val accessAt = base + life * percent / 100
-        // rt 临期触发（仅 ROLLING）：refreshExpiresAtMs 在 now+24h 内时立即续，
-        // 取 access 基准与 rt 到期两者更早
-        val rtExp = a.refreshExpiresAtMs
-        if (rtExp > 0 && rtExp <= now + 24 * 60 * 60_000L) {
-            minOf(accessAt, rtExp)
-        } else accessAt
-    }.filter { it > now }.sorted()
-    if (due.isEmpty()) return "下次续期：全部已到续期点，等下一轮定时续期"
-    val inMin = (due.first() - now) / 60_000L
-    val rest = due.size - 1
-    return if (rest <= 0) "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后"
+            ?: jwtIatMs(a.accessToken).takeIf { it > 0 && it < exp } ?: 0L
+        com.ribbon.gateway.core.RefreshScheduler.triggerAt(
+            policy, exp, issued, a.refreshExpiresAtMs, now
+        ).takeIf { it > now }
+    }.sorted()
+    if (at.isEmpty()) return "下次续期：全部已到续期点，等下一轮定时续期"
+    val inMin = (at.first() - now) / 60_000L
+    val rest = at.size - 1
+    // wake 开关只决定闹钟这条入口是否存在，不改变定时器的触发时点
+    val tail = if (policy.mode == com.ribbon.gateway.channel.RefreshCapability.RefreshMode.FIXED) {
+        if (wakeOn) " · 定时器到点续，闹钟唤醒也会补续" else " · 定时器到点续"
+    } else ""
+    val head = if (rest <= 0) "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后"
     else "下次续期：最近一个号约 " + fmtSpan(inMin) + " 后，另有 " + rest + " 个随后"
+    return head + tail
 }
 
 private fun fmtSpan(minutes: Long): String = when {
@@ -213,8 +179,7 @@ private fun renewStrategyText(
 ): String {
     if (!policy.supported) return "上游不支持续期，到期只能重新登录"
     if (policy.mode == com.ribbon.gateway.channel.RefreshCapability.RefreshMode.FIXED) {
-        // FIXED：续期只换票不延长有效期；提前量按寿命一成（下限30min/上限6h），
-        // 闹钟与 App 内定时器两条入口都描述
+        // FIXED：续期只换票不延长有效期；提前量按寿命一成（下限30min/上限6h）
         return "固定到期点 · 续期只换票、不延长有效期，到点仍需重新登录。" +
             "到期前按寿命一成提前续，最少 30 分钟、最多 6 小时；闹钟唤醒按此提前量，App 内定时器到点也续"
     }
@@ -339,8 +304,6 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                     )
                     ChDivider(Modifier.padding(vertical = WbTheme.dimens.xs))
                     ChText(
-                        // 不说「上游不下发票」——那只描述票的形态，用户看到的是"按钮没了"。
-                        // 直接给结论与下一步：这个渠道续不了，到期重登。
                         text = "该渠道上游已不再支持续期，凭据到期后重新登录即可。",
                         style = WbTheme.type.micro,
                         color = WbTheme.colors.textTertiary,
@@ -363,6 +326,16 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                         onCheckedChange = { on ->
                             alarmOn = on
                             KeepAlivePrefs.setChannelRevive(appContext, channelId, on)
+                            // 开：把本渠道账号挂上调度器；关：摘掉本渠道的定时器
+                            runCatching {
+                                val s = AccountStore.get(appContext)
+                                if (on) {
+                                    s.snapshot().filter { it.provider == channelId }
+                                        .forEach { s.armAutoRenew(it, queryCredits = false) }
+                                } else {
+                                    s.disarmChannel(channelId)
+                                }
+                            }
                             refreshTick++
                             chToast(
                                 appContext,
@@ -376,12 +349,10 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                     text = renewStrategyText(policy),
                     style = WbTheme.type.caption,
                     color = WbTheme.colors.textSecondary,
-                    // 文案含模式类型+规则两句，较长，放宽到 3 行避免截断关键后果说明。
                     maxLines = 3,
                 )
                 Spacer(Modifier.height(WbTheme.dimens.sm))
-                // 三项摘要用横分隔线分成整齐三格（只文字+分隔线，不套内嵌方块）。
-                // 三行文字较长，横向三格会挤，故纵向分格 + 行间细线 + 上下间隔。
+                // 三项摘要纵向分格，行间细线
                 ChDivider(Modifier.padding(vertical = WbTheme.dimens.xs))
                 ChText(
                     text = lifespanSummary(channelAccounts, nowMs),
@@ -417,8 +388,7 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                     onClick = {
                         renewing = true
                         scope.launch {
-                            // 用 Blocking 版：外面已经在 IO 协程里，
-                            // 且这里必须拿到准确成功数才好报 toast
+                            // Blocking 版取准确成功数报 toast；已在 IO 协程里
                             val ok = withContext(Dispatchers.IO) {
                                 runCatching { store.renewChannelNowBlocking(channelId) }
                                     .getOrDefault(0)
@@ -432,9 +402,7 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                         }
                     },
                 )
-                // 与 KeepAlivePrefs.anyChannelWakeRenewOn 共用同一个判定：两处各写一份，
-                // 就会出现「开关能打开但闹钟不排」或「闹钟在排但用户看不到开关」。
-                // anyExpiringSoon：本渠道有账号即将到期（沿用 nextRenewSummary 的判定口径）
+                // anyExpiringSoon：本渠道有账号 1 小时内到期
                 val anyExpiringSoon = channelAccounts.any { acc ->
                     val exp = acc.expiresAtMs
                     exp > 0 && exp - nowMs <= 60L * 60 * 1000

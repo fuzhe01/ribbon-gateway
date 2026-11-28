@@ -90,6 +90,10 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     private const val EP_TASK_COMPLETE = "/api/dumate/activity/growth-plan/task/complete"
 
+    private const val EP_ACTIVITY_STATUS = "/api/dumate/activity/status"
+
+    private const val ACTIVITY_ID = "growth_plan_2026"
+
     private const val UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -328,6 +332,25 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 return ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
             }
             if (resp.isSuccessful) {
+                val ctype = resp.header("Content-Type").orEmpty()
+                // 200 但非 SSE：可能是业务错误 JSON，判错后再交出
+                if (!ctype.contains("event-stream", ignoreCase = true)) {
+                    val text = resp.body?.string().orEmpty()
+                    resp.close()
+                    val o = runCatching { JSONObject(text) }.getOrNull()
+                    if (o != null && (o.has("error") || o.has("error_code") ||
+                            (o.has("code") && !o.has("choices")))
+                    ) {
+                        return ChatResult.Failed(
+                            code = 200, kind = classifyBiz(200, text),
+                            message = text.take(200), raw = text)
+                    }
+                    return ChatResult.Streaming(
+                        stream = text.byteInputStream(Charsets.UTF_8),
+                        contentType = ctype,
+                        headers = resp.headers.toMap(),
+                    )
+                }
                 val stream = resp.body?.byteStream()
                 if (stream == null) {
                     resp.close()
@@ -350,11 +373,34 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             }
             return ChatResult.Failed(
                 code = code,
-                kind = ErrorClassifier.classify(code, err),
+                kind = classifyBiz(code, err),
                 message = "HTTP " + code + ": " + err.take(200),
                 raw = err,
                 retryAfter = retryAfter,
             )
+        }
+    }
+
+    /** 上游业务码 → ErrorKind；无业务码走通用分类器。 */
+    private fun classifyBiz(http: Int, text: String): ErrorKind {
+        val o = runCatching { JSONObject(text) }.getOrNull()
+        val rawCode = o?.opt("code") ?: o?.optJSONObject("error")?.opt("code")
+        val strCode = (rawCode as? String)?.trim()?.lowercase().orEmpty()
+        val numCode = when (rawCode) {
+            is Number -> rawCode.toInt()
+            is String -> rawCode.trim().toIntOrNull()
+            else -> null
+        }
+        return when {
+            strCode == "points_exceeded" || numCode == -1001 -> ErrorKind.Quota
+            strCode == "invalid_model" || numCode == -1002 -> ErrorKind.ModelGone
+            strCode == "invalid_api_key" || numCode == -1003 || numCode == 10001 -> ErrorKind.AuthInvalid
+            strCode == "invalid_request" || numCode == -1004 -> ErrorKind.ParamError
+            http == 402 -> ErrorKind.Quota
+            http == 429 -> ErrorKind.ModelRateLimited
+            http == 401 -> ErrorKind.AuthInvalid
+            http == 403 -> ErrorKind.PolicyBlocked
+            else -> ErrorClassifier.classify(http, text)
         }
     }
 
@@ -895,6 +941,10 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 val why = if (task.done >= task.repeat) "任务已完成" else "该任务类型不在自动白名单"
                 return@withContext TaskCompletion(task.taskId, false, false, why)
             }
+            // 写操作前预检活动状态：未开放/未开始/已结束都不上报
+            activityInactiveReason(account)?.let { why ->
+                return@withContext TaskCompletion(task.taskId, false, false, why)
+            }
             val body = JSONObject()
                 .put("task_id", task.taskId)
                 .put("source", task.reportSource)
@@ -921,6 +971,26 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             }
             TaskCompletion(task.taskId, true, true)
         }
+
+    /** 活动不可写的原因；可写或状态取不到时返回 null（不拦）。 */
+    private fun activityInactiveReason(account: Account): String? {
+        val r = webGet(account,
+            WEB + EP_ACTIVITY_STATUS + "?activity_id=" + ACTIVITY_ID + "&activity_version=2",
+            ChannelErrors.CHECKIN) ?: return null
+        if (!r.optBoolean("enabled", false)) return "活动未开放"
+        val now = TimeSource.millis()
+        activityTimeMs(r.optString("start_time"))?.let { if (now < it) return "活动尚未开始" }
+        activityTimeMs(r.optString("end_time"))?.let { if (now > it) return "活动已结束" }
+        return null
+    }
+
+    private fun activityTimeMs(raw: String): Long? {
+        val t = raw.trim()
+        if (t.isEmpty()) return null
+        return runCatching { java.time.Instant.parse(t).toEpochMilli() }.getOrElse {
+            runCatching { java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli() }.getOrNull()
+        }
+    }
 
     /** 响应里的风控提示。 */
     private fun riskBlocked(root: JSONObject): String? {

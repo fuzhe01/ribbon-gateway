@@ -11,12 +11,13 @@ import kotlin.random.Random
 
 /**
  * 凭据续期调度器：按渠道续期策略算触发时点（滚动=寿命百分比，固定到期点=寿命一成提前量），
- * 0–59 秒抖动错开多账号；网络失败 60 秒快速重试、其他失败 600 秒慢速重试、token 失效不重试。
- * arm()/stop() 推进世代号，在途任务发现世代号变化即放弃重试。
+ * 0–59 秒抖动错开多账号；网络失败 60 秒快速重试、其他失败与未换出新凭据 600 秒慢速重试、
+ * token 失效不重试。arm()/stop() 推进世代号，在途任务发现世代号变化即放弃重试。
  */
 class RefreshScheduler(
     private val scope: CoroutineScope,
-    private val onRefresh: suspend (accountUid: String) -> Unit,
+    /** 续期一次；返回是否换出新凭据。false（未换出）按慢速档重试，抛异常按失败类型定重试。 */
+    private val onRefresh: suspend (accountUid: String) -> Boolean,
     private val onError: (accountUid: String, error: Throwable) -> Unit = { _, _ -> },
 ) {
 
@@ -35,9 +36,9 @@ class RefreshScheduler(
 
         /**
          * 计算账号的续期触发时刻。与续期设置页展示同一套规则：
-         * - FIXED：到期前按寿命一成提前（下限 30 分钟、上限 6 小时）
+         * - FIXED：到期前按寿命一成提前（下限 30 分钟、上限 6 小时）；寿命未知按下限 30 分钟
          * - ROLLING：签发 + 寿命 × renewAtPercent；续期票 24h 内到期时取更早者
-         * - 签发时间未知：退回 expiresAtMs - [LEAD_MS]
+         * - ROLLING 且签发时间与声明寿命都未知：退回 expiresAtMs - [LEAD_MS]
          * expiresAtMs<=0（永久/未知）返回 0 表示不排期。
          */
         fun triggerAt(
@@ -49,6 +50,15 @@ class RefreshScheduler(
         ): Long {
             if (expiresAtMs <= 0L) return 0L
             val issued = issuedAtMs.takeIf { it > 0 && it < expiresAtMs }
+            // FIXED：提前量只取决于寿命；寿命未知时按固定下限 30 分钟提前
+            if (policy.mode == com.ribbon.gateway.channel.RefreshCapability.RefreshMode.FIXED) {
+                val life = when {
+                    issued != null -> expiresAtMs - issued
+                    policy.lifespanMs > 0 -> policy.lifespanMs
+                    else -> 0L
+                }
+                return expiresAtMs - com.ribbon.gateway.channel.Channel.fixedGraceMs(life)
+            }
             val life = when {
                 issued != null -> expiresAtMs - issued
                 policy.lifespanMs > 0 -> policy.lifespanMs
@@ -56,9 +66,6 @@ class RefreshScheduler(
             }
             if (life <= 0) return expiresAtMs - LEAD_MS
             val base = issued ?: (expiresAtMs - life)
-            if (policy.mode == com.ribbon.gateway.channel.RefreshCapability.RefreshMode.FIXED) {
-                return expiresAtMs - com.ribbon.gateway.channel.Channel.fixedGraceMs(life)
-            }
             val percent = policy.renewAtPercent.coerceIn(1, 99)
             val accessAt = base + life * percent / 100
             return if (refreshExpiresAtMs > 0 && refreshExpiresAtMs <= nowMs + 24 * 3600_000L) {
@@ -137,27 +144,30 @@ class RefreshScheduler(
     }
 
     private suspend fun runOnce(accountUid: String, slot: Slot, gen: Long) {
-        try {
+        // 成功但没换出新凭据（onRefresh 返回 false）：按慢速档重试，不静默停链
+        val renewed = try {
             onRefresh(accountUid)
         } catch (e: Throwable) {
             onError(accountUid, e)
             // 世代号变了 = 期间被 stop/arm 过，不再重试
             if (gen != slot.generation) return
+            // 彻底失效不重试，交给用户重新登录；网络类快速重试；其他慢速重试
+            if (e is RefreshFailure.TokenExpired) return
+            scheduleRetry(accountUid, slot, gen,
+                if (e is RefreshFailure.Network) RETRY_NETWORK_MS else RETRY_OTHER_MS)
+            return
+        }
+        if (!renewed && gen == slot.generation) {
+            scheduleRetry(accountUid, slot, gen, RETRY_OTHER_MS)
+        }
+    }
 
-            val retryMs = when (e) {
-                // 彻底失效：重试无意义，交给用户重新登录
-                is RefreshFailure.TokenExpired -> return
-                // 网络抖动：快速重试
-                is RefreshFailure.Network -> RETRY_NETWORK_MS
-                // 其他（上游 5xx、解析失败）：慢速重试
-                else -> RETRY_OTHER_MS
-            }
-
-            if (!scope.isActive) return
-            slot.job = scope.launch {
-                delay(retryMs)
-                runOnce(accountUid, slot, gen)
-            }
+    /** 排一次重试；scope 已取消时放弃。 */
+    private fun scheduleRetry(accountUid: String, slot: Slot, gen: Long, retryMs: Long) {
+        if (!scope.isActive) return
+        slot.job = scope.launch {
+            delay(retryMs)
+            runOnce(accountUid, slot, gen)
         }
     }
 }

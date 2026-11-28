@@ -211,6 +211,10 @@ object ReviveAlarm {
             } finally {
                 watchdog.removeCallbacksAndMessages(null)
                 runCatching { cpuLock?.takeIf { it.isHeld }?.release() }
+                // 本轮可能续期换了票/写了统计：立即落盘，进程随后被杀也不丢
+                runCatching { AccountStore.get(app).save() }
+                runCatching { com.ribbon.gateway.data.DailyLogStore.flush() }
+                runCatching { com.ribbon.gateway.data.StickySession.flush() }
                 finishOnce()
                 running.set(false)
                 // 重排下一次；开关全关时 ensureScheduled 内部会停链

@@ -257,7 +257,10 @@ class AccountStore(
                 val r = runCatching {
                     kotlinx.coroutines.runBlocking { renewOne(acc) }
                 }.getOrNull()
-                if (r != null) ok++
+                if (r != null) {
+                    ok++
+                    armAutoRenew(r, queryCredits = false)
+                }
             }
             mainHandler.post { onDone(ok) }
         }.start()
@@ -273,7 +276,10 @@ class AccountStore(
             val r = runCatching {
                 kotlinx.coroutines.runBlocking { renewOne(acc) }
             }.getOrNull()
-            if (r != null) ok++
+            if (r != null) {
+                ok++
+                armAutoRenew(r, queryCredits = false)
+            }
         }
         return ok
     }
@@ -373,9 +379,9 @@ class AccountStore(
                 // 调度 key = "provider/uid"，跨渠道同 uid 不串号
                 val provider = key.substringBefore('/')
                 val uid = key.substringAfter('/')
-                val acc = pool.get(provider, uid) ?: return@RefreshScheduler
-                // 开关可能在武装后被关掉：到点再核一次
-                if (!canRenew(acc)) return@RefreshScheduler
+                val acc = pool.get(provider, uid)
+                // 账号已删或开关被关：结束这条调度链
+                if (acc == null || !canRenew(acc)) return@RefreshScheduler true
                 val renewed = renewOne(acc)
                 if (renewed != null) {
                     // 用新凭据的到期时间武装下一次
@@ -386,6 +392,7 @@ class AccountStore(
                         policy = policyOf(renewed.provider),
                     )
                 }
+                renewed != null
             },
             onError = { key, err ->
                 RLog.w("AutoRenew", "账号 " + key + " 续期失败：" + (err.message ?: ""))
@@ -414,6 +421,14 @@ class AccountStore(
         return armed
     }
 
+    /** 摘掉一个渠道所有账号的续期定时器（关闭该渠道自动续期时调用）。 */
+    fun disarmChannel(provider: String) {
+        val s = scheduler ?: return
+        for (acc in pool.byProvider(provider)) {
+            s.stop(acc.provider + "/" + acc.uid)
+        }
+    }
+
     /** 停掉自动续期。 */
     fun stopAutoRenew() {
         scheduler?.stopAll()
@@ -424,10 +439,10 @@ class AccountStore(
     /** 自动续期是否在跑。 */
     val autoRenewRunning: Boolean get() = scheduler != null
 
-    /** 账号新增/凭据变化后挂到调度器，并发起一次额度查询。 */
-    fun armAutoRenew(acc: Account) {
+    /** 账号新增/凭据变化后挂到调度器；[queryCredits] 为 true 时顺带发起一次额度查询。 */
+    fun armAutoRenew(acc: Account, queryCredits: Boolean = true) {
         // 新账号入池即查一次额度，结果落快照
-        if (acc.enabled && !acc.authInvalid &&
+        if (queryCredits && acc.enabled && !acc.authInvalid &&
             com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)?.supportsCredits == true
         ) {
             refreshCredits(acc) {}
@@ -468,7 +483,10 @@ class AccountStore(
             val r = runCatching {
                 kotlinx.coroutines.runBlocking { renewOne(acc) }
             }.getOrNull()
-            if (r != null) ok++
+            if (r != null) {
+                ok++
+                armAutoRenew(r, queryCredits = false)
+            }
         }
         return ok
     }
