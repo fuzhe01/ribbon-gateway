@@ -28,6 +28,8 @@ class GatewayServer(
     private val bindAddress: () -> String = { "127.0.0.1" },
     /** API Key 供应器，每次鉴权读最新值。空串 = 不鉴权。 */
     private val apiKey: () -> String = { "" },
+    /** 模型可见性供应器：/v1/models 只输出用户未关闭的模型。默认全可见。 */
+    private val modelVisible: (String) -> Boolean = { true },
 ) {
     companion object {
         /** 请求体上限 32MB。超出直接 413，不读进内存。 */
@@ -301,13 +303,25 @@ class GatewayServer(
                 // 故障转移：按候选顺序尝试，可重试错误换号；参数/模型类错误不换
                 val attemptLimit = maxAttempts.coerceIn(1, MAX_ATTEMPTS_LIMIT)
                 val tried = HashSet<String>()
-                val prevSticky = router.stickyOf(sessionKey)
                 var attempts = 0
                 var lastOutcome: Forwarder.ForwardOutcome? = null
                 // 单请求总时限：0 = 不限。超预算后不再开新一轮尝试。
                 val budgetMs = requestTimeoutMs
                 val deadlineAt = if (budgetMs > 0L)
                     com.ribbon.gateway.core.TimeSource.millis() + budgetMs else Long.MAX_VALUE
+                // 全局选号策略：路由组优先；无组时稳定优先=FAILOVER+粘性，
+                // 额度优先=FAILOVER 不粘，轮询=ROUND_ROBIN 不粘。
+                val globalId = com.ribbon.gateway.store.AccountStore.normalizeStrategyId(
+                    com.ribbon.gateway.data.StrategyPrefs.strategyId)
+                val effectiveStrategy = resolution.group?.strategy ?: when (globalId) {
+                    com.ribbon.gateway.store.AccountStore.STRATEGY_ROTATE ->
+                        com.ribbon.gateway.store.RoutingGroup.Strategy.ROUND_ROBIN
+                    else -> com.ribbon.gateway.store.RoutingGroup.Strategy.FAILOVER
+                }
+                val stickyOn = resolution.group != null ||
+                    globalId == com.ribbon.gateway.store.AccountStore.STRATEGY_STICKY_UNTIL_UNAVAILABLE
+                val pickSession = if (stickyOn) sessionKey else ""
+                val prevSticky = router.stickyOf(pickSession)
 
                 while (attempts < attemptLimit) {
                     if (com.ribbon.gateway.core.TimeSource.millis() >= deadlineAt) {
@@ -319,11 +333,10 @@ class GatewayServer(
                         (it.provider + "/" + it.uid) !in tried
                     }
                     if (remaining.isEmpty()) break
-                    // 策略与计数器 key 来自路由组：组内共用轮询计数器，无组按 FAILOVER
                     var account = router.pick(
                         candidates = remaining,
-                        sessionKey = sessionKey,
-                        strategy = resolution.group?.strategy,
+                        sessionKey = pickSession,
+                        strategy = effectiveStrategy,
                         groupKey = resolution.group?.id.orEmpty(),
                     ) ?: break
                     attempts++
@@ -344,7 +357,7 @@ class GatewayServer(
                                 acquired = true
                                 tried.add(alt.provider + "/" + alt.uid)
                                 // 换号后同步粘性映射，避免会话粘到没发请求的号
-                                router.writeSticky(sessionKey, alt.provider + "/" + alt.uid)
+                                router.writeSticky(pickSession, alt.provider + "/" + alt.uid)
                                 break
                             }
                         }
@@ -507,7 +520,7 @@ class GatewayServer(
                             clearAccountError(account)
                             runtime.hitAccount(account.uid, account.provider)
                             // 成功号写回粘性：并发闸门换号后以实际发请求的号为准
-                            router.writeSticky(sessionKey, account.provider + "/" + account.uid)
+                            router.writeSticky(pickSession, account.provider + "/" + account.uid)
                         } else if (kind != null &&
                             kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone
                         ) {
@@ -583,14 +596,14 @@ class GatewayServer(
                 val finalOutcome = lastOutcome
                 if (finalOutcome == null) {
                     // 没发出去任何请求：恢复原粘性映射再报错
-                    router.writeSticky(sessionKey, prevSticky)
+                    router.writeSticky(pickSession, prevSticky)
                     writeJson(out, 503, errorJson("no_available_account",
                         "所有账号均不可用（熔断或限流中）"))
                     return
                 }
                 if (finalOutcome.ok || finalOutcome.committed) return
                 // 全部尝试失败且未写客户端：回滚粘性映射，写最终错误
-                router.writeSticky(sessionKey, prevSticky)
+                router.writeSticky(pickSession, prevSticky)
                 val type = finalOutcome.errorKind?.name?.lowercase() ?: when {
                     finalOutcome.httpCode == 501 -> "not_implemented"
                     // 本地闸门/排队失败无 errorKind，按限流语义报
@@ -601,9 +614,11 @@ class GatewayServer(
                 writeJson(out, finalOutcome.httpCode, errorJson(type, finalOutcome.reason))
             }
             path == "/v1/models" && method == "GET" -> {
-                // 汇总 ModelCatalog，输出 OpenAI 兼容的 /v1/models 形状
+                // 汇总 ModelCatalog，输出 OpenAI 兼容的 /v1/models 形状；
+                // 模型页关掉的模型不输出（显式点名请求仍可路由）。
                 val arr = org.json.JSONArray()
                 for (key in com.ribbon.gateway.data.ModelCatalog.allKeys()) {
+                    if (!modelVisible(key)) continue
                     arr.put(JSONObject().put("id", key).put("object", "model"))
                 }
                 writeJson(out, 200, JSONObject().put("object", "list").put("data", arr))
@@ -667,7 +682,8 @@ class GatewayServer(
                 lastErrorKind = kind.name, lastErrorMsg = reason,
             )
             ErrorKind.RateLimited -> latest.copy(
-                rateLimitedUntilMs = now + prefs.rateLimitCooldownMs,
+                rateLimitedUntilMs = (now + prefs.rateLimitCooldownMs)
+                    .coerceAtMost(now + prefs.accountCooldownCapMs),
                 lastErrorKind = kind.name, lastErrorMsg = reason,
             )
             // 单模型限流只冷却该模型

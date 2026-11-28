@@ -3,6 +3,7 @@ package com.ribbon.gateway
 import android.app.Application
 import com.ribbon.gateway.core.RLog
 import java.io.File
+import kotlinx.coroutines.launch
 
 class RibbonApp : Application() {
 
@@ -59,6 +60,7 @@ class RibbonApp : Application() {
                 if (com.ribbon.gateway.data.ApiKeyStore.isNoKey(this)) ""
                 else com.ribbon.gateway.data.ApiKeyStore.get(this)
             },
+            modelVisible = { key -> com.ribbon.gateway.data.ModelPrefs.isVisible(this, key) },
         )
         com.ribbon.gateway.GatewayService.attach(runtime, gateway)
         com.ribbon.gateway.GatewayService.attachSticky(sticky)
@@ -69,6 +71,30 @@ class RibbonApp : Application() {
             com.ribbon.gateway.store.AccountStore.get(this)
                 .startAutoRenew(appScope)
         }.onFailure { RLog.e("App", "启动自动续期失败", it) }
+
+        // 每日自动落盘：到点写汇总并清日志窗口，进程级作用域轮询
+        appScope.launch {
+            while (true) {
+                runCatching {
+                    val ctx = this@RibbonApp
+                    if (com.ribbon.gateway.data.DailyLogPrefs.autoCleanOn(ctx)) {
+                        val cal = java.util.Calendar.getInstance()
+                        val hourNow = cal.get(java.util.Calendar.HOUR_OF_DAY)
+                        val today = com.ribbon.gateway.data.DayKey.today()
+                        if (hourNow >= com.ribbon.gateway.data.DailyLogPrefs.cleanHour(ctx) &&
+                            com.ribbon.gateway.data.DailyLogPrefs.lastCleanDay(ctx) != today
+                        ) {
+                            if (com.ribbon.gateway.data.DailyLogStore.cleanDetail()) {
+                                GatewayService.clearLogs()
+                                com.ribbon.gateway.data.DailyLogPrefs.setLastCleanDay(ctx, today)
+                                RLog.i("DailyLog", "自动落盘完成 $today")
+                            }
+                        }
+                    }
+                }.onFailure { RLog.w("DailyLog", "自动落盘检查失败: ${it.message}") }
+                kotlinx.coroutines.delay(60_000L)
+            }
+        }
 
         // 恢复保活：悬浮窗按上次开关恢复；保活闹钟独立恢复，不依赖悬浮开关
         runCatching {

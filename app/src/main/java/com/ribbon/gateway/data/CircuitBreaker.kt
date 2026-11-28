@@ -26,6 +26,8 @@ class CircuitBreaker(
     private val failureThreshold: Int = 5,
     /** OPEN 状态的冷却时长（毫秒）。 */
     private val openCooldownMs: Long = 60_000L,
+    /** 半开期需要连续成功几次才闭合。 */
+    private val halfOpenSuccesses: Int = 1,
 ) {
     private val state = AtomicReference(BreakerState.CLOSED)
     private val consecutiveFailures = AtomicLong(0)
@@ -33,6 +35,9 @@ class CircuitBreaker(
 
     /** 半开状态下已放行的试探请求数。 */
     private val halfOpenInflight = AtomicInteger(0)
+
+    /** 半开期已连续成功次数。 */
+    private val halfOpenSuccessCount = AtomicInteger(0)
 
     /** 当前状态。 */
     val current: BreakerState get() = state.get()
@@ -54,6 +59,7 @@ class CircuitBreaker(
                     // 冷却到期：CAS 进半开，只有胜出者重置试探计数；随后按半开分支抢槽
                     if (state.compareAndSet(BreakerState.OPEN, BreakerState.HALF_OPEN)) {
                         halfOpenInflight.set(0)
+                        halfOpenSuccessCount.set(0)
                     }
                 }
                 BreakerState.HALF_OPEN -> {
@@ -64,16 +70,25 @@ class CircuitBreaker(
         }
     }
 
-    /** 记录一次成功。释放试探槽位并闭合。 */
+    /** 记录一次成功。半开期累计到目标次数才闭合，否则继续试探。 */
     fun onSuccess() {
         halfOpenInflight.updateAndGet { if (it > 0) it - 1 else 0 }
         consecutiveFailures.set(0)
-        state.set(BreakerState.CLOSED)
+        if (state.get() == BreakerState.HALF_OPEN) {
+            val n = halfOpenSuccessCount.incrementAndGet()
+            if (n >= halfOpenSuccesses.coerceAtLeast(1)) {
+                state.set(BreakerState.CLOSED)
+                halfOpenSuccessCount.set(0)
+            }
+        } else {
+            state.set(BreakerState.CLOSED)
+        }
     }
 
     /** 记录一次失败。释放试探槽位；半开或达到阈值时重新打开。 */
     fun onFailure() {
         halfOpenInflight.updateAndGet { if (it > 0) it - 1 else 0 }
+        halfOpenSuccessCount.set(0)
         val failures = consecutiveFailures.incrementAndGet()
         val s = state.get()
         if (s == BreakerState.HALF_OPEN || failures >= failureThreshold) {
@@ -100,6 +115,7 @@ class Breakers {
             CircuitBreaker(
                 failureThreshold = StrategyPrefs.breakerFailureThreshold,
                 openCooldownMs = StrategyPrefs.breakerOpenMs,
+                halfOpenSuccesses = StrategyPrefs.breakerHalfOpenSuccess,
             )
         }
 

@@ -94,7 +94,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
         StSection(title = "自动落盘") {
             StSwitchRow(
                 title = "每天自动落盘",
-                hint = "到点把当天汇总写进 daily/，写失败不标记完成，下次再试",
+                hint = "到点把当天汇总写进 daily/ 并清空日志窗口与请求记录；写失败不标记完成，下次再试",
                 checked = autoClean,
                 onCheckedChange = { on ->
                     DailyLogPrefs.setAutoClean(ctx, on)
@@ -132,7 +132,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
         // 操作按钮放卡片外面。
         // 放进 StSection 里就是「卡片一圈描边 + 按钮一圈描边」，两层框套在一起。
         StButton(
-            text = "立即落盘汇总",
+            text = "立即落盘并清空日志",
             onClick = { confirmClean = true },
         )
 
@@ -155,7 +155,7 @@ internal fun DailyLogPage(onBack: () -> Unit) {
             }
         }
 
-        StNote("落盘把今天的汇总写进 daily/，已有数字只会取更大值，不会被改小。日志页与请求记录不受影响。")
+        StNote("落盘把今天的汇总写进 daily/，已有数字只会取更大值，不会被改小；随后清空日志窗口与请求记录。")
         Spacer(Modifier.height(StSpace.bottomInset))
     }
 
