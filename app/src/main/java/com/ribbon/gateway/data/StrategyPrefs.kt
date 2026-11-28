@@ -206,7 +206,7 @@ object KeepAlivePrefs {
 
     /** 该渠道是否开启了「续期保活」。 */
     fun isChannelReviveOn(ctx: Context, channelId: String): Boolean =
-        getBool(ctx, channelKey(channelId, "revive"), false)
+        getBool(ctx, channelKey(channelId, "revive"), true)
 
     fun setChannelRevive(ctx: Context, channelId: String, on: Boolean) {
         setBool(ctx, channelKey(channelId, "revive"), on)
