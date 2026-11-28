@@ -597,9 +597,12 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 .find(raw)?.groupValues?.get(1).orEmpty()
         }
         if (token.isEmpty()) return null
-        val uid = "raccoon-" + java.security.MessageDigest.getInstance("SHA-256")
-            .digest(token.toByteArray(Charsets.UTF_8))
-            .take(6).joinToString("") { "%02x".format(it) }
+        // uid 取 JWT sub（与短信登录的 user_id 同源），同一账号两条登录路径不双开
+        val uid = jwtSub(token).ifEmpty {
+            "raccoon-" + java.security.MessageDigest.getInstance("SHA-256")
+                .digest(token.toByteArray(Charsets.UTF_8))
+                .take(6).joinToString("") { "%02x".format(it) }
+        }
         return Account(
             uid = uid,
             provider = id,
@@ -632,6 +635,16 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         )
         JSONObject(json).optLong("exp", 0L) * 1000
     }.getOrDefault(0L)
+
+    /** JWT 的 sub（用户标识）。解析失败返回空串。 */
+    private fun jwtSub(token: String): String = runCatching {
+        val seg = token.split(".")[1]
+        val padded = seg + "=".repeat((4 - seg.length % 4) % 4)
+        val json = String(
+            android.util.Base64.decode(padded, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
+        )
+        JSONObject(json).optString("sub")
+    }.getOrDefault("")
 
     /**
      * 积分余额。
