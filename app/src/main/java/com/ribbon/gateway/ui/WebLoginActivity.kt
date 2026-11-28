@@ -1416,7 +1416,8 @@ class WebLoginActivity : android.app.Activity() {
         if (delivered || cookieDomain.isEmpty()) return
         val cookie = bestCookie(cookieDomain)
         if (cookie.isBlank()) return
-        if (cookieDomainBaseline >= 0 && cookie.length <= cookieDomainBaseline + 8) return
+        // 值变化即候选：会话 cookie 登录后可能同长度换值（匿名→登录态），
+        // 不能只按长度增量判。访客态由渠道校验器（换票试真）兜底拒掉。
         if (!hasLoginHintKey(cookie)) return
         if (cookie == cookieDomainLastSeen) return
         // 连续两轮拿到同一串才算登录完成，避免把访客态的半成品 cookie 交出去

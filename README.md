@@ -11,7 +11,7 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 
 | 问题 | Ribbon 的做法 |
 |---|---|
-| 16 个渠道 16 套登录 | 统一登录入口，登录方式按渠道自动判定 |
+| 15 个渠道 15 套登录 | 统一登录入口，登录方式按渠道自动判定 |
 | 不知道哪个号还有额度 | 额度卡片 + 额度排序，优先用剩得多的 |
 | 某个号限流了要手动换 | 429 / 额度耗尽自动 failover 到下一个号 |
 | 凭据过期了要重登 | 到期前 1 小时自动续期，失败的进续期日志 |
@@ -27,14 +27,14 @@ Ribbon 把这些账号统一收进来，对外只暴露一个 `http://127.0.0.1:
 
 ## 支持的渠道
 
-16 个，按登录方式分组：
+15 个，按登录方式分组：
 
 - **短信登录**：AutoClaw、Loomy、Raccoon
 - **OAuth 授权**：CodeArts、Trae、Qoder、Dumate、MiniMax、QwenOffice、
   Marvis、WorkBuddy、OfficeAce（果办）
-- **Cookie 登录**：Xfyun（讯飞星辰）、Meoo、Magicrew、MonkeyCode
+- **Cookie 登录**：Xfyun（讯飞星辰）、Meoo、Magicrew
 
-**16 个渠道全部是真实登录**，没有网页兜底 —— 每个渠道的 `loginKind`
+**15 个渠道全部是真实登录**，没有网页兜底 —— 每个渠道的 `loginKind`
 与对应协议实现都已对齐。
 
 具体每个渠道的额度 / 签到 / 续期支持情况见 [PROJECT_STATUS.md](./PROJECT_STATUS.md)。

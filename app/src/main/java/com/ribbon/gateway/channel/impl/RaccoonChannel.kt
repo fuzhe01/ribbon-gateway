@@ -63,7 +63,9 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val vendor = "商汤 · 小浣熊"
     override val brandColor = 0xFF8B5CF6
     override val defaultModel = "sensenova-6.0-flash"
-    override val loginKind = Channel.LoginKind.SMS
+    // 网页登录：官网完成滑块+短信后下发 xhx_token cookie，捕获换账号。
+    // 短信直连路径（SmsProtocol）保留给导入工具，界面不走它。
+    override val loginKind = Channel.LoginKind.COOKIE
 
     /** 主域名。 */
     private const val BASE = "https://xiaohuanxiong.com"
@@ -560,7 +562,9 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * 凭据优先取 cookie 里的 `xhx_token`，其次捕获体里的 access_token。
      */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
-        val cookie = raw.substringBefore("---STORAGE---").substringBefore("---REQUESTS---").trim()
+        val cookie = raw.substringBefore("---STORAGE---")
+            .substringBefore("---REQUESTS---")
+            .substringBefore("---COOKIE---").trim()
         val fromCookie = cookieValue(cookie, "xhx_token")
             .ifEmpty { cookieValue(cookie, "raccoon_token") }
         val token = fromCookie.ifEmpty {

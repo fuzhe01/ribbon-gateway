@@ -289,7 +289,6 @@ private fun loginUrlOf(channel: Channel): String {
         "raccoon" -> "https://xiaohuanxiong.com"
         "qodercn" -> "https://qoder.com.cn"
         "magicrew" -> "https://www.letsmagic.cn"
-        "monkeycode" -> "https://monkeycode-ai.com/login"
         "marvis" -> "https://yybadaccess.3g.qq.com"
         "codearts" -> "https://www.huaweicloud.com/codearts"
         "autoclaw-cn" -> "https://autoglm.cn"

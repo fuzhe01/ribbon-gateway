@@ -5,7 +5,7 @@
 ## 规模
 
 - **约 123 个 Kotlin 文件**
-- **16 个渠道全部注册**（见 `channel/ChannelRegistry.kt`）
+- **15 个渠道全部注册**（见 `channel/ChannelRegistry.kt`）
 - 渠道调参模块已整体删除（用户裁决），参数一律裸常量
 
 ## 构建
@@ -36,7 +36,7 @@ channel/           渠道契约（三接口分离）
 ├── ChannelCapabilities.kt 能力标识（集中）
 ├── ErrorClassifier.kt     错误分类（单一入口）
 ├── ChannelRegistry.kt     注册表
-└── impl/                  16 个渠道实现
+└── impl/                  15 个渠道实现
     └── auth/              登录协议（轮询/PKCE/短信/cosy 编码）
 
 core/              基础设施
@@ -79,15 +79,15 @@ ui/                界面
 └── screen/                各页面
 ```
 
-## 渠道登录方式（16 个）
+## 渠道登录方式（15 个）
 
 | 登录方式 | 渠道 |
 |---|---|
 | **SMS** | AutoClaw、Loomy、Raccoon |
 | **OAUTH** | CodeArts、Trae、Qoder、Dumate、MiniMax、QwenOffice、Marvis、WorkBuddy、OfficeAce |
-| **COOKIE** | Xfyun（讯飞星辰）、Meoo、Magicrew、MonkeyCode |
+| **COOKIE** | Xfyun（讯飞星辰）、Meoo、Magicrew |
 
-**16 个渠道全部有真实登录，没有 BROWSER 兜底。**
+**15 个渠道全部有真实登录，没有 BROWSER 兜底。**
 
 真源：旧项目 `ap-aggregator-open`、参考项目 `reference/xdpool`、
 GitHub magpie 渠道仓库。协议以真源为准但分辨好坏（AGENTS 0.3），
@@ -98,11 +98,10 @@ GitHub magpie 渠道仓库。协议以真源为准但分辨好坏（AGENTS 0.3�
 | 渠道 | 限制 | 原因 |
 |---|---|---|
 | Marvis | 续期 | 新端点要 qimei 指纹，无实测结论 |
-| MonkeyCode | 无模型列表端点 | 上游不提供，fetchModels 返回空 |
 
 ## 0→1 重审结论（2026-11-28）
 
-三路审计（核心链路 / 16 渠道 / UI+构建）确认：
+三路审计（核心链路 / 15 渠道 / UI+构建）确认：
 - **可信地基**：net 加密/签名/SSE、数据模型、三接口契约、RLog。
 - **需大修**：GatewayServer（启停/failover/鉴权注入）、AccountPool（原子写）、
   AccountStore（uid 键/写回基底/签到查询分离）、RefreshScheduler（醒来补续）。
