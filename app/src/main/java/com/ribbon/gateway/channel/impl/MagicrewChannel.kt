@@ -358,6 +358,21 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                         if (v.isNotEmpty()) add(v)
                     }
                 }
+                // 友好名进模型目录（label/display_name 优先，无则用 id）
+                val meta = mutableListOf<JSONObject>()
+                for (i in 0 until arr.length()) {
+                    val m = arr.optJSONObject(i) ?: continue
+                    val v = m.optString("value")
+                    if (v.isEmpty()) continue
+                    val label = m.optString("label").ifEmpty { m.optString("display_name") }
+                    if (label.isNotEmpty() && label != v) {
+                        meta.add(JSONObject().put("id", v).put("name", label))
+                    }
+                }
+                if (meta.isNotEmpty()) {
+                    com.ribbon.gateway.data.ModelCatalog.put(
+                        com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
+                }
                 ChannelErrors.clearFor(id, account.uid, ChannelErrors.MODELS)
                 list
             }
