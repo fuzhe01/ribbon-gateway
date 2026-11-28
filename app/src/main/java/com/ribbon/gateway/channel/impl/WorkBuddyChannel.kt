@@ -40,7 +40,6 @@ import org.json.JSONObject
  * 1. **UA 固定**：`CodeBuddyIDE/1.106.1`
  * 2. **X-Domain 头**：`copilot.tencent.com`
  * 3. **JWT 过期时间**：从 access_token 的 payload.exp 读
- * 4. **国内/国际共用端点**，但账号体系独立
  */
 object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     OAuthProtocol {

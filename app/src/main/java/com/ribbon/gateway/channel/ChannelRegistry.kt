@@ -21,7 +21,6 @@ object ChannelRegistry {
     init {
         // 渠道按字母序排列，方便查找。
         // 加新渠道时插到正确位置，不要追加到末尾。
-        register(com.ribbon.gateway.channel.impl.AutoClawChannel)
         register(com.ribbon.gateway.channel.impl.CodeArtsChannel)
         register(com.ribbon.gateway.channel.impl.LoomyChannel)
         register(com.ribbon.gateway.channel.impl.MiniMaxChannel)
@@ -34,7 +33,6 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.QoderCNChannel)
         register(com.ribbon.gateway.channel.impl.MonkeyCodeChannel)
         register(com.ribbon.gateway.channel.impl.ZCodeChannel)
-        register(com.ribbon.gateway.channel.impl.QoderChannel)
         register(com.ribbon.gateway.channel.impl.QwenOfficeChannel)
         register(com.ribbon.gateway.channel.impl.DumateChannel)
         register(com.ribbon.gateway.channel.impl.XfyunChannel)
@@ -42,7 +40,6 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.RaccoonChannel)
         register(com.ribbon.gateway.channel.impl.TraeChannel)
         register(com.ribbon.gateway.channel.impl.WorkBuddyChannel)
-        // 其余渠道待移植：WorkBuddy、TRAE、Loomy、Raccoon、MiniMax、Qoder、LobsterAI、豆包等
         // 加一个渠道 = 在 impl/ 下写 XxxChannel.kt + 在这里加一行，不需要改别处。
     }
 

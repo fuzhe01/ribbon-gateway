@@ -762,23 +762,9 @@ private fun ChannelDetailScreen(
         // 活动任务入口的准入。
         //
         // 主路径看能力标记 supportsActivityAutomation：buddy 在 CodeBuddyClient:31 声明为
-        // region == CN、dumate 在 DumateClient:107 声明为 true，它们靠标记进来。
-        //
-        // 以下四条 id 字面量**必须保留**，删了它们的入口直接消失。
-        // 它们的共同成因：supportsActivityAutomation 为 false，标记指不到它们。
-        //   · raccoon —— RaccoonClient 没有 override，走 Channel.kt 默认值 false。
-        //     注意「grep 不到」不等于「标记为 true」：默认值是 false，未声明就是 false。
-        //   · autoclaw —— AutoClawClient:44 显式声明 false。
-        //   · loomy / xfyun —— 2026-11-25 起这两个标记也从 true 改成 false 了
-        //     （原先它们靠标记进来，后来发现 AutoTaskRunner.execute 只认 buddy/dumate，
-        //     标记为真只会让 tick 静默 continue、不产日志，故改假）。
-        //
-        // **演变记录**：task-62 曾删掉 loomy / xfyun 这两条 —— 当时它们的标记是 true，
-        // 字面量确实冗余。本轮标记改 false 后，字面量从「冗余」转为「必需」，
-        // 与 raccoon / autoclaw 的成因完全一致，所以补回来。
-        // 以后若要再删，先确认该渠道的 supportsActivityAutomation 真为 true。
-        //
-        // 这四条各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
+        // 以下三条 id 字面量必须保留，删了它们的入口直接消失：
+        // 这些渠道的 supportsActivityAutomation 为 false，标记指不到它们。
+        // 它们各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
         if (channelId == "raccoon" || channel?.supportsActivityAutomation == true ||
             channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun") {
             item(key = "activity-tasks-entry") {

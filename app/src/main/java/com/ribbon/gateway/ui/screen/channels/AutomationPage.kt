@@ -26,7 +26,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.channel.impl.AutoClawCNChannel
-import com.ribbon.gateway.channel.impl.AutoClawChannel
 import com.ribbon.gateway.channel.impl.DumateChannel
 import com.ribbon.gateway.channel.impl.LoomyChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
@@ -54,14 +53,14 @@ fun AutomationPage(
                 "buddy" -> "活动任务"
                 "dumate" -> "成长计划"
                 "loomy" -> "积分与邀请"
-                "autoclaw", "autoclaw-cn" -> "一次性任务"
+                "autoclaw-cn" -> "一次性任务"
                 else -> "活动任务"
             },
             subtitle = when (channelId) {
                 "buddy" -> "签到、成长任务、伙伴旅行与抽奖"
                 "dumate" -> "成长计划任务与抽奖"
                 "loomy" -> "兑换码充值、邀请码绑定、新手任务"
-                "autoclaw", "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
+                "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
                 else -> "签到与一次性任务"
             },
             onBack = onBack,
@@ -105,7 +104,7 @@ fun AutomationPage(
                 "raccoon" -> RaccoonAutomation(acc)
                 "xfyun" -> XfyunAutomation(acc)
                 "loomy" -> LoomyAutomation(acc)
-                "autoclaw", "autoclaw-cn" -> AutoClawAutomation(channelId, acc)
+                "autoclaw-cn" -> AutoClawAutomation(channelId, acc)
                 else -> EmptyBlock("该渠道暂无活动任务")
             }
         }
@@ -774,15 +773,14 @@ private fun LoomyAutomation(acc: Account?) {
 }
 
 /**
- * AutoClaw 一次性任务：下载客户端、新手任务奖励。国内版共用协议，按 channelId 取渠道实例。
+ * AutoClaw 一次性任务：下载客户端、新手任务奖励。
  */
 @Composable
 private fun AutoClawAutomation(channelId: String, acc: Account?) {
     val scope = rememberCoroutineScope()
-    val intl = remember { ChannelRegistry.byId("autoclaw") as? AutoClawChannel }
     val cn = remember { ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel }
     var tasks by remember {
-        mutableStateOf<List<AutoClawChannel.TaskItem>>(emptyList())
+        mutableStateOf<List<AutoClawCNChannel.TaskItem>>(emptyList())
     }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
@@ -792,13 +790,11 @@ private fun AutoClawAutomation(channelId: String, acc: Account?) {
         busy = true
         message = "查询中…"
         runCatching {
-            val all = if (channelId == "autoclaw-cn") cn?.fetchTasks(acc) else intl?.fetchTasks(acc)
+            val all = cn?.fetchTasks(acc)
             // 只留非每日任务
             tasks = all.orEmpty().filter { it.type != "daily" }
             message = when {
-                all == null -> "查询失败：" +
-                    (if (channelId == "autoclaw-cn") cn?.lastTaskError.orEmpty()
-                    else intl?.lastTaskError.orEmpty())
+                all == null -> "查询失败：" + cn?.lastTaskError.orEmpty()
                 tasks.isEmpty() -> "这个号没有可显示的一次性任务"
                 else -> tasks.count { it.status != "completed" }.toString() + " 个未完成"
             }
@@ -850,8 +846,7 @@ private fun AutoClawAutomation(channelId: String, acc: Account?) {
                             onClick = {
                                 scope.launch {
                                     busy = true
-                                    val r = if (channelId == "autoclaw-cn") cn?.claimTask(acc, t.id)
-                                    else intl?.claimTask(acc, t.id)
+                                    val r = cn?.claimTask(acc, t.id)
                                     message = when (r) {
                                         is com.ribbon.gateway.channel.CheckinResult.Claimed ->
                                             if (r.credit > 0) "已领取 " + r.credit.toInt() + " 积分"
@@ -877,13 +872,13 @@ private fun AutoClawAutomation(channelId: String, acc: Account?) {
 }
 
 /** 计数型任务标题带进度。 */
-private fun autoClawTaskTitle(task: AutoClawChannel.TaskItem): String =
+private fun autoClawTaskTitle(task: AutoClawCNChannel.TaskItem): String =
     if (task.type == "count" && task.targetCount > 0) {
         task.title + "（" + task.currentCount + "/" + task.targetCount + "）"
     } else task.title
 
 /** 任务副标题：积分 + 状态。 */
-private fun autoClawTaskLine(task: AutoClawChannel.TaskItem): String {
+private fun autoClawTaskLine(task: AutoClawCNChannel.TaskItem): String {
     val pts = if (task.points > 0) task.points.toString() + " 积分 · " else ""
     val state = when {
         task.status == "completed" -> "已领取"

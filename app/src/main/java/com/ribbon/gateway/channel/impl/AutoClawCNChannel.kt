@@ -31,7 +31,7 @@ import com.ribbon.gateway.channel.CreditPackage
 /**
  * AutoClaw 国内（智谱 OpenClaw 国内站）。
  *
- * 与 [AutoClawChannel] 同构，端点和账号体系独立。
+ * 端点与账号体系独立。
  * 端点：`https://autoglm-acceleration-api.zhipuai.cn`
  */
 object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities, SmsProtocol {
@@ -684,7 +684,23 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         }
     }
 
-    // ── 一次性任务（与国际版共用协议）──────────────────────────────
+    // ── 一次性任务 ──────────────────────────────────────────────────
+
+    /** 一次性任务条目。 */
+    data class TaskItem(
+        val id: String,
+        val title: String,
+        val desc: String,
+        val btnText: String,
+        val points: Int,
+        val type: String,
+        val clientTriggered: Boolean,
+        val status: String,
+        val statusDesc: String,
+        val currentCount: Int,
+        val targetCount: Int,
+        val url: String,
+    )
 
     /** 最近一次任务列表调用的失败原因。成功时为空串。 */
     @Volatile
@@ -692,7 +708,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         private set
 
     /** 拉取任务列表（含每日与一次性）。 */
-    suspend fun fetchTasks(account: Account): List<AutoClawChannel.TaskItem>? =
+    suspend fun fetchTasks(account: Account): List<TaskItem>? =
         withContext(Dispatchers.IO) {
             try {
                 val req = Request.Builder()
@@ -725,14 +741,14 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                         lastTaskError = "响应缺少任务数组"
                         return@withContext null
                     }
-                    val out = ArrayList<AutoClawChannel.TaskItem>(arr.length())
+                    val out = ArrayList<TaskItem>(arr.length())
                     for (i in 0 until arr.length()) {
                         val o = arr.optJSONObject(i) ?: continue
                         val tid = o.optString("task_id").ifEmpty { o.optString("id") }
                         if (tid.isEmpty()) continue
                         if (!o.optBoolean("display", true)) continue
                         val meta = o.optJSONObject("metadata")
-                        out.add(AutoClawChannel.TaskItem(
+                        out.add(TaskItem(
                             id = tid,
                             title = o.optString("title").ifEmpty { tid },
                             desc = meta?.optString("task_desc").orEmpty()
