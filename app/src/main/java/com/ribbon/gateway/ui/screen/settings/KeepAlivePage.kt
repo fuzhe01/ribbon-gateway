@@ -148,6 +148,7 @@ private fun KaSwitchGroup(
     snap: KaSnapshot,
     onVersionBump: () -> Unit,
 ) {
+    var intervalDialog by remember { mutableStateOf(false) }
     StSection(title = "保活方式") {
         StSwitchRow(
             title = "隐形保活",
@@ -246,6 +247,14 @@ private fun KaSwitchGroup(
             },
         )
         StRowGap()
+        // 唤醒间隔：ReviveAlarm.ensureScheduled 读同一个键；改后重排闹钟生效
+        StRow(
+            title = "唤醒间隔",
+            hint = "定时唤醒每隔多久跑一次续期与活动任务",
+            value = kaIntervalLabel(com.ribbon.gateway.data.AutoTaskPrefs.intervalMinutes(context)),
+            onClick = { intervalDialog = true },
+        )
+        StRowGap()
         // 开机自启开关：BootReceiver 读同一个键
         StSwitchRow(
             title = "开机自启",
@@ -258,7 +267,42 @@ private fun KaSwitchGroup(
             },
         )
     }
+
+    if (intervalDialog) {
+        val current = com.ribbon.gateway.data.AutoTaskPrefs.intervalMinutes(context)
+        StDialogHost(
+            spec = StDialogSpec.number(
+                title = "唤醒间隔 · 分钟",
+                desc = "定时唤醒的执行间隔。可选 " +
+                    com.ribbon.gateway.data.AutoTaskPrefs.INTERVAL_CHOICES.joinToString(" / ") +
+                    " 分钟；填其他值会回到默认 15 分钟。间隔越短越耗电。",
+                current = current,
+                min = 15,
+                max = 720,
+            ) { v ->
+                intervalDialog = false
+                val allowed = com.ribbon.gateway.data.AutoTaskPrefs.INTERVAL_CHOICES
+                if (allowed.any { it == v }) {
+                    com.ribbon.gateway.data.AutoTaskPrefs.setIntervalMinutes(context, v)
+                    // 已排闹钟时立即按新间隔重排
+                    if (ReviveAlarm.isScheduled(context)) {
+                        runCatching { ReviveAlarm.ensureScheduled(context) }
+                    }
+                    onVersionBump()
+                    stToast(context, "已保存：每 " + v + " 分钟唤醒一次")
+                } else {
+                    stToast(context, "只支持 " + allowed.joinToString(" / ") + " 分钟，未改动")
+                }
+            },
+            onDismiss = { intervalDialog = false },
+        )
+    }
 }
+
+/** 唤醒间隔展示文案：60 分钟以上换算成小时。 */
+private fun kaIntervalLabel(minutes: Int): String =
+    if (minutes >= 60 && minutes % 60 == 0) (minutes / 60).toString() + " 小时"
+    else minutes.toString() + " 分钟"
 
 private fun kaToggleFloating(context: Context, on: Boolean, onVersionBump: () -> Unit) {
     if (!on) {

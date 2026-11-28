@@ -727,17 +727,22 @@ private fun MemberCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(WbTheme.dimens.xxs))
-                // 副标题只放渠道 · 优先级(P) · 权重；原始 model id 与倍率在展开区
+                // 副标题只放渠道 · 优先级(P) · 权重；权重 0 显式标注不参与
                 ChText(
                     text = buildString {
                         append(chName)
                         append(" · P")
                         append(member.priority)
-                        append(" · 权重 ")
-                        append(member.weight)
+                        if (member.weight == 0) {
+                            append(" · 不参与分配")
+                        } else {
+                            append(" · 权重 ")
+                            append(member.weight)
+                        }
                     },
                     style = WbTheme.type.micro,
-                    color = WbTheme.colors.textTertiary,
+                    color = if (member.weight == 0) WbTheme.colors.warn
+                    else WbTheme.colors.textTertiary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

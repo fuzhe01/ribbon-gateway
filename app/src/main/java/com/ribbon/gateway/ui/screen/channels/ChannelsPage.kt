@@ -815,6 +815,7 @@ private fun ChannelDetailScreen(
                         onOpen = { onOpenAccount(acc.uid) },
                         onToggle = { checked ->
                             store.pool.put(acc.copy(enabled = checked))
+                            if (checked) store.armAutoRenew(acc.copy(enabled = true), queryCredits = false)
                             accounts = store.snapshot()
                         },
                         onUnblock = {

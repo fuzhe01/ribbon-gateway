@@ -107,6 +107,8 @@ class LogsPage : WbPage {
 
         var filter by remember { mutableIntStateOf(UiPrefs.getInt(ctx, UiPrefs.KEY_LOG_FILTER, 0)) }
         var level by remember { mutableStateOf(LogLevel.ALL) }
+        // 搜索词：请求页与原始页共用，持久化到 UiPrefs
+        var search by remember { mutableStateOf(UiPrefs.logSearch(ctx)) }
 
         var snap by remember { mutableStateOf(readSnapshot(ctx, store, showRaw, filter, level)) }
         var confirmClear by remember { mutableStateOf(false) }
@@ -171,6 +173,14 @@ class LogsPage : WbPage {
                     text = "取自每日汇总 · 明细每天清空，统计永久保留",
                 )
             } else if (showRaw) {
+                LogSearchField(
+                    tokens = tokens,
+                    value = search,
+                    onValueChange = {
+                        search = it
+                        UiPrefs.setLogSearch(ctx, it)
+                    },
+                )
                 LevelChips(tokens = tokens, selected = level, onSelect = { level = it })
                 // 筛选非「全部」时说明估算性质：历史无标记行按文案估级，可能归错档，
                 // 让用户知道「筛没了」不等于「日志丢了」（用户反馈"凭空消失"的路径④）。
@@ -181,6 +191,14 @@ class LogsPage : WbPage {
                     )
                 }
             } else {
+                LogSearchField(
+                    tokens = tokens,
+                    value = search,
+                    onValueChange = {
+                        search = it
+                        UiPrefs.setLogSearch(ctx, it)
+                    },
+                )
                 ScopeLine(
                     tokens = tokens,
                     text = (if (filter == 0) "成功与失败各保留最近 " + snap.windowCap +
@@ -215,12 +233,28 @@ class LogsPage : WbPage {
                         )
                     }
                 } else if (showRaw) {
-                    RawLogList(tokens = tokens, lines = snap.raw)
+                    val q = search.trim()
+                    RawLogList(
+                        tokens = tokens,
+                        lines = if (q.isEmpty()) snap.raw
+                        else snap.raw.filter { it.contains(q, ignoreCase = true) },
+                        searching = q.isNotEmpty(),
+                    )
                 } else {
+                    val q = search.trim()
                     RequestList(
                         tokens = tokens,
-                        records = snap.visible,
+                        records = if (q.isEmpty()) snap.visible
+                        else snap.visible.filter { r ->
+                            r.model.contains(q, ignoreCase = true) ||
+                                r.provider.contains(q, ignoreCase = true) ||
+                                r.account.contains(q, ignoreCase = true) ||
+                                r.error.contains(q, ignoreCase = true) ||
+                                r.detail.contains(q, ignoreCase = true) ||
+                                r.groupName.contains(q, ignoreCase = true)
+                        },
                         filter = filter,
+                        searching = q.isNotEmpty(),
                         isExpanded = { expandedRef.contains(it) },
                         onToggleExpand = { rec ->
                             val next = Collections.newSetFromMap(
@@ -550,6 +584,7 @@ private fun RequestList(
     tokens: LogTokens,
     records: List<RequestRecord>,
     filter: Int,
+    searching: Boolean = false,
     isExpanded: (RequestRecord) -> Boolean,
     onToggleExpand: (RequestRecord) -> Unit,
     onOpenDetail: (RequestRecord) -> Unit,
@@ -569,12 +604,17 @@ private fun RequestList(
         if (records.isEmpty()) {
             item {
                 WbEmpty(
-                    title = when (filter) {
-                        1 -> "没有成功的请求"
-                        2 -> "没有失败的请求"
+                    title = when {
+                        searching -> "没有匹配的请求"
+                        filter == 1 -> "没有成功的请求"
+                        filter == 2 -> "没有失败的请求"
                         else -> "还没有请求"
                     },
-                    hint = if (filter == 0) "启动网关后，客户端每次调用都会记录在这里" else null,
+                    hint = when {
+                        searching -> "换个关键词，或清空搜索框看全部"
+                        filter == 0 -> "启动网关后，客户端每次调用都会记录在这里"
+                        else -> null
+                    },
                 )
             }
         } else {
@@ -756,10 +796,49 @@ private fun ExpandedRaw(tokens: LogTokens, rec: RequestRecord) {
     }
 }
 
+/** 日志搜索输入框：请求页与原始页共用，词持久化在 UiPrefs。 */
 @Composable
-private fun RawLogList(tokens: LogTokens, lines: List<String>) {
+private fun LogSearchField(
+    tokens: LogTokens,
+    value: String,
+    onValueChange: (String) -> Unit,
+) {
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = tokens.pageMargin)
+            .padding(bottom = tokens.gapXs)
+            .clip(RoundedCornerShape(tokens.radiusCard))
+            .background(tokens.surface)
+            .border(1.dp, tokens.divider, RoundedCornerShape(tokens.radiusCard))
+            .padding(horizontal = tokens.gapSm, vertical = tokens.gapXs),
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = "搜索模型 / 渠道 / 账号 / 错误…",
+                style = TextStyle(fontSize = tokens.textCaption, color = tokens.textTertiary),
+                maxLines = 1,
+            )
+        }
+        androidx.compose.foundation.text.BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            textStyle = TextStyle(fontSize = tokens.textCaption, color = tokens.textPrimary),
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(tokens.accent),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+private fun RawLogList(tokens: LogTokens, lines: List<String>, searching: Boolean = false) {
     if (lines.isEmpty()) {
-        WbEmpty(title = "暂无日志", hint = "网关运行时的日志会实时出现在这里")
+        WbEmpty(
+            title = if (searching) "没有匹配的日志" else "暂无日志",
+            hint = if (searching) "换个关键词，或清空搜索框看全部"
+            else "网关运行时的日志会实时出现在这里",
+        )
         return
     }
     val state = rememberLazyListState()

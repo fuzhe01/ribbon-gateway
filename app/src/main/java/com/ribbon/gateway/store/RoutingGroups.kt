@@ -119,7 +119,10 @@ class RoutingGroupStore(private val file: File) {
             groups.values.forEach { arr.put(it.toJson()) }
             val tmp = File(file.parentFile, "${file.name}.tmp")
             tmp.writeText(arr.toString(2), Charsets.UTF_8)
-            tmp.renameTo(file)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
         }.onFailure {
             com.ribbon.gateway.core.RLog.e("Groups", "路由组保存失败: ${it.message}")
         }

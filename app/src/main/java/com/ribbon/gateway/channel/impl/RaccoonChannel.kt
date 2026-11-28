@@ -62,7 +62,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val displayName = "Raccoon"
     override val vendor = "商汤 · 小浣熊"
     override val brandColor = 0xFF8B5CF6
-    override val defaultModel = "sensenova-6.0-flash"
+    override val defaultModel = "sn-sensenova-6-8-flash"
     // 网页登录：官网完成滑块+短信后下发 xhx_token cookie，捕获换账号。
     // 短信直连路径（SmsProtocol）保留给导入工具，界面不走它。
     override val loginKind = Channel.LoginKind.COOKIE
@@ -485,7 +485,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             if (root.optInt("code", -1) != 0) return@withContext emptyList<String>()
             val cats = root.optJSONObject("data")?.optJSONArray("categories")
                 ?: return@withContext emptyList<String>()
-            buildList {
+            val meta = mutableListOf<JSONObject>()
+            val ids = buildList {
                 for (i in 0 until cats.length()) {
                     val c = cats.optJSONObject(i) ?: continue
                     if (c.optString("type") != "chat") continue
@@ -494,10 +495,39 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                         val m = models.optJSONObject(j) ?: continue
                         if (!m.optBoolean("visible", true)) continue
                         val mid = m.optString("name")
-                        if (mid.isNotEmpty()) add(mid)
+                        if (mid.isEmpty()) continue
+                        add(mid)
+                        // 友好名与倍率进模型目录
+                        val o = JSONObject().put("id", mid)
+                            .put("name", m.optString("description").ifEmpty {
+                                m.optString("display_name").ifEmpty { mid }
+                            })
+                        val eff = m.optDouble("billing_effective_multiplier", Double.NaN)
+                        val base = m.optDouble("billing_multiplier", Double.NaN)
+                        if (!eff.isNaN()) {
+                            val rate = when {
+                                eff == 0.0 -> "x0"
+                                !base.isNaN() && base > eff -> "x$base→x$eff"
+                                else -> "x$eff"
+                            }
+                            o.put("credits", rate)
+                            if (eff == 0.0) o.put("free", true)
+                        }
+                        m.optJSONObject("params")?.let { p ->
+                            p.optInt("context_window", 0).takeIf { it > 0 }
+                                ?.let { o.put("max_input_tokens", it) }
+                            p.optInt("max_tokens", 0).takeIf { it > 0 }
+                                ?.let { o.put("max_output_tokens", it) }
+                        }
+                        meta.add(o)
                     }
                 }
             }
+            if (meta.isNotEmpty()) {
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
+            }
+            ids
         } catch (e: Exception) {
             RLog.e("Raccoon", "拉取模型表失败", e)
             emptyList()
@@ -512,9 +542,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * 响应 {code:0, data:{access_token|token, refresh_token}}；token 未过期时 access_token 不变、refresh_token 换新。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
-        // 续期值优先级：raccoon_refresh_token 键 → 首段 cookie 的值 → accessToken
+        // 续期值优先级：raccoon_refresh_token 键 → xhx_token 键 → accessToken。
+        // 首段 cookie 可能是 registration_source=web 一类非凭据键，不能当续期值。
         val fromCookie = cookieValue(account.refreshToken, "raccoon_refresh_token")
-            .ifEmpty { account.refreshToken.substringBefore(';').substringAfter('=', "") }
+            .ifEmpty { cookieValue(account.refreshToken, "xhx_token") }
         val refreshValue = fromCookie.ifEmpty { account.accessToken }
         if (refreshValue.isEmpty()) return@withContext null
 

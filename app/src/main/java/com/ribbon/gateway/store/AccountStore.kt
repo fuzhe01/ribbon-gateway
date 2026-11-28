@@ -237,10 +237,11 @@ class AccountStore(
         refreshCredits(acc, silent = background, onDone = onDone)
     }
 
-    /** 启用/停用某渠道的所有账号。 */
+    /** 启用/停用某渠道的所有账号。启用时补挂自动续期。 */
     fun setProviderEnabled(provider: String, enabled: Boolean) {
         pool.byProvider(provider).forEach { acc ->
             pool.put(acc.copy(enabled = enabled))
+            if (enabled) armAutoRenew(acc.copy(enabled = true), queryCredits = false)
         }
     }
 

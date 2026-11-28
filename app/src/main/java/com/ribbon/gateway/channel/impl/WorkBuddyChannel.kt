@@ -403,6 +403,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
      */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         val ids = LinkedHashSet<String>()
+        val meta = LinkedHashMap<String, JSONObject>()
         for (path in listOf("/console/enterprises/personal/models", "/v3/config")) {
             val data = modelData(account, BASE + path) ?: continue
             val metaIds = LinkedHashSet<String>()
@@ -410,7 +411,23 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 for (i in 0 until arr.length()) {
                     val m = arr.optJSONObject(i) ?: continue
                     val id = m.optString("id")
-                    if (id.isNotEmpty() && !hiddenModel(id, m)) metaIds.add(id)
+                    if (id.isEmpty() || hiddenModel(id, m)) continue
+                    metaIds.add(id)
+                    // 友好名与倍率进模型目录
+                    val o = JSONObject().put("id", id)
+                        .put("name", m.optString("name").ifEmpty { id })
+                    val rate = m.optString("credits")
+                    if (rate.isNotEmpty()) {
+                        o.put("credits", if (rate.startsWith("x")) rate else "x$rate")
+                        if (rate == "0" || rate == "x0" || rate == "免费") o.put("free", true)
+                    }
+                    m.optInt("maxInputTokens", 0).takeIf { it > 0 }
+                        ?.let { o.put("max_input_tokens", it) }
+                    m.optInt("maxOutputTokens", 0).takeIf { it > 0 }
+                        ?.let { o.put("max_output_tokens", it) }
+                    if (m.optBoolean("supportsToolCall", false)) o.put("supports_tools", true)
+                    if (m.optBoolean("supportsReasoning", false)) o.put("supports_reasoning", true)
+                    meta.putIfAbsent(id, o)
                 }
             }
             data.optJSONArray("agents")?.let { agents ->
@@ -432,6 +449,10 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 }
             }
             ids.addAll(metaIds)
+        }
+        if (meta.isNotEmpty()) {
+            com.ribbon.gateway.data.ModelCatalog.put(
+                com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta.values.toList())
         }
         ids.toList()
     }

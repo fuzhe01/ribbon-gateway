@@ -640,12 +640,12 @@ private fun ModelCard(
                             modifier = Modifier.padding(top = tokens.gapXs),
                         )
                     }
-                    // 探测结论徽章：只在有明确结论时显示，UNKNOWN/UNCLASSIFIED 不占位
+                    // 探测结论徽章：可用/失败都显示，UNKNOWN/UNCLASSIFIED 不占位
                     val badge = when (probe?.state) {
+                        ModelProbe.State.OK -> "可用" to WbBadgeTone.Ok
                         ModelProbe.State.NO_ACCESS -> "未开通" to WbBadgeTone.Bad
                         ModelProbe.State.QUOTA -> "欠费" to WbBadgeTone.Bad
                         ModelProbe.State.RATE_LIMITED -> "限流" to WbBadgeTone.Warn
-                        ModelProbe.State.OK -> null
                         else -> null
                     }
                     if (badge != null) {

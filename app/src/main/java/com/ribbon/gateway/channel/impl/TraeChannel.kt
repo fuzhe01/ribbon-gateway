@@ -102,7 +102,8 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** 系统类型，进 X-System-Type。 */
     private const val SYSTEM_TYPE = "macOS"
 
-    private const val FUNCTION = "solo_work_lite"
+    /** 模型列表未拉取时的 function 兜底（上游当前主力分组）。 */
+    private const val FUNCTION = "solo_coder"
 
     // ── 各端点路径 ──────────────────────────────────────────────────
 
@@ -404,6 +405,12 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
+        // function 映射缓存为空（重启后直接对话）时补拉一次，避免错分组被 4001 拒
+        val model0 = body.optString("model").substringBefore("__").ifBlank { defaultModel }
+        if (body.optString("function").isEmpty() &&
+            !modelFunction.containsKey(account.uid + "/" + model0)) {
+            runCatching { fetchModels(account) }
+        }
         val soloBody = transformBody(body, account)
         val raw = soloBody.toString().toByteArray(Charsets.UTF_8)
         val req = Request.Builder()

@@ -346,7 +346,11 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             val o = JSONObject()
                 .put("id", mid)
                 .put("name", if (current) name else "$name · 按套餐可用")
-            val rate = m.optDouble("point_multiplier", m.optDouble("pointMultiplier", -1.0))
+            // point_multiplier 上游是 "x2.0" 字符串形态，剥前缀转数字
+            val rateRaw = m.optString("point_multiplier")
+                .ifEmpty { m.optString("pointMultiplier") }
+                .trim().removePrefix("x").removePrefix("X")
+            val rate = rateRaw.toDoubleOrNull() ?: -1.0
             if (rate > 0) {
                 o.put("credits", if (rate == Math.floor(rate)) "x" + rate.toLong() else "x$rate")
             }
