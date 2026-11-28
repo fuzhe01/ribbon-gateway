@@ -1997,12 +1997,6 @@ class WebLoginActivity : android.app.Activity() {
                 "openapi.qoder.com.cn", "account.aliyun.com", "www.aliyun.com",
                 "aliyun.com", "signin.aliyun.com",
             ),
-            // AutoClaw 国内站后端在 zhipuai.cn
-            "autoglm.cn" to listOf(
-                "autoglm.cn", "www.autoglm.cn",
-                "autoglm-acceleration-api.zhipuai.cn", "open.bigmodel.cn",
-                "bigmodel.cn", "zhipuai.cn",
-            ),
             // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
             "xiaohuanxiong.com" to listOf(
                 "xiaohuanxiong.com", "www.xiaohuanxiong.com", "api.xiaohuanxiong.com",

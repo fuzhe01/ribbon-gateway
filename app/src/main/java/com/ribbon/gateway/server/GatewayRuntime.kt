@@ -229,9 +229,11 @@ class GatewayRuntime {
         while (logs.size > MAX_LOGS) logs.pollLast()
     }
 
-    /** 清空日志。 */
+    /** 清空日志与请求记录（成功/失败两条环形缓冲）。 */
     fun clearLogs() {
         logs.clear()
+        records.clear()
+        failedRecords.clear()
     }
 }
 

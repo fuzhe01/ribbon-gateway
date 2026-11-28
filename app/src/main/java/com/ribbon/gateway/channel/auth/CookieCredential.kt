@@ -48,7 +48,6 @@ object CookieCredential {
         "qodercn" to "https://qoder.com.cn",
         "magicrew" to "https://www.letsmagic.cn",
         "codearts" to "https://www.huaweicloud.com",
-        "autoclaw-cn" to "https://autoglm.cn",
         "minimax" to "https://www.minimaxi.com",
         "dumate" to "https://console.bce.baidu.com",
         "xfyun" to "https://agent.xfyun.cn",
