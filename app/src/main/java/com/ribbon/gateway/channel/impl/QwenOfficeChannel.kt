@@ -580,6 +580,30 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                     if (key.isNotEmpty()) add(key)
                 }
             }
+            // 元数据写目录：友好名 / 倍率 / 上下文 / 图片与推理能力
+            val meta = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val key = m.optString("key")
+                if (key.isEmpty()) continue
+                val o = JSONObject().put("id", key)
+                    .put("name", m.optString("display_name").ifEmpty { key })
+                val factor = m.optDouble("price_factor", Double.NaN)
+                if (!factor.isNaN() && factor >= 0) {
+                    o.put("credits", if (factor == Math.floor(factor))
+                        "x" + factor.toLong() else "x$factor")
+                }
+                if (m.optBoolean("is_free", false)) o.put("free", true)
+                m.optInt("max_input_tokens", 0).takeIf { it > 0 }
+                    ?.let { o.put("max_input_tokens", it) }
+                if (m.optBoolean("is_vl", false)) o.put("supports_images", true)
+                if (m.optBoolean("is_reasoning", false)) o.put("supports_reasoning", true)
+                meta.add(o)
+            }
+            if (meta.isNotEmpty()) {
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
+            }
             ChannelErrors.clearFor(id, account.uid, ChannelErrors.MODELS)
             list
         } catch (e: Exception) {
