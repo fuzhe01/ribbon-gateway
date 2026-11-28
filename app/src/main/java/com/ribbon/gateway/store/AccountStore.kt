@@ -112,6 +112,9 @@ class AccountStore(
             com.ribbon.gateway.channel.impl.OfficeAceChannel -> runCatching {
                 kotlinx.coroutines.runBlocking { ch.checkinStatus(acc) }
             }.getOrNull()
+            com.ribbon.gateway.channel.impl.QoderCNChannel -> runCatching {
+                kotlinx.coroutines.runBlocking { ch.checkinStatus(acc) }
+            }.getOrNull()
             else -> null
         } ?: return
         val latest = pool.get(acc.provider, acc.uid) ?: acc

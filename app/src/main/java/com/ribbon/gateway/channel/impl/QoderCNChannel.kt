@@ -766,6 +766,31 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         return null
     }
 
+    /** 只读签到状态：GET campaigns 判 CLAIMED/BLOCKED，不 POST claim。 */
+    suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+        withContext(Dispatchers.IO) {
+            val root = fetchCampaigns(account) ?: return@withContext null
+            val arr = campaignArray(root) ?: return@withContext null
+            val now = TimeSource.millis()
+            var claimed = false
+            var hasActivity = false
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONObject(i) ?: continue
+                if (c.optString("actionType") != "CLAIM_BENEFIT") continue
+                hasActivity = true
+                when (c.optString("claimStatus")) {
+                    "CLAIMED" -> claimed = true
+                    "BLOCKED" -> if (c.optString("failureCode") == "SAME_PERSON_ALREADY_CLAIMED") claimed = true
+                }
+            }
+            if (!hasActivity && claimableCampaign(root) == null) {
+                return@withContext com.ribbon.gateway.store.CheckinStatus(
+                    active = false, todayCheckedIn = false, atMs = now)
+            }
+            com.ribbon.gateway.store.CheckinStatus(
+                active = true, todayCheckedIn = claimed, atMs = now)
+        }
+
     override suspend fun checkin(account: Account): CheckinResult = withContext(Dispatchers.IO) {
         val root = fetchCampaigns(account)
             ?: return@withContext CheckinResult.Failed(
