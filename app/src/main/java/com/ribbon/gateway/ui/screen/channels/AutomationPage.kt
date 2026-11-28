@@ -22,7 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.ChannelRegistry
+import com.ribbon.gateway.channel.impl.AutoClawCNChannel
+import com.ribbon.gateway.channel.impl.AutoClawChannel
 import com.ribbon.gateway.channel.impl.DumateChannel
+import com.ribbon.gateway.channel.impl.LoomyChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
 import com.ribbon.gateway.channel.impl.XfyunChannel
@@ -44,11 +47,15 @@ fun AutomationPage(
             title = when (channelId) {
                 "buddy" -> "活动任务"
                 "dumate" -> "成长计划"
+                "loomy" -> "积分与邀请"
+                "autoclaw", "autoclaw-cn" -> "一次性任务"
                 else -> "活动任务"
             },
             subtitle = when (channelId) {
                 "buddy" -> "签到、成长任务、伙伴旅行与抽奖"
                 "dumate" -> "成长计划任务与抽奖"
+                "loomy" -> "兑换码充值、邀请码绑定、新手任务"
+                "autoclaw", "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
                 else -> "签到与一次性任务"
             },
             onBack = onBack,
@@ -60,6 +67,8 @@ fun AutomationPage(
             "dumate" -> DumateAutomation(accounts)
             "raccoon" -> RaccoonAutomation(accounts)
             "xfyun" -> XfyunAutomation(accounts)
+            "loomy" -> LoomyAutomation(accounts)
+            "autoclaw", "autoclaw-cn" -> AutoClawAutomation(channelId, accounts)
             else -> EmptyBlock("该渠道暂无活动任务")
         }
     }
@@ -466,4 +475,383 @@ private fun XfyunAutomation(accounts: List<Account>) {
             }
         }
     }
+}
+
+/**
+ * Loomy 积分与邀请：兑换码充值、邀请码绑定、新手任务。
+ * UI 参照旧项目 LoomyRedeemPage.kt:235-361。
+ */
+@Composable
+private fun LoomyAutomation(accounts: List<Account>) {
+    val scope = rememberCoroutineScope()
+    val ch = remember { ChannelRegistry.byId("loomy") as? LoomyChannel }
+    var codeInput by remember { mutableStateOf("") }
+    var inviteInput by remember { mutableStateOf("") }
+    var balance by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
+    var activation by remember { mutableStateOf<org.json.JSONObject?>(null) }
+    var invites by remember {
+        mutableStateOf<List<Triple<String, Int, Int>>>(emptyList())
+    }
+    var tasks by remember { mutableStateOf<LoomyChannel.TaskState?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var loaded by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+
+    val acc = accounts.firstOrNull()
+
+    suspend fun reload() {
+        if (ch == null || acc == null) return
+        busy = true
+        message = "查询中…"
+        balance = ch.pointsBalance(acc)
+        activation = ch.activationStatus(acc)
+        invites = ch.invitationCodes(acc)
+        tasks = ch.fetchTasks(acc)
+        loaded = true
+        message = if (balance == null && activation == null && tasks == null) {
+            "读取失败：网络不通或登录已失效，请重新登录后再试"
+        } else ""
+        busy = false
+    }
+
+    LaunchedEffect(acc) { reload() }
+
+    if (acc == null) {
+        EmptyBlock("该渠道没有账号，请先登录")
+        return
+    }
+
+    val applied = activation?.optString("appliedInvitationCode").orEmpty()
+    val activated = activation?.optBoolean("activated", false) == true
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(WbTheme.dimens.md),
+        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+    ) {
+        item {
+            ChCard {
+                ChText(text = "兑换码", weight = FontWeight.SemiBold)
+                Spacer(Modifier.height(WbTheme.dimens.xs))
+                ChTextField(
+                    value = codeInput,
+                    onValueChange = { codeInput = it.uppercase() },
+                    hint = "LMY-XXXX-XXXX-XXXX-XXXX",
+                )
+                Spacer(Modifier.height(WbTheme.dimens.sm))
+                ChTextButton(
+                    text = "兑换到此账号",
+                    tone = ChTone.ACCENT,
+                    enabled = !busy,
+                    bold = true,
+                    onClick = {
+                        val code = codeInput.trim().uppercase()
+                        if (code.isEmpty()) {
+                            message = "请先填写兑换码"
+                        } else {
+                            scope.launch {
+                                busy = true
+                                message = "正在兑换…"
+                                val r = ch?.redeemCode(acc, code)
+                                message = when {
+                                    r == null -> "兑换失败"
+                                    r.ok -> "兑换成功 +" + r.points +
+                                        (if (r.balance > 0) "，余额 " + r.balance else "") +
+                                        (if (r.sender.isNotEmpty()) " · " + r.sender else "")
+                                    else -> r.message
+                                }
+                                busy = false
+                                if (r?.ok == true) reload()
+                            }
+                        }
+                    },
+                )
+            }
+        }
+        item {
+            ChCard {
+                ChText(text = "绑定邀请码", weight = FontWeight.SemiBold)
+                ChText(
+                    text = when {
+                        applied.isNotEmpty() -> "已绑 $applied"
+                        activation != null -> "未绑邀请码"
+                        else -> "绑定状态未知"
+                    },
+                    style = WbTheme.type.caption,
+                    color = WbTheme.colors.textSecondary,
+                )
+                if (!activated && applied.isEmpty()) {
+                    Spacer(Modifier.height(WbTheme.dimens.xs))
+                    ChTextField(
+                        value = inviteInput,
+                        onValueChange = { inviteInput = it.uppercase() },
+                        hint = "6 位邀请码，如 C6FFXV",
+                    )
+                    Spacer(Modifier.height(WbTheme.dimens.sm))
+                    ChTextButton(
+                        text = "绑定邀请码",
+                        enabled = !busy,
+                        onClick = {
+                            val code = inviteInput.trim().uppercase()
+                            if (code.isEmpty()) {
+                                message = "请先填写要绑定的邀请码"
+                            } else {
+                                scope.launch {
+                                    busy = true
+                                    message = "正在绑定…"
+                                    val r = ch?.activateWithCode(acc, code)
+                                    message = when {
+                                        r == null -> "绑定失败"
+                                        r.ok -> buildString {
+                                            append(r.message)
+                                            if (r.appliedCode.isNotEmpty()) append("：${r.appliedCode}")
+                                            if (r.balance > 0) append("，余额 ${r.balance}")
+                                        }
+                                        else -> r.message
+                                    }
+                                    busy = false
+                                    if (r?.ok == true) reload()
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        item {
+            ChCard {
+                ChText(text = "积分余额", weight = FontWeight.SemiBold)
+                ChText(
+                    text = if (balance != null && balance!!.first >= 0) {
+                        buildString {
+                            append("可用 ${balance!!.first}")
+                            if (balance!!.second >= 0) append(" · 永久 ${balance!!.second}")
+                            if (balance!!.third >= 0) append(" · 今日 ${balance!!.third}")
+                        }
+                    } else {
+                        "没查到积分余额"
+                    },
+                    style = WbTheme.type.caption,
+                    color = WbTheme.colors.textSecondary,
+                    maxLines = 2,
+                )
+                invites.forEach { invite ->
+                    val exhausted = invite.second >= invite.third && invite.third > 0
+                    ChText(
+                        text = "邀请码 ${invite.first} · ${invite.second}/${invite.third}" +
+                            if (exhausted) " · 已用完" else " · 可用",
+                        style = WbTheme.type.micro,
+                        color = if (exhausted) WbTheme.colors.warn
+                        else WbTheme.colors.textSecondary,
+                    )
+                }
+            }
+        }
+        item {
+            ChCard {
+                val st = tasks
+                ChText(
+                    text = when {
+                        !loaded -> "正在读取新手任务…"
+                        st == null -> "新手任务读取失败：" + ch?.lastTaskError.orEmpty()
+                        else -> "新手任务 " + st.doneCount + "/" + st.done.size +
+                            " · 已得 " + st.earned.toInt() + "/" + st.total.toInt()
+                    },
+                    weight = FontWeight.Medium,
+                    maxLines = 2,
+                )
+                if (st != null && !st.allDone) {
+                    Spacer(Modifier.height(WbTheme.dimens.sm))
+                    ChTextButton(
+                        text = "一键完成",
+                        tone = ChTone.ACCENT,
+                        enabled = !busy,
+                        bold = true,
+                        onClick = {
+                            scope.launch {
+                                busy = true
+                                message = "正在补齐新手任务…"
+                                message = ch?.completeAllTasks(acc).orEmpty()
+                                busy = false
+                                reload()
+                            }
+                        },
+                    )
+                }
+            }
+        }
+        items(tasks?.done?.entries?.toList().orEmpty()) { entry ->
+            ChCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        ChText(text = entry.value.first, weight = FontWeight.Medium)
+                        ChText(
+                            text = if (entry.value.second) "已完成" else "未完成",
+                            style = WbTheme.type.caption,
+                            color = if (entry.value.second) WbTheme.colors.ok
+                            else WbTheme.colors.textSecondary,
+                        )
+                    }
+                    if (!entry.value.second) {
+                        ChTextButton(
+                            text = "完成",
+                            enabled = !busy,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    val r = ch?.completeTask(acc, entry.key)
+                                    message = when (r) {
+                                        is com.ribbon.gateway.channel.CheckinResult.Claimed ->
+                                            "任务奖励已到账 +" + r.credit.toInt()
+                                        is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed ->
+                                            "任务已完成过"
+                                        is com.ribbon.gateway.channel.CheckinResult.Failed ->
+                                            "完成失败：" + r.message
+                                        else -> "完成失败"
+                                    }
+                                    busy = false
+                                    reload()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+        if (message.isNotEmpty()) {
+            item {
+                ChCard {
+                    ChText(
+                        text = message,
+                        style = WbTheme.type.caption,
+                        color = WbTheme.colors.accent,
+                        maxLines = 3,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * AutoClaw 一次性任务：下载客户端、新手任务奖励。
+ * UI 参照旧项目 AutoClawTasksPage.kt:48-220；国内版共用协议，按 channelId 取渠道实例。
+ */
+@Composable
+private fun AutoClawAutomation(channelId: String, accounts: List<Account>) {
+    val scope = rememberCoroutineScope()
+    val intl = remember { ChannelRegistry.byId("autoclaw") as? AutoClawChannel }
+    val cn = remember { ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel }
+    var tasks by remember {
+        mutableStateOf<List<AutoClawChannel.TaskItem>>(emptyList())
+    }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+
+    val acc = accounts.firstOrNull()
+
+    suspend fun reload() {
+        if (acc == null) return
+        busy = true
+        message = "查询中…"
+        val all = if (channelId == "autoclaw-cn") cn?.fetchTasks(acc) else intl?.fetchTasks(acc)
+        // 只留非每日任务（旧项目 AutoClawTasksPage.kt:50）
+        tasks = all.orEmpty().filter { it.type != "daily" }
+        message = when {
+            all == null -> "查询失败：" +
+                (if (channelId == "autoclaw-cn") cn?.lastTaskError.orEmpty()
+                else intl?.lastTaskError.orEmpty())
+            tasks.isEmpty() -> "这个号没有可显示的一次性任务"
+            else -> tasks.count { it.status != "completed" }.toString() + " 个未完成"
+        }
+        busy = false
+    }
+
+    LaunchedEffect(acc) { reload() }
+
+    if (acc == null) {
+        EmptyBlock("该渠道没有账号，请先登录")
+        return
+    }
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(WbTheme.dimens.md),
+        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+    ) {
+        item {
+            ChCard {
+                ChText(text = message, weight = FontWeight.Medium, maxLines = 2)
+            }
+        }
+        items(tasks) { t ->
+            val done = t.status == "completed"
+            val claimable = !done && t.clientTriggered
+            ChCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        ChText(
+                            text = autoClawTaskTitle(t),
+                            weight = FontWeight.Medium,
+                        )
+                        ChText(
+                            text = autoClawTaskLine(t),
+                            style = WbTheme.type.caption,
+                            color = if (done) WbTheme.colors.ok
+                            else WbTheme.colors.textSecondary,
+                            maxLines = 2,
+                        )
+                    }
+                    if (claimable) {
+                        ChTextButton(
+                            text = t.btnText.ifEmpty { "领取" },
+                            tone = ChTone.ACCENT,
+                            enabled = !busy,
+                            bold = true,
+                            onClick = {
+                                scope.launch {
+                                    busy = true
+                                    val r = if (channelId == "autoclaw-cn") cn?.claimTask(acc, t.id)
+                                    else intl?.claimTask(acc, t.id)
+                                    message = when (r) {
+                                        is com.ribbon.gateway.channel.CheckinResult.Claimed ->
+                                            if (r.credit > 0) "已领取 " + r.credit.toInt() + " 积分"
+                                            else "已完成"
+                                        is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed ->
+                                            "这个任务之前已经完成了"
+                                        is com.ribbon.gateway.channel.CheckinResult.NotEligible ->
+                                            r.reason
+                                        is com.ribbon.gateway.channel.CheckinResult.Failed ->
+                                            r.message.ifEmpty { "没领到，稍后再试一次" }
+                                        null -> "领取失败"
+                                    }
+                                    busy = false
+                                    reload()
+                                }
+                            },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 计数型任务标题带进度。旧项目 AutoClawTasksPage.kt:205。 */
+private fun autoClawTaskTitle(task: AutoClawChannel.TaskItem): String =
+    if (task.type == "count" && task.targetCount > 0) {
+        task.title + "（" + task.currentCount + "/" + task.targetCount + "）"
+    } else task.title
+
+/** 任务副标题：积分 + 状态。旧项目 AutoClawTasksPage.kt:210。 */
+private fun autoClawTaskLine(task: AutoClawChannel.TaskItem): String {
+    val pts = if (task.points > 0) task.points.toString() + " 积分 · " else ""
+    val state = when {
+        task.status == "completed" -> "已领取"
+        !task.clientTriggered -> "需在客户端完成"
+        task.statusDesc.isNotEmpty() -> task.statusDesc
+        task.desc.isNotEmpty() -> task.desc
+        else -> "可领取"
+    }
+    return pts + state
 }

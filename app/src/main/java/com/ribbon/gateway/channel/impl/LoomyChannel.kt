@@ -76,6 +76,33 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     private val EP_MODELS: String
         get() = ChannelTuning.str(id, ChannelTuning.K_EP_MODELS, "/models")
 
+    /** 新手任务列表路径。旧项目 LoomyClient.kt:444。 */
+    private val EP_TASKS: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASKS, "/onboarding/tasks")
+            .let { if (it.startsWith("/")) it else "/$it" }
+
+    /** 新手任务完成上报路径。旧项目 LoomyClient.kt:448。 */
+    private val EP_TASK_COMPLETE: String
+        get() = ChannelTuning.str(id, ChannelTuning.K_EP_TASK_COMPLETE, "/onboarding/tasks/complete")
+            .let { if (it.startsWith("/")) it else "/$it" }
+
+    /** 兑换码充值路径。旧项目 LoomyClient.kt:613。 */
+    private val EP_REDEEM: String
+        get() = ChannelTuning.str(id, "epRedeem", "/points/redemption-codes/redeem")
+
+    /** 邀请码绑定状态/绑定路径。旧项目 LoomyClient.kt:655/:669。 */
+    private val EP_ACTIVATION: String
+        get() = ChannelTuning.str(id, "epActivation", "/points/activation")
+
+    /** 积分流水查询（含余额字段）。旧项目 LoomyClient.kt:713。 */
+    private val EP_POINTS_RECORDS: String
+        get() = ChannelTuning.str(id, "epPointsRecords",
+            "/points/records?pageNo=1&pageSize=1&recordType=all")
+
+    /** 我的邀请码列表路径。旧项目 LoomyClient.kt:787。 */
+    private val EP_INVITATION_CODES: String
+        get() = ChannelTuning.str(id, "epInvitationCodes", "/invitation-codes")
+
     /** 客户端 UA。 */
     private val UA: String
         get() = ChannelTuning.str(id, ChannelTuning.K_UA, "Loomy|Desktop|Electron|macOS")
@@ -264,6 +291,309 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             emptyList()
         }
     }
+
+    // ── 积分与邀请（旧项目 LoomyClient.kt）────────────────────────────
+
+    /** 业务接口请求头：Accept + token + UA。旧项目 LoomyClient.kt:87-91 bizHeadersWithToken。 */
+    private fun bizHeaders(account: Account): Map<String, String> = mapOf(
+        "Accept" to "application/json",
+        "token" to account.accessToken,
+        "User-Agent" to UA,
+    )
+
+    /** 业务接口写请求头：多一个 Content-Type。旧项目 LoomyClient.kt:614-619/:670-675。 */
+    private fun bizPostHeaders(account: Account): Map<String, String> =
+        bizHeaders(account) + mapOf("Content-Type" to "application/json")
+
+    /** GET 业务接口，返回 data 对象；HTTP/业务码失败返回 null。旧项目 LoomyClient.kt:769 bizCall。 */
+    private fun bizGet(account: Account, path: String): JSONObject? {
+        return try {
+            val req = Request.Builder()
+                .url(BASE + path)
+                .headers(bizHeaders(account).toHeaders())
+                .get()
+                .build()
+            Http.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                    ?: return null
+                if (root.optString("code") != OK_CODE) return null
+                root.optJSONObject("data")
+            }
+        } catch (e: Exception) {
+            RLog.w("Loomy", "业务查询失败 $path: ${e.javaClass.simpleName}")
+            null
+        }
+    }
+
+    /** 数字或数字字符串转 Double，非数字返回 null。旧项目 LoomyClient.kt:850 numOrNull。 */
+    private fun numOrNull(v: Any?): Double? = when (v) {
+        is Number -> v.toDouble().takeIf { it.isFinite() }
+        is String -> v.toDoubleOrNull()?.takeIf { it.isFinite() }
+        else -> null
+    }
+
+    /** 新手任务 key → 中文名。旧项目 LoomyClient.kt:433 TASK_DEFS。 */
+    private val TASK_DEFS = listOf(
+        "first_message" to "首次对话",
+        "pick_skill" to "选择技能",
+        "generate_ppt" to "生成 PPT",
+        "set_schedule" to "设置日程",
+        "install_skill" to "安装技能",
+        "configure_remote" to "配置远程",
+        "create_soul" to "创建人格",
+        "share_soul" to "分享人格",
+    )
+
+    /** 新手任务状态：key → (中文名, 是否完成)。旧项目 LoomyClient.kt:452 TaskState。 */
+    data class TaskState(
+        val done: LinkedHashMap<String, Pair<String, Boolean>>,
+        val earned: Double,
+        val total: Double,
+    ) {
+        val doneCount: Int get() = done.count { it.value.second }
+        val allDone: Boolean get() = done.isNotEmpty() && done.all { it.value.second }
+    }
+
+    /** 拉取新手任务列表。旧项目 LoomyClient.kt:462 fetchTasks。 */
+    suspend fun fetchTasks(account: Account): TaskState? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder()
+                .url(BASE + EP_TASKS)
+                .headers(bizHeaders(account).toHeaders())
+                .get()
+                .build()
+            Http.client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    lastTaskError = "任务列表 HTTP ${resp.code}"
+                    return@withContext null
+                }
+                val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                if (root == null) {
+                    lastTaskError = "响应不是 JSON"
+                    return@withContext null
+                }
+                if (root.optString("code") != OK_CODE) {
+                    lastTaskError = root.optString("desc").ifEmpty { "code=${root.optString("code")}" }
+                    return@withContext null
+                }
+                val d = root.optJSONObject("data") ?: return@withContext null
+                val bag = d.optJSONObject("tasks") ?: return@withContext null
+                val done = LinkedHashMap<String, Pair<String, Boolean>>()
+                for ((key, label) in TASK_DEFS) {
+                    done[key] = label to bag.optBoolean(key, false)
+                }
+                val keys = bag.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    if (TASK_DEFS.any { it.first == k }) continue
+                    done[k] = k to bag.optBoolean(k, false)
+                }
+                lastTaskError = ""
+                TaskState(
+                    done = done,
+                    earned = numOrNull(d.opt("earned")) ?: 0.0,
+                    total = numOrNull(d.opt("total")) ?: 0.0,
+                )
+            }
+        } catch (e: Exception) {
+            lastTaskError = "${e.javaClass.simpleName}: ${e.message.orEmpty()}"
+            null
+        }
+    }
+
+    /** 最近一次任务调用的失败原因。成功时为空串。 */
+    @Volatile
+    var lastTaskError: String = ""
+        private set
+
+    /** 完成单个新手任务。旧项目 LoomyClient.kt:506 completeTask。 */
+    suspend fun completeTask(account: Account, key: String): CheckinResult? =
+        withContext(Dispatchers.IO) {
+            try {
+                val body = JSONObject().put("key", key).toString()
+                val req = Request.Builder()
+                    .url(BASE + EP_TASK_COMPLETE)
+                    .headers(bizPostHeaders(account).toHeaders())
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                Http.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext CheckinResult.Failed("HTTP ${resp.code}")
+                    }
+                    val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                        ?: return@withContext CheckinResult.Failed("响应不是 JSON")
+                    if (root.optString("code") != OK_CODE) {
+                        return@withContext CheckinResult.Failed(
+                            root.optString("desc").ifEmpty { "code=${root.optString("code")}" })
+                    }
+                    val d = root.optJSONObject("data") ?: return@withContext null
+                    if (d.optBoolean("alreadyCompleted", false)) {
+                        return@withContext CheckinResult.AlreadyClaimed
+                    }
+                    val points = numOrNull(d.opt("points")) ?: numOrNull(d.opt("reward")) ?: 0.0
+                    CheckinResult.Claimed(points, "积分")
+                }
+            } catch (e: Exception) {
+                CheckinResult.Failed("${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+            }
+        }
+
+    /** 一键补齐未完成的新手任务，返回结果摘要。旧项目 LoomyClient.kt:535 completeAllTasks。 */
+    suspend fun completeAllTasks(account: Account): String {
+        val st = fetchTasks(account) ?: return "读不到任务列表：" + lastTaskError
+        if (st.allDone) {
+            return "新手任务已全部完成（${st.earned.toInt()}/${st.total.toInt()}）"
+        }
+        var claimed = 0
+        var failed = 0
+        for (key in TASK_DEFS.map { it.first }) {
+            if (st.done[key]?.second == true) continue
+            when (completeTask(account, key)) {
+                is CheckinResult.Claimed -> claimed++
+                is CheckinResult.AlreadyClaimed -> { }
+                else -> failed++
+            }
+        }
+        val after = fetchTasks(account)
+        val doneCount = after?.doneCount ?: st.doneCount
+        val totalCount = (after?.done ?: st.done).size.coerceAtLeast(TASK_DEFS.size)
+        return "任务完成 $doneCount/$totalCount，本轮领取 $claimed，失败 $failed"
+    }
+
+    /** 兑换结果。旧项目 LoomyClient.kt:601 RedeemOutcome。 */
+    data class RedeemOutcome(
+        val ok: Boolean,
+        val points: Int,
+        val balance: Int,
+        val sender: String,
+        val message: String,
+    )
+
+    /** 兑换码充值。旧项目 LoomyClient.kt:609 redeemCode。 */
+    suspend fun redeemCode(account: Account, code: String): RedeemOutcome =
+        withContext(Dispatchers.IO) {
+            val clean = code.trim().uppercase()
+            if (clean.isEmpty()) return@withContext RedeemOutcome(false, 0, 0, "", "兑换码为空")
+            try {
+                val body = JSONObject().put("code", clean).toString()
+                val req = Request.Builder()
+                    .url(BASE + EP_REDEEM)
+                    .headers(bizPostHeaders(account).toHeaders())
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                Http.client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext RedeemOutcome(false, 0, 0, "", "HTTP ${resp.code}")
+                    }
+                    val root = runCatching { JSONObject(text) }.getOrNull()
+                        ?: return@withContext RedeemOutcome(false, 0, 0, "", "响应不是 JSON")
+                    if (root.optString("code") != OK_CODE) {
+                        return@withContext RedeemOutcome(false, 0, 0, "",
+                            root.optString("desc").ifEmpty { "code=${root.optString("code")}" })
+                    }
+                    val d = root.optJSONObject("data")
+                        ?: return@withContext RedeemOutcome(false, 0, 0, "", "响应缺少 data 字段")
+                    val hasRequiredFields =
+                        d.has("points") || d.has("currentBalance") || d.has("senderName")
+                    if (!hasRequiredFields) {
+                        return@withContext RedeemOutcome(false, 0, 0, "", "响应 data 缺少必要字段")
+                    }
+                    RedeemOutcome(
+                        ok = true,
+                        points = numOrNull(d.opt("points"))?.toInt() ?: 0,
+                        balance = numOrNull(d.opt("currentBalance"))?.toInt() ?: 0,
+                        sender = d.optString("senderName"),
+                        message = "兑换成功",
+                    )
+                }
+            } catch (e: Exception) {
+                RedeemOutcome(false, 0, 0, "", "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+            }
+        }
+
+    /** 邀请码绑定状态（activated / appliedInvitationCode）。旧项目 LoomyClient.kt:655 activationStatus。 */
+    suspend fun activationStatus(account: Account): JSONObject? = withContext(Dispatchers.IO) {
+        bizGet(account, EP_ACTIVATION)
+    }
+
+    /** 绑定结果。旧项目 LoomyClient.kt:657 ActivationOutcome。 */
+    data class ActivationOutcome(
+        val ok: Boolean,
+        val alreadyActivated: Boolean,
+        val balance: Int,
+        val appliedCode: String,
+        val message: String,
+    )
+
+    /** 绑定邀请码。旧项目 LoomyClient.kt:665 activateWithCode。 */
+    suspend fun activateWithCode(account: Account, code: String): ActivationOutcome =
+        withContext(Dispatchers.IO) {
+            val clean = code.trim().uppercase()
+            if (clean.isEmpty()) return@withContext ActivationOutcome(false, false, 0, "", "邀请码为空")
+            try {
+                val body = JSONObject().put("inviteCode", clean).toString()
+                val req = Request.Builder()
+                    .url(BASE + EP_ACTIVATION)
+                    .headers(bizPostHeaders(account).toHeaders())
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                Http.client.newCall(req).execute().use { resp ->
+                    val text = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        return@withContext ActivationOutcome(false, false, 0, "", "HTTP ${resp.code}")
+                    }
+                    val root = runCatching { JSONObject(text) }.getOrNull()
+                        ?: return@withContext ActivationOutcome(false, false, 0, "", "响应不是 JSON")
+                    if (root.optString("code") != OK_CODE) {
+                        return@withContext ActivationOutcome(false, false, 0, "",
+                            root.optString("desc").ifEmpty { "code=${root.optString("code")}" })
+                    }
+                    val d = root.optJSONObject("data")
+                        ?: return@withContext ActivationOutcome(false, false, 0, "", "响应缺少 data 字段")
+                    val hasRequiredFields =
+                        d.has("alreadyActivated") || d.has("appliedInvitationCode")
+                    if (!hasRequiredFields) {
+                        return@withContext ActivationOutcome(false, false, 0, "", "响应 data 缺少必要字段")
+                    }
+                    val already = d.optBoolean("alreadyActivated", false)
+                    ActivationOutcome(
+                        ok = true,
+                        alreadyActivated = already,
+                        balance = numOrNull(d.opt("currentBalance"))?.toInt() ?: 0,
+                        appliedCode = d.optString("appliedInvitationCode").orEmpty(),
+                        message = if (already) "该账号已绑定过邀请码" else "邀请码已绑定",
+                    )
+                }
+            } catch (e: Exception) {
+                ActivationOutcome(false, false, 0, "", "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+            }
+        }
+
+    /** 积分余额：可用 / 永久 / 今日，缺失为 -1。旧项目 LoomyClient.kt:712 pointsBalance。 */
+    suspend fun pointsBalance(account: Account): Triple<Int, Int, Int>? =
+        withContext(Dispatchers.IO) {
+            val d = bizGet(account, EP_POINTS_RECORDS) ?: return@withContext null
+            Triple(
+                d.optInt("availableBalance", -1),
+                d.optInt("balance", -1),
+                d.optInt("dailyBalance", -1),
+            )
+        }
+
+    /** 我的邀请码：code / 已用次数 / 上限。旧项目 LoomyClient.kt:786 invitationCodes。 */
+    suspend fun invitationCodes(account: Account): List<Triple<String, Int, Int>> =
+        withContext(Dispatchers.IO) {
+            val d = bizGet(account, EP_INVITATION_CODES) ?: return@withContext emptyList()
+            val arr = d.optJSONArray("list") ?: return@withContext emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val code = o.optString("inviteCode")
+                if (code.isEmpty()) return@mapNotNull null
+                Triple(code, o.optInt("usedCount", 0), o.optInt("maxUses", 0))
+            }
+        }
 
     // ── 短信登录（account.xfinfr.com）──────────────────────────────────
 
