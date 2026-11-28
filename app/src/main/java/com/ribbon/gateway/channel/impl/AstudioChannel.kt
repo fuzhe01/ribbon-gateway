@@ -532,6 +532,7 @@ object AstudioChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val biz = runCatching { codeValue(JSONObject(text).opt("code")) }.getOrDefault(-1)
         return when (biz) {
             CODE_LOGIN_ABNORMAL, CODE_SESSION_INVALID, CODE_SESSION_EXPIRED -> ErrorKind.AuthInvalid
+            // 11200（无有效订单/额度）归 Quota。旧项目 XfyunClient.kt:938、:942。
             CODE_QUOTA -> ErrorKind.Quota
             CODE_PARAM_INVALID -> ErrorKind.ParamError
             else -> ErrorClassifier.classify(httpCode, text)
