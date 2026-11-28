@@ -75,21 +75,37 @@ object ApiKeyStore {
 
 /** 获取本机局域网 IP，读不到返回空串。 */
 object LanAddress {
+    /** 取可被同网设备访问的 IPv4：优先 wlan/rmnet 等真实网卡，跳过 link-local/IPv6/虚拟接口。 */
     fun realIp(): String {
         try {
-            val ifaces = java.net.NetworkInterface.getNetworkInterfaces()
-            if (ifaces == null) return ""
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return ""
+            val candidates = mutableListOf<Pair<Int, String>>()
             while (ifaces.hasMoreElements()) {
                 val nif = ifaces.nextElement()
-                if (!nif.isUp || nif.isLoopback) continue
+                if (!nif.isUp || nif.isLoopback || nif.isVirtual) continue
+                val name = nif.name.lowercase()
+                if (name.startsWith("dummy") || name.startsWith("tun") ||
+                    name.startsWith("tap") || name.startsWith("veth")) continue
+                // 真实网卡优先级：wlan > rmnet/eth > 其他
+                val prio = when {
+                    name.startsWith("wlan") -> 0
+                    name.startsWith("rmnet") || name.startsWith("eth") -> 1
+                    else -> 2
+                }
                 for (addr in nif.interfaceAddresses) {
-                    val ip = addr.address.hostAddress.orEmpty()
-                    if (ip.isNotEmpty() && !ip.startsWith("127.")) return ip
+                    val a = addr.address
+                    if (a !is java.net.Inet4Address) continue
+                    if (a.isLoopbackAddress || a.isLinkLocalAddress || a.isAnyLocalAddress) continue
+                    val ip = a.hostAddress.orEmpty()
+                    if (ip.isEmpty()) continue
+                    //  site-local（192.168/10/172.16-31）最可用，其他公网/CGNAT 次之
+                    val score = if (a.isSiteLocalAddress) prio else prio + 10
+                    candidates.add(score to ip)
                 }
             }
+            return candidates.minByOrNull { it.first }?.second.orEmpty()
         } catch (e: Exception) {
-            // 读不到返回空串，UI 显示「未检测到」
+            return ""
         }
-        return ""
     }
 }
