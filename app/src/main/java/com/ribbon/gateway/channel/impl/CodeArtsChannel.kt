@@ -125,6 +125,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     override val vendor = "华为云"
     override val brandColor = 0xFFC7000B
     override val loginKind = Channel.LoginKind.OAUTH
+    override val defaultModel = "deepseek-v4.1-flash"
 
     /** SNAP 网关域名。参与 SDK-HMAC-SHA256 签名的 canonical request。 */
     private const val SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
@@ -383,7 +384,25 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = SNAP + EP_CHAT
-        val raw = body.toString().toByteArray(Charsets.UTF_8)
+        // 会话亲和：每账号最多 3 个并发会话，Chat-Id/Session-Id 必须复用。
+        // 优先用网关或客户端给的 prompt_cache_key，否则按账号+模型确定性生成。
+        val up = JSONObject(body.toString())
+        val model = up.optString("model").ifEmpty { defaultModel }
+        up.put("model", model).put("stream", true)
+        val sessionId = up.optString("prompt_cache_key").ifEmpty {
+            Crypto.sha256Hex(
+                ("codearts-session|" + account.uid + "|" + model).toByteArray(Charsets.UTF_8)
+            ).take(32)
+        }
+        up.put("chat_id", sessionId)
+        if (up.optString("prompt_cache_key").isEmpty()) up.put("prompt_cache_key", sessionId)
+        up.put("tool_stream", true)
+        if (!up.has("temperature")) up.put("temperature", 0)
+        if (!up.has("stream_options")) {
+            up.put("stream_options", JSONObject().put("include_usage", true))
+        }
+        if (!up.has("enable_thinking")) up.put("enable_thinking", false)
+        val raw = up.toString().toByteArray(Charsets.UTF_8)
 
         // 签名
         val cred = credentialOf(account)
@@ -397,8 +416,10 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 "Accept" to "text/event-stream",
                 "app-id" to "CodeAgent3.0",
                 "is_confidential" to "false",
-                "Chat-Id" to account.extra.optString("chat_id"),
-                "Session-Id" to account.extra.optString("session_id"),
+                "x-snap-traceid" to Crypto.randomHex(16),
+                "X-Language" to "zh-cn",
+                "Chat-Id" to sessionId,
+                "Session-Id" to sessionId,
                 "lang" to "en",
             ),
         )

@@ -16,6 +16,8 @@ class Router(
     private val breakers: com.ribbon.gateway.data.Breakers = com.ribbon.gateway.data.Breakers(),
     /** 会话粘性存储：同一 sessionKey 尽量留在同一账号，保住上游按账号隔离的缓存。null = 不启用。 */
     private val sticky: com.ribbon.gateway.store.StickySessionStore? = null,
+    /** 粘性总开关：每次选号读最新值，设置页关掉后立即生效。 */
+    private val stickyEnabled: () -> Boolean = { true },
 ) {
     /** 轮询计数器：groupKey → 已发次数。ROUND_ROBIN 用它取模。 */
     private val roundRobinCounters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
@@ -122,9 +124,10 @@ class Router(
         val alive = candidates.filter { it.isAvailable }
         if (alive.isEmpty()) return null
 
-        // ② 粘性：之前那个号还在且熔断放行就用它
-        if (sessionKey.isNotEmpty() && sticky != null) {
-            val prev = sticky.get(sessionKey)
+        // ② 粘性：开关开着且之前那个号还在、熔断放行就用它
+        val stickyOn = sticky != null && stickyEnabled()
+        if (sessionKey.isNotEmpty() && stickyOn) {
+            val prev = sticky!!.get(sessionKey)
             if (prev != null) {
                 val hit = alive.firstOrNull { keyOf(it) == prev }
                 if (hit != null &&
@@ -144,21 +147,21 @@ class Router(
         }
 
         // ④ 记住这次选择，供下次粘性使用
-        if (picked != null && sessionKey.isNotEmpty() && sticky != null) {
-            sticky.put(sessionKey, keyOf(picked))
+        if (picked != null && sessionKey.isNotEmpty() && stickyOn) {
+            sticky!!.put(sessionKey, keyOf(picked))
         }
         return picked
     }
 
     /** 读当前会话的粘性映射。null = 无映射或未启用粘性。 */
     fun stickyOf(sessionKey: String): String? =
-        if (sessionKey.isEmpty()) null else sticky?.get(sessionKey)
+        if (sessionKey.isEmpty() || !stickyEnabled()) null else sticky?.get(sessionKey)
 
     /** 写回粘性映射：传 null 清除。失败回滚与换号纠正用。 */
     fun writeSticky(sessionKey: String, accountKey: String?) {
         if (sessionKey.isEmpty() || sticky == null) return
         if (accountKey == null) sticky.remove(sessionKey)
-        else sticky.put(sessionKey, accountKey)
+        else if (stickyEnabled()) sticky.put(sessionKey, accountKey)
     }
 
     /** 该账号本次请求要用的上游 model：组命中时取对应成员的 model，否则用解析结果。 */

@@ -397,11 +397,23 @@ class GatewayServer(
                     // finally 保证槽位与串行锁必释放
                     var serialLock: java.util.concurrent.locks.ReentrantLock? = null
                     try {
-                        // 声明串行发车的渠道，同模型排队
+                        // 声明串行发车的渠道，同模型排队；排队超过时限就换号或报错
                         if (channel.serializeUpstream) {
                             runtime.updateInFlightPhase(flightId, InFlightPhase.QUEUING)
-                            serialLock = serializeLockOf(account.provider, model)
-                            serialLock.lock()
+                            val lock = serializeLockOf(account.provider, model)
+                            val queueMs = com.ribbon.gateway.data.StrategyPrefs.queueTimeoutMs
+                            val got = if (queueMs <= 0L) {
+                                lock.lock(); true
+                            } else {
+                                lock.tryLock(queueMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+                            }
+                            if (!got) {
+                                lastOutcome = Forwarder.ForwardOutcome(
+                                    false, 429, ErrorKind.RateLimited, "排队超时，请稍后重试")
+                                runtime.endInFlight(flightId, InFlightOutcome.FAILED, "排队超时")
+                                continue
+                            }
+                            serialLock = lock
                         }
                         runtime.updateInFlightPhase(flightId, InFlightPhase.REQUESTING)
                         // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）

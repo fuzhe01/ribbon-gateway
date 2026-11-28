@@ -44,6 +44,7 @@ class RibbonApp : Application() {
             pool,
             breakers = com.ribbon.gateway.data.Breakers.default,
             sticky = sticky,
+            stickyEnabled = { com.ribbon.gateway.data.StrategyPrefs.stickyEnabled },
         )
         val forwarder = com.ribbon.gateway.server.Forwarder()
         val runtime = com.ribbon.gateway.server.GatewayRuntime()

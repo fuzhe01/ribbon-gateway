@@ -978,7 +978,96 @@ object ZCodeChannel :
             issuedAtMs = TimeSource.millis(),
             extra = extra,
         )
+        // coding-plan key 不是登录下发的，用 OAuth token 现换；换不到只影响
+        // coding-plan 通道，start-plan 照常可用，所以失败不牵连登录。
+        runCatching { resolveCodingPlanKey(account) }
+            .onSuccess { key ->
+                if (key.isNotEmpty()) {
+                    val field = if (zaiToken.isNotEmpty()) "coding_plan_key_zai"
+                        else "coding_plan_key_bigmodel"
+                    extra.put(field, key)
+                }
+            }
+            .onFailure { RLog.w("ZCode", "coding-plan key 换取异常：${it.message}") }
         PollResult.Ready(account)
+    }
+
+    /**
+     * 用登录拿到的第三方 OAuth token 换 coding-plan API key。
+     * 流程：客户信息选默认机构/项目 → 列 api_keys 找 zcode-api-key → copy 取 secret。
+     * 返回 "apiKey.secret"；任何一步缺料返回空串。
+     */
+    private fun resolveCodingPlanKey(account: Account): String {
+        val e = account.extra
+        val token = e.optString("zai_access_token").ifEmpty { e.optString("bigmodel_access_token") }
+        if (token.isEmpty()) return ""
+        val headers = mapOf(
+            "Authorization" to "Bearer $token",
+            "Content-Type" to JSON_TYPE,
+            "User-Agent" to UA,
+            "X-Platform" to PLATFORM,
+            "X-Device-Mid" to deviceMidOf(account),
+        )
+        fun getJson(url: String): JSONObject? {
+            val req = Request.Builder().url(url).headers(headers.toHeaders()).get().build()
+            return try {
+                Http.client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return null
+                    runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
+                }
+            } catch (ex: Exception) {
+                RLog.w("ZCode", "biz GET 失败：${ex.message}")
+                null
+            }
+        }
+        val info = getJson("$CODING_PLAN_HOST/api/biz/customer/getCustomerInfo") ?: return ""
+        val orgs = info.optJSONObject("data")?.optJSONArray("organizations") ?: return ""
+        var orgId = ""; var projId = ""
+        var fallbackOrg = ""; var fallbackProj = ""
+        for (i in 0 until orgs.length()) {
+            val o = orgs.optJSONObject(i) ?: continue
+            val oid = o.optString("organizationId")
+            if (oid.isEmpty()) continue
+            val projects = o.optJSONArray("projects") ?: continue
+            for (j in 0 until projects.length()) {
+                val p = projects.optJSONObject(j) ?: continue
+                if (p.optString("projectType").trim() == "2") continue
+                val pid = p.optString("projectId")
+                if (pid.isEmpty()) continue
+                if (fallbackOrg.isEmpty()) { fallbackOrg = oid; fallbackProj = pid }
+                if (o.optString("organizationName").contains("默认机构")) {
+                    orgId = oid
+                    projId = if (p.optString("projectName").contains("默认项目")) pid
+                        else projId.ifEmpty { pid }
+                    if (p.optString("projectName").contains("默认项目")) break
+                }
+            }
+            if (orgId.isNotEmpty() && projId.isNotEmpty()) break
+        }
+        if (orgId.isEmpty() || projId.isEmpty()) { orgId = fallbackOrg; projId = fallbackProj }
+        if (orgId.isEmpty() || projId.isEmpty()) return ""
+        val enc = { s: String -> java.net.URLEncoder.encode(s, "UTF-8") }
+        val listUrl = "$CODING_PLAN_HOST/api/biz/v1/organization/${enc(orgId)}/projects/${enc(projId)}/api_keys"
+        val listReq = Request.Builder().url(listUrl).headers(headers.toHeaders()).get().build()
+        val entries = try {
+            Http.client.newCall(listReq).execute().use { resp ->
+                if (!resp.isSuccessful) return ""
+                runCatching { org.json.JSONArray(resp.body?.string().orEmpty()) }.getOrNull()
+            }
+        } catch (ex: Exception) { null } ?: return ""
+        var apiKey = ""
+        for (i in 0 until entries.length()) {
+            val en = entries.optJSONObject(i) ?: continue
+            if (en.optString("name") == "zcode-api-key") {
+                apiKey = en.optString("apiKey").trim()
+                break
+            }
+        }
+        if (apiKey.isEmpty()) return ""
+        val copied = getJson("$listUrl/copy/${enc(apiKey)}") ?: return ""
+        val secret = copied.optString("secretKey").trim()
+        if (secret.isEmpty()) return ""
+        return "$apiKey.$secret"
     }
 
     /** 第三方 token：access_token / accessToken 两种键都认。 */

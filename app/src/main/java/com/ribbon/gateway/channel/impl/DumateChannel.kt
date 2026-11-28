@@ -189,6 +189,11 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     /** Cookie 换 Bearer：GET /api/dumate/app/token/get。 */
     private fun fetchToken(account: Account): Pair<String, Long>? {
+        // 登录探测用的临时账号不往错误面板写，避免留下假账号条目
+        val reportUid = if (account.uid == "dumate-probe") null else account.uid
+        fun report(msg: String) {
+            if (reportUid != null) ChannelErrors.reportFor(id, reportUid, ChannelErrors.REFRESH, msg)
+        }
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) {
             lastTokenError = "Cookie 为空"
@@ -206,13 +211,13 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             resp.close()
             if (code !in 200..299) {
                 lastTokenError = "取 token 失败 HTTP " + code + " " + text.take(120)
-                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                report(lastTokenError)
                 return null
             }
             val root = runCatching { JSONObject(text) }.getOrNull()
             if (root == null) {
                 lastTokenError = "取 token 返回非 JSON：" + text.take(120)
-                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                report(lastTokenError)
                 return null
             }
             if (root.has("code") && !root.isNull("code") &&
@@ -220,21 +225,21 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             ) {
                 lastTokenError = "取 token 业务码 " + root.optInt("code") + "：" +
                     root.optString("message").take(80)
-                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                report(lastTokenError)
                 return null
             }
             val r = root.optJSONObject("result")
             val token = r?.optString("token").orEmpty()
             if (token.isEmpty()) {
                 lastTokenError = "取 token 响应里没有 result.token：" + text.take(120)
-                ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+                report(lastTokenError)
                 return null
             }
             lastTokenError = ""
             token to isoEpochMs(r?.optString("expired_at").orEmpty())
         } catch (e: Exception) {
             lastTokenError = "取 token 异常：" + (e.message ?: e.javaClass.simpleName)
-            ChannelErrors.reportFor(id, account.uid, ChannelErrors.REFRESH, lastTokenError)
+            report(lastTokenError)
             RLog.e("Dumate", "取 token 异常", e)
             null
         }
@@ -367,6 +372,64 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         return HIDDEN_KEYWORDS.any { low.contains(it) }
     }
 
+    /** 把内部模型 id 转成可读展示名：品牌词映射 + 版本号点分 + 缩写大写。 */
+    private fun prettyName(id: String): String {
+        val brands = mapOf(
+            "deepseek" to "DeepSeek", "glm" to "GLM", "kimi" to "Kimi",
+            "qwen" to "Qwen", "doubao" to "豆包", "ernie" to "文心",
+            "hunyuan" to "混元", "minimax" to "MiniMax", "mimo" to "MiMo",
+            "step" to "Step", "space" to "Space", "qianfan" to "千帆",
+            "dm" to "DM", "mm" to "多模态", "text" to "文本", "image" to "图像",
+        )
+        val acronyms = setOf("vl", "ocr", "ai", "gui", "ppt", "tm", "sft", "api", "id", "url")
+        val merged = id.replace(Regex("-(\\d)-(\\d)(?=-|$)"), "-$1.$2")
+        val parts = merged.split('-', '/').filter { it.isNotEmpty() }
+        val out = parts.map { raw ->
+            val t = raw.lowercase()
+            brands[t]?.let { return@map it }
+            if (t.contains('.')) {
+                val head = t.substringBefore('.')
+                val tail = raw.substringAfter('.')
+                brands[head]?.let { return@map "$it ${tail.uppercase()}" }
+            }
+            if (t in acronyms) return@map t.uppercase()
+            for ((k, v) in brands) {
+                if (t.startsWith(k) && t.length > k.length && t[k.length].isDigit()) {
+                    val rest = raw.substring(k.length)
+                    val fixed = if (rest.all { it.isDigit() } && rest.length == 2)
+                        "${rest[0]}.${rest[1]}" else rest
+                    return@map "$v$fixed"
+                }
+            }
+            Regex("^v(\\d)(\\d)$").find(t)?.let { m ->
+                return@map "V${m.groupValues[1]}.${m.groupValues[2]}"
+            }
+            Regex("^v(\\d+)$").find(t)?.let { m ->
+                return@map "V${m.groupValues[1]}"
+            }
+            Regex("^([a-z])(\\d)(\\d)$").find(t)?.let { m ->
+                return@map "${m.groupValues[1].uppercase()}${m.groupValues[2]}.${m.groupValues[3]}"
+            }
+            Regex("^([a-z])(\\d+)([a-z]+)$").find(t)?.let { m ->
+                return@map m.groupValues[1].uppercase() + m.groupValues[2] +
+                    m.groupValues[3].uppercase()
+            }
+            Regex("^(\\d+)([a-z]+)$").find(t)?.let { m ->
+                return@map m.groupValues[1] + m.groupValues[2].uppercase()
+            }
+            if (t.length == 2 && t.all { it.isDigit() }) {
+                return@map "${t[0]}.${t[1]}"
+            }
+            when {
+                raw.isEmpty() -> raw
+                raw[0].isUpperCase() -> raw
+                raw[0].isDigit() -> raw
+                else -> raw[0].uppercase() + raw.drop(1)
+            }
+        }
+        return out.joinToString(" ")
+    }
+
     override suspend fun fetchModels(account: Account): List<String> =
         withContext(Dispatchers.IO) {
             val token = ensureToken(account, force = false)
@@ -400,11 +463,30 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                     return@withContext emptyList()
                 }
                 val out = LinkedHashSet<String>()
+                val meta = mutableListOf<JSONObject>()
                 for (i in 0 until arr.length()) {
                     val m = arr.optJSONObject(i) ?: continue
                     val mid = m.optString("id")
-                    if (mid.isEmpty() || isInternalModel(mid)) continue
-                    out.add(mid)
+                    if (mid.isEmpty() || isInternalModel(mid) || !out.add(mid)) continue
+                    val o = JSONObject().put("id", mid).put("name", prettyName(mid))
+                    m.optJSONObject("limit")?.let { lim ->
+                        lim.optInt("input", 0).takeIf { it > 0 }?.let { o.put("max_input_tokens", it) }
+                        lim.optInt("output", 0).takeIf { it > 0 }?.let { o.put("max_output_tokens", it) }
+                    }
+                    val mode = m.optJSONObject("thinking")?.optString("mode")?.trim()?.lowercase().orEmpty()
+                    if (mode in setOf("auto", "enabled", "on", "true", "always", "required")) {
+                        o.put("supports_reasoning", true)
+                    }
+                    m.optJSONObject("modalities")?.optJSONArray("input")?.let { ins ->
+                        for (j in 0 until ins.length()) {
+                            if (ins.optString(j) == "image") o.put("supports_images", true)
+                        }
+                    }
+                    meta.add(o)
+                }
+                if (meta.isNotEmpty()) {
+                    com.ribbon.gateway.data.ModelCatalog.put(
+                        com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
                 }
                 out.toList()
             } catch (e: Exception) {

@@ -243,7 +243,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /** 轮询 messages 直到 assistant 正文完成。 */
-    private fun awaitReply(cookie: String, taskId: String, model: String): ChatResult {
+    private suspend fun awaitReply(cookie: String, taskId: String, model: String): ChatResult {
         val deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS
         while (System.currentTimeMillis() < deadline) {
             val root = fetchMessages(cookie, taskId)
@@ -264,7 +264,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     }
                 }
             }
-            Thread.sleep(POLL_INTERVAL_MS)
+            kotlinx.coroutines.delay(POLL_INTERVAL_MS)
         }
         return ChatResult.Failed(-1, ErrorKind.Unknown, "等待 Meoo 生成正文超时，taskId=" + taskId)
     }
