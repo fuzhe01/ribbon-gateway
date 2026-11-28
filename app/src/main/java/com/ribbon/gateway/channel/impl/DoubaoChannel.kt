@@ -38,7 +38,7 @@ object DoubaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
 
     override val capabilities = ChannelCapabilities(
         // 每日签到端点不可用；可领的是活动任务
-        checkin = CheckinCapability(daily = false, repeatable = false, claimableTasks = true),
+        checkin = CheckinCapability(daily = false, repeatable = false, claimableTasks = false),
         refresh = null,
         supportsCredits = true,
         supportsStreaming = true,
