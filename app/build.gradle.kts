@@ -42,6 +42,14 @@ android {
     }
 
     signingConfigs {
+        // 固定 debug 签名：CI 每次构建用同一把钥匙，覆盖安装不用卸载
+        create("fixedDebug") {
+            storeFile = file("debug.keystore")
+            storePassword = "ribbon-debug"
+            keyAlias = "ribbon"
+            keyPassword = "ribbon-debug"
+            storeType = "PKCS12"
+        }
         create("release") {
             if (releaseSigningRequired) {
                 val ksPath = signingValue("RIBBON_STORE_FILE")
@@ -68,6 +76,7 @@ android {
             isShrinkResources = false
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
+            signingConfig = signingConfigs.getByName("fixedDebug")
         }
         release {
             isMinifyEnabled = true
