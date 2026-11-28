@@ -57,8 +57,8 @@ fun AutomationPage(
                 else -> "活动任务"
             },
             subtitle = when (channelId) {
-                "buddy" -> "签到、成长任务、伙伴旅行与抽奖"
-                "dumate" -> "成长计划任务与抽奖"
+                "buddy" -> "伙伴旅行与奖励领取"
+                "dumate" -> "成长计划任务自动完成"
                 "loomy" -> "兑换码充值、邀请码绑定、新手任务"
                 "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
                 else -> "签到与一次性任务"
