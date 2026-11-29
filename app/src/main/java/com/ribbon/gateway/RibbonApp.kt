@@ -36,7 +36,6 @@ class RibbonApp : Application() {
         // 数据层初始化
         com.ribbon.gateway.data.DailyLogStore.attach(File(filesDir, "stats").also { it.mkdirs() })
         com.ribbon.gateway.data.RoutingGroups.attach(groups)
-        com.ribbon.gateway.data.ModelProbe.attach(File(filesDir, "stats"))
         com.ribbon.gateway.data.StickySession.attach(sticky)
         com.ribbon.gateway.data.StrategyPrefs.attach(this)
         com.ribbon.gateway.data.DailyLogPrefs.attach(this)

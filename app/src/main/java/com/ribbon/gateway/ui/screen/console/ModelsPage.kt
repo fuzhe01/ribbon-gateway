@@ -3,7 +3,6 @@ package com.ribbon.gateway.ui.screen.console
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -39,34 +38,22 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.channel.ChannelErrors
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.data.ModelPrefs
-import com.ribbon.gateway.data.ModelProbe
-import com.ribbon.gateway.data.ModelProbeRunner
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.components.WbBadge
 import com.ribbon.gateway.ui.core.components.WbBadgeTone
 import com.ribbon.gateway.ui.core.components.WbCard
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 class ModelsPage : WbPage {
 
     override val title: String = "模型"
-
-    // 深度校验状态挂页面实例（进程级），切 Tab 不丢；探测协程跑在 appScope。
-    private var probing by mutableStateOf(false)
-    private var probeDone by mutableIntStateOf(0)
-    private var probeTotal by mutableIntStateOf(0)
-    private var probeMsg by mutableStateOf("")
-    private var probeResults by mutableStateOf<List<ModelProbeRunner.ProbeRow>?>(null)
-    private var probeTick by mutableIntStateOf(0)
 
     @Composable
     override fun Content() {
@@ -82,10 +69,7 @@ class ModelsPage : WbPage {
         var error by remember { mutableStateOf<String?>(null) }
         var noAccount by remember { mutableStateOf(false) }
         var reloadKey by remember { mutableIntStateOf(0) }
-        var showProbeConfirm by remember { mutableStateOf(false) }
         val appContext = context.applicationContext
-        // 探测挂进程级作用域，切 Tab 或重组不中断。
-        val appScope = (appContext as com.ribbon.gateway.RibbonApp).appScope
 
         suspend fun load(force: Boolean) {
             val pid = selectedId
@@ -155,21 +139,14 @@ class ModelsPage : WbPage {
                     )
                 }
                 // 「同步」= 重新拉清单（只读，不消耗额度）。
-                // 长按 = 深度校验：对每个模型发一次极小真实请求并读流首帧，
-                // 把「未开通/欠费/限流」的结论写进 ModelProbe，列表据此标注。
-                // 两者分开是因为探测会真的产生调用记录，不能混进普通刷新。
                 SyncButton(
                     tokens = tokens,
-                    loading = loading || probing,
-                    probing = probing,
+                    loading = loading,
                     onClick = {
-                        if (!loading && !probing) {
+                        if (!loading) {
                             cache.clear()
                             reloadKey += 1
                         }
-                    },
-                    onLongClick = {
-                        if (!loading && !probing) showProbeConfirm = true
                     },
                 )
             }
@@ -227,15 +204,11 @@ class ModelsPage : WbPage {
                         verticalArrangement = Arrangement.spacedBy(tokens.cardGap),
                     ) {
                         items(current, key = { it.id }) { item ->
-                            val probe = remember(selectedId, item.id, probeTick) {
-                                ModelProbe.get(selectedId, item.id)
-                            }
                             ModelCard(
                                 tokens = tokens,
                                 item = item,
                                 providerId = selectedId,
                                 context = appContext,
-                                probe = probe,
                                 onToggle = { visible ->
                                     ModelPrefs.setVisible(
                                         appContext,
@@ -248,175 +221,6 @@ class ModelsPage : WbPage {
                     }
                 }
             }
-        }
-
-        // 深度校验确认。**不显示预计消耗**：token 用量取决于上游计费口径，
-        // 本地估一个数字既是编的、也会误导用户以为那是账单。只如实说会做什么。
-        if (showProbeConfirm) {
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { showProbeConfirm = false },
-                title = { androidx.compose.material3.Text("校验模型可用性") },
-                text = {
-                    androidx.compose.material3.Text(
-                        "将对「" + channelName(selectedId) + "」当前列表里的每个模型" +
-                            "各发一次极小的真实请求（只问一个字，按实际产出计费），用于确认哪些模型" +
-                            "这个号确实能调。\n\n" +
-                            "结果会标注在列表里：未开通、欠费、限流的模型名字会压暗并挂徽章，" +
-                            "开关仍由你自己决定。\n\n" +
-                            "这些请求会真实计入上游的调用与用量。",
-                    )
-                },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(
-                        onClick = {
-                            showProbeConfirm = false
-                            val list = items?.map { it.id } ?: emptyList()
-                            // 提前返回时给出可见提示
-                            if (list.isEmpty()) {
-                                probeMsg = "这个渠道当前没有可校验的模型，先点「同步」拉一次清单"
-                                return@TextButton
-                            }
-                            // 启动时快照渠道与名字映射：协程存活期间切渠道/切页不影响本次结果。
-                            val probeChannel = selectedId
-                            val nameOf = items?.associate { it.id to it.name }.orEmpty()
-                            probing = true
-                            probeDone = 0
-                            probeTotal = list.size
-                            probeMsg = "校验中，可切页，进度会保留"
-                            probeResults = null
-                            appScope.launch {
-                                val outcome = withContext(Dispatchers.IO) {
-                                    ModelProbeRunner.run(appContext, probeChannel, list) {
-                                        probeDone += 1
-                                    }
-                                }
-                                probing = false
-                                when (outcome) {
-                                    is ModelProbeRunner.Outcome.Done -> {
-                                        probeMsg = ModelProbeRunner.summarize(outcome.results)
-                                        probeResults = outcome.results.map { r ->
-                                            ModelProbeRunner.ProbeRow(
-                                                name = nameOf[r.model] ?: r.model,
-                                                state = r.state,
-                                                reason = r.message,
-                                            )
-                                        }
-                                    }
-                                    is ModelProbeRunner.Outcome.Stop -> {
-                                        probeResults = null
-                                        probeMsg = when (outcome.reason) {
-                                            ModelProbeRunner.Blocked.NoChannel ->
-                                                "找不到「" + channelName(probeChannel) + "」这个渠道，请回到「渠道」页确认"
-                                            ModelProbeRunner.Blocked.NoAccount ->
-                                                "「" + channelName(probeChannel) + "」没有可用账号 · 已停用或凭据失效，" +
-                                                    "先在「渠道」页把号登好再校验"
-                                            ModelProbeRunner.Blocked.EmptyList ->
-                                                "这个渠道当前没有可校验的模型"
-                                        }
-                                    }
-                                }
-                                // 触发重组，让新结论出现在卡片上
-                                probeTick += 1
-                            }
-                        },
-                    ) { androidx.compose.material3.Text("开始校验") }
-                },
-                dismissButton = {
-                    androidx.compose.material3.TextButton(
-                        onClick = { showProbeConfirm = false },
-                    ) { androidx.compose.material3.Text("取消") }
-                },
-            )
-        }
-
-        // 校验中显示进度；结束后由下方弹窗展示汇总与逐模型明细。
-        if (probing && probeTotal > 0) {
-            Box(
-                Modifier.fillMaxWidth().padding(horizontal = tokens.pageMargin),
-                contentAlignment = Alignment.Center,
-            ) {
-                CcText(
-                    text = "校验中 " + probeDone + "/" + probeTotal,
-                    style = tokens.label,
-                    color = tokens.textSecondary,
-                )
-            }
-        }
-
-        // 校验结果弹窗：汇总一句 + 逐模型明细（名字 / 状态 / 原因）。
-        if (!probing && probeMsg.isNotEmpty()) {
-            val rows = probeResults
-            androidx.compose.material3.AlertDialog(
-                onDismissRequest = { probeMsg = ""; probeResults = null },
-                title = { androidx.compose.material3.Text("校验结果") },
-                text = {
-                    Column {
-                        CcText(
-                            text = probeMsg,
-                            style = tokens.label,
-                            color = tokens.textPrimary,
-                        )
-                        if (rows != null && rows.isNotEmpty()) {
-                            Spacer(Modifier.height(tokens.gapSm))
-                            LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 320.dp),
-                                verticalArrangement = Arrangement.spacedBy(tokens.gapXs),
-                            ) {
-                                items(rows) { row ->
-                                    ProbeResultRow(tokens, row)
-                                }
-                            }
-                        }
-                    }
-                },
-                confirmButton = {
-                    androidx.compose.material3.TextButton(
-                        onClick = { probeMsg = ""; probeResults = null },
-                    ) {
-                        androidx.compose.material3.Text("知道了")
-                    }
-                },
-            )
-        }
-    }
-}
-
-/** 校验结果弹窗里的单行：模型名 + 状态徽章 + 原因。 */
-@Composable
-private fun ProbeResultRow(tokens: ConsoleTokens, row: ModelProbeRunner.ProbeRow) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CcText(
-                text = row.name,
-                style = tokens.label,
-                color = tokens.textPrimary,
-                weight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            WbBadge(
-                text = ModelProbeRunner.stateLabel(row.state),
-                tone = when (row.state) {
-                    ModelProbe.State.OK -> WbBadgeTone.Ok
-                    ModelProbe.State.NO_ACCESS, ModelProbe.State.QUOTA,
-                    ModelProbe.State.ACCOUNT_INVALID -> WbBadgeTone.Bad
-                    ModelProbe.State.RATE_LIMITED -> WbBadgeTone.Warn
-                    ModelProbe.State.UNCLASSIFIED -> WbBadgeTone.Neutral
-                },
-                modifier = Modifier.padding(start = tokens.gapXs),
-            )
-        }
-        if (row.reason.isNotEmpty()) {
-            CcText(
-                text = row.reason,
-                style = tokens.label,
-                color = tokens.textSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
@@ -502,7 +306,7 @@ private fun subtitle(id: String, items: List<ModelItem>?, loading: Boolean): Str
     if (loading) return "渠道：" + name + " · 加载中…"
     if (items == null) return "渠道：" + name
     // 副标题统一「渠道：X · N 个模型」，解释性长句不占展示位。
-    return "渠道：" + name + " · " + items.size + " 个模型 · 长按同步可校验"
+    return "渠道：" + name + " · " + items.size + " 个模型"
 }
 
 @Composable
@@ -545,21 +349,12 @@ private fun ChannelTab(
     }
 }
 
-/**
- * 同步按钮。
- * - **点击**：重新拉模型清单（只读，不产生调用）
- * - **长按**：深度校验（会真的发请求，所以先弹确认）
- *
- * 两个动作分开，是因为「刷新列表」和「消耗额度探测」是性质不同的操作，
- * 不能合在一个手势里让用户误触。
- */
+/** 同步按钮：点击重新拉模型清单（只读，不产生调用）。 */
 @Composable
 private fun SyncButton(
     tokens: ConsoleTokens,
     loading: Boolean,
-    probing: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
 ) {
     val shape = WbShapes.continuous(tokens.radiusButton)
     Box(
@@ -567,22 +362,17 @@ private fun SyncButton(
             .heightIn(min = tokens.touchMin)
             .clip(shape)
             .border(tokens.hairline, tokens.accent.copy(alpha = if (loading) 0.3f else 0.55f), shape)
-            .combinedClickable(
+            .clickable(
                 enabled = !loading,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onClick,
-                onLongClick = onLongClick,
             )
             .padding(horizontal = tokens.gapMd),
         contentAlignment = Alignment.Center,
     ) {
         CcText(
-            text = when {
-                probing -> "校验中…"
-                loading -> "同步中…"
-                else -> "同步"
-            },
+            text = if (loading) "同步中…" else "同步",
             style = tokens.label,
             color = if (loading) tokens.textTertiary else tokens.accent,
             weight = FontWeight.SemiBold,
@@ -597,22 +387,10 @@ private fun ModelCard(
     item: ModelItem,
     providerId: String,
     context: android.content.Context,
-    probe: ModelProbe.Result?,
     onToggle: (Boolean) -> Unit,
 ) {
     val modelKey = providerId + "/" + item.id
-    // 探测结论只做提示，不锁开关：探测本身可能出错，
-    // 一个可能错的结论不能锁死用户的设置（关掉后再也点不开像 bug）。
-    //
-    // **开关永远可操作，状态完全由用户决定。**
-    // 探测结论只用两件事表达：
-    //   ① 卡片上的徽章（未开通/欠费/限流）
-    //   ② 名字压暗
-    // 用户看到徽章后可以自己决定关不关；关了就一直是关的，不会被探测结果覆盖。
-    // probe 可空：从没探测过的模型是 null（ModelProbe.get 返回 Result?）。
-    val flagged = probe?.state == ModelProbe.State.NO_ACCESS ||
-        probe?.state == ModelProbe.State.QUOTA
-    // remember 的 key 不再包含 flagged：否则探测结论一变就重置用户的开关状态。
+    // 开关状态完全由用户决定，读写 ModelPrefs.isVisible。
     var checked by remember(modelKey) {
         mutableStateOf(ModelPrefs.isVisible(context, modelKey))
     }
@@ -623,12 +401,8 @@ private fun ModelCard(
                 CcText(
                     text = item.name,
                     style = tokens.body,
-                    // 已证实不可用的模型：文字压到最弱一级，与「用户主动关闭」区分开
-                    color = when {
-                        flagged -> tokens.textTertiary
-                        checked -> tokens.textPrimary
-                        else -> tokens.textTertiary
-                    },
+                    // 用户关闭的模型名字压暗
+                    color = if (checked) tokens.textPrimary else tokens.textTertiary,
                     weight = FontWeight.SemiBold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -641,27 +415,10 @@ private fun ModelCard(
                             modifier = Modifier.padding(top = tokens.gapXs),
                         )
                     }
-                    // 探测结论徽章：可用/失败都显示，UNKNOWN/UNCLASSIFIED 不占位
-                    val badge = when (probe?.state) {
-                        ModelProbe.State.OK -> "可用" to WbBadgeTone.Ok
-                        ModelProbe.State.NO_ACCESS -> "未开通" to WbBadgeTone.Bad
-                        ModelProbe.State.QUOTA -> "欠费" to WbBadgeTone.Bad
-                        ModelProbe.State.ACCOUNT_INVALID -> "账号失效" to WbBadgeTone.Bad
-                        ModelProbe.State.RATE_LIMITED -> "限流" to WbBadgeTone.Warn
-                        else -> null
-                    }
-                    if (badge != null) {
-                        WbBadge(
-                            text = badge.first,
-                            tone = badge.second,
-                            modifier = Modifier.padding(start = tokens.gapXs, top = tokens.gapXs),
-                        )
-                    }
                 }
             }
             Switch(
                 checked = checked,
-                // 永远可操作：探测结论可能错，不能让它锁死用户的设置
                 onCheckedChange = { v ->
                     checked = v
                     onToggle(v)
