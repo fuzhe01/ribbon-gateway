@@ -651,6 +651,7 @@ private fun RequestRow(
             localIncomplete = rec.localIncomplete,
             localConfigIssue = rec.localConfigIssue,
             breakerSkipped = rec.breakerSkipped,
+            rateLimited = rec.rateLimited,
             detail = rec.detail,
             errorText = rec.errorText,
         ),
@@ -1018,6 +1019,7 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                     localIncomplete = rec.localIncomplete,
                     localConfigIssue = rec.localConfigIssue,
                     breakerSkipped = rec.breakerSkipped,
+                    rateLimited = rec.rateLimited,
                     detail = rec.detail,
                     errorText = rec.errorText,
                 ),
@@ -1048,6 +1050,7 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                         (when {
                             rec.aborted -> "中止"
                             rec.breakerSkipped -> "熔断跳过"
+                            rec.rateLimited -> "限流"
                             rec.localIncomplete -> "本地未完成"
                             rec.ok -> "成功"
                             else -> "失败"
@@ -1182,6 +1185,8 @@ data class RequestLevelInput(
     val localConfigIssue: Boolean = false,
     /** 全部候选被熔断保护拦下，未打到上游；属警告档。 */
     val breakerSkipped: Boolean = false,
+    /** 上游限流，可恢复；属警告档。 */
+    val rateLimited: Boolean = false,
     val detail: String = "",
     val errorText: String = "",
 )
@@ -1189,7 +1194,7 @@ data class RequestLevelInput(
 /** 请求级判定：只读结构化字段（aborted / localIncomplete / localConfigIssue / breakerSkipped）。 */
 internal fun requestLevelOf(input: RequestLevelInput): RequestLevel {
     if (input.aborted || input.localIncomplete || input.localConfigIssue ||
-        input.breakerSkipped) return RequestLevel.WARN
+        input.breakerSkipped || input.rateLimited) return RequestLevel.WARN
     if (input.ok) return RequestLevel.OK
     return RequestLevel.ERROR
 }

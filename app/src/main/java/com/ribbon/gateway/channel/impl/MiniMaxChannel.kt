@@ -62,7 +62,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         supportsImages = true,
         supportsReasoningEffort = true,
         stickySession = false,
-        creditUnit = "credit",
+        creditUnit = "积分",
     )
 
     override val id = "minimax"
@@ -758,13 +758,13 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                     remaining = remain,
                     total = granted,
                     used = consumed,
-                    unit = "credit",
+                    unit = "积分",
                 ))
             }
             if (packages.isEmpty()) return@withContext null
             Credits(
                 total = Math.round(totalRemain * 100) / 100.0,
-                unit = "credit",
+                unit = "积分",
                 packages = packages,
             )
         } catch (e: Exception) {
@@ -830,7 +830,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 CLAIM_ALREADY -> CheckinResult.AlreadyClaimed
                 CLAIM_CLAIMED -> CheckinResult.Claimed(
                     credit = looseAmount(claimData.opt("points")) ?: 0.0,
-                    unit = "point",
+                    unit = "积分",
                 )
                 else -> CheckinResult.Failed("签到响应缺少有效的 claim_result")
             }

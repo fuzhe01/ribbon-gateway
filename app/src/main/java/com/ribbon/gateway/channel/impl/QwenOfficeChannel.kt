@@ -53,6 +53,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         checkin = null,
         refresh = RefreshCapability(supported = false),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         supportsModelList = true,
         supportsTools = true,

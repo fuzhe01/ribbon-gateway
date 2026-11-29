@@ -29,6 +29,7 @@ import com.ribbon.gateway.channel.impl.AutoClawCNChannel
 import com.ribbon.gateway.channel.impl.DumateChannel
 import com.ribbon.gateway.channel.impl.LoomyChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
+import com.ribbon.gateway.channel.impl.WorkBuddyBase
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
 import com.ribbon.gateway.channel.impl.XfyunChannel
 import com.ribbon.gateway.store.Account
@@ -122,9 +123,9 @@ fun AutomationPage(
 private fun BuddyAutomation(acc: Account?) {
     val scope = rememberCoroutineScope()
     val ch = remember { ChannelRegistry.byId("buddy") as? WorkBuddyChannel }
-    var status by remember { mutableStateOf<WorkBuddyChannel.TravelStatus?>(null) }
+    var status by remember { mutableStateOf<WorkBuddyBase.TravelStatus?>(null) }
     var locations by remember {
-        mutableStateOf<List<WorkBuddyChannel.TravelLocation>>(emptyList())
+        mutableStateOf<List<WorkBuddyBase.TravelLocation>>(emptyList())
     }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }

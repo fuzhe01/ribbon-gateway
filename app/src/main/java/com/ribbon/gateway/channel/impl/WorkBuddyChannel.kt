@@ -29,38 +29,40 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 
 /**
- * WorkBuddy（腾讯 CodeBuddy）。
+ * WorkBuddy（腾讯 CodeBuddy）双站基类。
  *
- * ## 端点
- * - 对话：`POST https://copilot.tencent.com/v2/chat/completions`
- * - 续期：`POST /v2/plugin/auth/token/refresh`
- * - 配置：`GET /v3/config`
- *
- * ## 关键约束
- * 1. **UA 固定**：`CodeBuddyIDE/1.106.1`
- * 2. **X-Domain 头**：`copilot.tencent.com`
- * 3. **JWT 过期时间**：从 access_token 的 payload.exp 读
+ * 国内站 copilot.tencent.com 与国际站 www.workbuddy.ai 协议同构，
+ * 差异由构造参数传入：域名、模型路径列表、system 首条要求、续期寿命。
  */
-object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
+open class WorkBuddyBase(
+    override val id: String,
+    override val displayName: String,
+    override val vendor: String,
+    private val base: String,
+    private val modelPaths: List<String>,
+    private val requireSystemFirst: Boolean,
+    refreshLifespanMs: Long,
+    refreshMode: RefreshCapability.RefreshMode,
+) : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     OAuthProtocol {
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true, repeatable = false),
         refresh = RefreshCapability(
             supported = true, oneShot = false,
-            // 上游续期响应 expiresIn=2419200 秒 = 28 天。
-            lifespanMs = 2_419_200_000L, renewAtPercent = 50,
-            mode = RefreshCapability.RefreshMode.TOKEN,
+            lifespanMs = refreshLifespanMs, renewAtPercent = 50,
+            mode = refreshMode,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         stickySession = true,
     )
 
-    override val id = "buddy"
-    override val displayName = "WorkBuddy"
-    override val vendor = "腾讯 · 国内"
     override val brandColor = 0xFF0A7AFF
+
+    /** 图标复用国内版资源。 */
+    override val iconName = "ic_ch_buddy"
 
     /** 登录走 [BuddyLogin] 的授权 state + 轮询换票流程。 */
     override val loginKind = Channel.LoginKind.OAUTH
@@ -69,16 +71,16 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override val defaultModel = "hy4flash-free"
 
     /** 主域名。 */
-    private const val BASE = "https://copilot.tencent.com"
+    private val BASE: String get() = base
 
-    private const val EP_CHAT = "/v2/chat/completions"
+    private val EP_CHAT = "/v2/chat/completions"
 
-    private const val EP_REFRESH = "/v2/plugin/auth/token/refresh"
+    private val EP_REFRESH = "/v2/plugin/auth/token/refresh"
 
-    private const val UA = "CodeBuddyIDE/1.106.1"
+    private val UA = "CodeBuddyIDE/1.106.1"
 
     /** IDE 版本号，进 X-IDE-Version 头。 */
-    private const val IDE_VERSION = "1.106.1"
+    private val IDE_VERSION = "1.106.1"
 
     /**
      * 授权登录协议。
@@ -97,25 +99,26 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     /** OAuth 完成：用回调内容换账号。 */
     override suspend fun complete(payload: String?): Account? = loginProtocol.complete(payload)
 
-    /** `X-Domain` 头的值，从 [BASE] 派生保证同域。 */
+    /** `X-Domain` 头的值，从 [BASE] 派生并剥掉 www 前缀（国际站要求裸域）。 */
     private val DOMAIN: String
-        get() = BASE.removePrefix("https://").removePrefix("http://").trimEnd('/')
+        get() = BASE.removePrefix("https://").removePrefix("http://")
+            .trimEnd('/').removePrefix("www.")
 
-    private const val EP_USER_RESOURCE = "/v2/billing/meter/get-user-resource"
+    private val EP_USER_RESOURCE = "/v2/billing/meter/get-user-resource"
 
-    private const val EP_CHECKIN_STATUS = "/v2/billing/meter/checkin-activity-status"
+    private val EP_CHECKIN_STATUS = "/v2/billing/meter/checkin-activity-status"
 
-    private const val EP_CHECKIN_CLAIM = "/v2/billing/meter/daily-checkin"
+    private val EP_CHECKIN_CLAIM = "/v2/billing/meter/daily-checkin"
 
     /** 上游「今日已签到」。 */
-    private const val CODE_ALREADY_CLAIMED = 10001
-    private const val CODE_ALREADY_CLAIMED_ALT = 1001
+    private val CODE_ALREADY_CLAIMED = 10001
+    private val CODE_ALREADY_CLAIMED_ALT = 1001
 
     /** 上游「无领取资格」。 */
-    private const val CODE_NO_QUALIFICATION = 1002
+    private val CODE_NO_QUALIFICATION = 1002
 
     /** 上游「活动已结束」。 */
-    private const val CODE_ACTIVITY_ENDED = 1003
+    private val CODE_ACTIVITY_ENDED = 1003
 
     /** 进程内盐，参与请求 ID，重启后不会与上一次登录撞。 */
     private val convSalt: String = java.util.UUID.randomUUID().toString().substring(0, 8)
@@ -249,7 +252,9 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
-        val raw = sanitizeBody(applyModelQuirks(body).toString()).toByteArray(Charsets.UTF_8)
+        val prepared = applyModelQuirks(body)
+        if (requireSystemFirst) ensureSystemFirst(prepared)
+        val raw = sanitizeBody(prepared.toString()).toByteArray(Charsets.UTF_8)
         val req = Request.Builder()
             .url(url)
             .headers(headers(account).toHeaders())
@@ -285,6 +290,18 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
         }
+    }
+
+    /** 国际站要求首条消息是 system：缺失或不在首位时前插一条助手身份描述。 */
+    private fun ensureSystemFirst(body: JSONObject) {
+        val msgs = body.optJSONArray("messages") ?: org.json.JSONArray()
+        val first = msgs.optJSONObject(0)
+        if (first != null && first.optString("role").equals("system", ignoreCase = true)) return
+        val withSystem = org.json.JSONArray()
+        withSystem.put(JSONObject().put("role", "system")
+            .put("content", "You are CodeBuddy, a helpful AI coding assistant."))
+        for (i in 0 until msgs.length()) withSystem.put(msgs.get(i))
+        body.put("messages", withSystem)
     }
 
     /** 错误分类：CodeBuddy 业务码优先，裸 403/429 判限流不判凭据失效。 */
@@ -404,7 +421,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         val ids = LinkedHashSet<String>()
         val meta = LinkedHashMap<String, JSONObject>()
-        for (path in listOf("/console/enterprises/personal/models", "/v3/config")) {
+        for (path in modelPaths) {
             val data = modelData(account, BASE + path) ?: continue
             val metaIds = LinkedHashSet<String>()
             data.optJSONArray("models")?.let { arr ->
@@ -533,7 +550,6 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                     .ifEmpty { item.optString("PackageName") }
                     .ifEmpty { item.optString("PackageCode") }
                 if (name.isEmpty()) continue
-                val unit = item.optString("CapacityUnit").ifEmpty { item.optString("OriginUnit") }
                 val expiredTime = item.optString("ExpiredTime")
                 // 上游 Status 是**数字** 3 = 已过期。
                 // optString 会把数字 3 变成 "3"，用 != "EXPIRED" 判会恒 true → 过期包被当有效，额度虚高。
@@ -560,11 +576,11 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
                         remaining = remaining,
                         total = amount,
                         used = preciseNum(item, "CycleCapacityUsed"),
-                        unit = unit.ifEmpty { "credit" },
+                        unit = "积分",
                     )
                 )
             }
-            Credits(total = Math.round(total * 100) / 100.0, unit = "credit", packages = packages)
+            Credits(total = Math.round(total * 100) / 100.0, unit = "积分", packages = packages)
         } catch (e: Exception) {
             RLog.e("WorkBuddy", "查询积分失败", e)
             null
@@ -636,7 +652,7 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
             val gained = claimO.optJSONObject("data")
                 ?.optDouble("credit", 0.0)
                 ?: 0.0
-            CheckinResult.Claimed(credit = gained, unit = "credit")
+            CheckinResult.Claimed(credit = gained, unit = "积分")
         } catch (e: Exception) {
             RLog.e("WorkBuddy", "签到失败", e)
             CheckinResult.Failed(e.message ?: "未知错误")
@@ -845,4 +861,30 @@ object WorkBuddyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCa
     @Volatile
     var lastTravelError: String = ""
         private set
+}
+
+/** 国内站：copilot.tencent.com，续期寿命 28 天 TOKEN 模式。 */
+object WorkBuddyChannel : WorkBuddyBase(
+    id = "buddy",
+    displayName = "WorkBuddy",
+    vendor = "腾讯 · 国内",
+    base = "https://copilot.tencent.com",
+    modelPaths = listOf("/console/enterprises/personal/models", "/v3/config"),
+    requireSystemFirst = false,
+    refreshLifespanMs = 2_419_200_000L,
+    refreshMode = RefreshCapability.RefreshMode.TOKEN,
+)
+
+/** 国际站：www.workbuddy.ai，无企业模型端点，首条必须 system，续期寿命 365 天 FIXED。 */
+object WorkBuddyIntlChannel : WorkBuddyBase(
+    id = "buddy_intl",
+    displayName = "WorkBuddy 国际版",
+    vendor = "Tencent WorkBuddy",
+    base = "https://www.workbuddy.ai",
+    modelPaths = listOf("/v3/config"),
+    requireSystemFirst = true,
+    refreshLifespanMs = 31_536_000_000L,
+    refreshMode = RefreshCapability.RefreshMode.FIXED,
+) {
+    override val defaultModel = "default-model"
 }

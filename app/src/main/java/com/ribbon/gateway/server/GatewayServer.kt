@@ -601,6 +601,9 @@ class GatewayServer(
                                 streaming = streaming,
                                 // 客户端断开：中止档，不算上游故障也不算本地未完成
                                 aborted = outcome.aborted,
+                                // 上游限流可恢复，单独归档不计失败
+                                rateLimited = outcome.errorKind == ErrorKind.RateLimited ||
+                                    outcome.errorKind == ErrorKind.ModelRateLimited,
                                 // 已写客户端的失败分两类：流内错误帧是上游故障（红），
                                 // 转发中断才是本地未完成（黄）。总时限超时也是本地未完成。
                                 localIncomplete = !outcome.ok && !outcome.aborted &&
@@ -616,7 +619,9 @@ class GatewayServer(
                             reason = outcome.reason,
                             tokens = outcome.totalTokens,
                             cachedTokens = outcome.cachedTokens,
-                            counted = !outcome.aborted && !(
+                            counted = !outcome.aborted &&
+                                outcome.errorKind != ErrorKind.RateLimited &&
+                                outcome.errorKind != ErrorKind.ModelRateLimited && !(
                                 !outcome.ok && outcome.errorKind == null &&
                                     (outcome.committed || outcome.httpCode == 504)),
                         )

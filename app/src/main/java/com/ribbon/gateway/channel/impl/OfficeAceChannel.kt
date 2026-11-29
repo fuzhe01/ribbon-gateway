@@ -64,6 +64,7 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
             mode = RefreshCapability.RefreshMode.STS,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsModelList = true,
         supportsStreaming = true,
         stickySession = false,
@@ -918,7 +919,7 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
                 total += totalV ?: 0.0; used += usedV ?: 0.0
                 pkgs.add(CreditPackage(
                     name = name, remaining = remainV,
-                    total = totalV ?: 0.0, used = usedV ?: 0.0, unit = "credit",
+                    total = totalV ?: 0.0, used = usedV ?: 0.0, unit = "积分",
                 ))
             }
         }
@@ -935,11 +936,11 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
             total += totalV ?: 0.0; used += usedV ?: 0.0
             pkgs.add(CreditPackage(
                 name = name, remaining = remainV,
-                total = totalV ?: 0.0, used = usedV ?: 0.0, unit = "credit",
+                total = totalV ?: 0.0, used = usedV ?: 0.0, unit = "积分",
             ))
         }
         if (pkgs.isEmpty()) return@withContext null
-        Credits(total = maxOf(0.0, total - used), unit = "credit", packages = pkgs)
+        Credits(total = maxOf(0.0, total - used), unit = "积分", packages = pkgs)
     }
 
     // ── 签到 ───────────────────────────────────────────────────────
@@ -1004,13 +1005,13 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
         val eff = isoSec(d.optString("effective_time"))
         val isToday = eff > 0 && beijingDay(eff) == todayBeijing()
         val gained = maxOf(0.0, num(d.opt("points")) - num(d.opt("current_value")))
-        if (src == "claim" && isToday) return@withContext CheckinResult.Claimed(gained, "credit")
+        if (src == "claim" && isToday) return@withContext CheckinResult.Claimed(gained, "积分")
         if (isToday) return@withContext CheckinResult.AlreadyClaimed
-        if (src != "claim") return@withContext CheckinResult.Claimed(0.0, "credit")
+        if (src != "claim") return@withContext CheckinResult.Claimed(0.0, "积分")
         val dayKey = todayBeijing()
         if (claimedTodayUids[account.uid] == dayKey) return@withContext CheckinResult.AlreadyClaimed
         claimedTodayUids[account.uid] = dayKey
-        CheckinResult.Claimed(gained, "credit")
+        CheckinResult.Claimed(gained, "积分")
     }
 
     /** 本进程今日已成功签到的账号（防重复领取）。 */

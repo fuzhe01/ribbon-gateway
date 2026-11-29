@@ -33,6 +33,7 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.RaccoonChannel)
         register(com.ribbon.gateway.channel.impl.TraeChannel)
         register(com.ribbon.gateway.channel.impl.WorkBuddyChannel)
+        register(com.ribbon.gateway.channel.impl.WorkBuddyIntlChannel)
         // 加一个渠道 = 在 impl/ 下写 XxxChannel.kt + 在这里加一行，不需要改别处。
     }
 

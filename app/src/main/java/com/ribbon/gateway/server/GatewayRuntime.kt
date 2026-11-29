@@ -207,8 +207,8 @@ class GatewayRuntime {
             }
         }
         totalRequestsCounter.incrementAndGet()
-        // 中止/本地未完成/熔断跳过不是上游失败，不计入成功与失败
-        val counted = !rec.aborted && !rec.localIncomplete && !rec.breakerSkipped
+        // 中止/本地未完成/熔断跳过/上游限流不是故障，不计入成功与失败
+        val counted = !rec.aborted && !rec.localIncomplete && !rec.breakerSkipped && !rec.rateLimited
         if (counted) {
             if (rec.ok) successRequestsCounter.incrementAndGet()
             else failedRequestsCounter.incrementAndGet()
@@ -283,6 +283,9 @@ data class RequestRecord(
 
     /** 是否因熔断跳过（没发出去）。 */
     val breakerSkipped: Boolean = false,
+
+    /** 上游限流（账号级或模型级）。可恢复，不计入失败。 */
+    val rateLimited: Boolean = false,
 
     /** 尝试次数（故障转移重试了几轮）。 */
     val attempts: Int = 1,

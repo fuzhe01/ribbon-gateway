@@ -25,16 +25,19 @@ object BuddyLogin {
     /** 按 provider 分派的上游地址。 */
     private val ENDPOINT_BY_PROVIDER = mapOf(
         "buddy" to "https://copilot.tencent.com",
+        "buddy_intl" to "https://www.workbuddy.ai",
     )
 
     /** 按 provider 分派的 User-Agent。 */
     private val UA_BY_PROVIDER = mapOf(
         "buddy" to "CodeBuddyIDE/1.106.1",
+        "buddy_intl" to "CodeBuddyIDE/1.106.1",
     )
 
     /** 按 provider 分派的平台标识。 */
     private val PLATFORM_BY_PROVIDER = mapOf(
         "buddy" to "ide",
+        "buddy_intl" to "ide",
     )
 
     /** 没在分派表里的 provider 的兜底值。 */
@@ -329,7 +332,8 @@ object BuddyLogin {
         ENDPOINT_BY_PROVIDER[provider] ?: ENDPOINT_DEFAULT
 
     private fun domainOf(provider: String): String = runCatching {
-        java.net.URI(endpointOf(provider)).host.orEmpty()
+        // 国际站 X-Domain 用裸域 workbuddy.ai，不带 www 前缀
+        java.net.URI(endpointOf(provider)).host.orEmpty().removePrefix("www.")
     }.getOrDefault("").ifEmpty { DOMAIN_DEFAULT }
 
     private fun enc(v: String): String = java.net.URLEncoder.encode(v, "UTF-8")

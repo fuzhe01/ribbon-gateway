@@ -44,6 +44,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             mode = RefreshCapability.RefreshMode.TOKEN,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         stickySession = false,
     )

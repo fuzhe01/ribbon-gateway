@@ -2045,6 +2045,10 @@ class WebLoginActivity : android.app.Activity() {
                 "copilot.tencent.com", "www.workbuddy.cn", "www.codebuddy.cn",
                 "workbuddy.cn", "codebuddy.cn", "tencent.com",
             ),
+            // WorkBuddy 国际站
+            "workbuddy.ai" to listOf(
+                "www.workbuddy.ai", "workbuddy.ai", "codebuddy.ai", "www.codebuddy.ai",
+            ),
             // MiniMax：国内 minimax.cn / minimaxi.com 两套域
             "minimax.cn" to listOf(
                 "account.minimax.cn", "agent.minimax.cn", "minimax.cn",

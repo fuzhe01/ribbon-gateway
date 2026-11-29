@@ -39,6 +39,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         checkin = CheckinCapability(daily = true, repeatable = false),
         refresh = null,
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         stickySession = false,
     )

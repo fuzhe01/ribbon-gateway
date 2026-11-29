@@ -54,6 +54,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             mode = RefreshCapability.RefreshMode.TOKEN,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         stickySession = false,
     )
@@ -255,7 +256,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                     return@withContext CheckinResult.AlreadyClaimed
                 }
                 val points = data.optJSONObject("popup")?.optDouble("points", 0.0) ?: 0.0
-                CheckinResult.Claimed(credit = points, unit = "point")
+                CheckinResult.Claimed(credit = points, unit = "积分")
             } catch (e: Exception) {
                 RLog.e("Raccoon", "领取登录奖励失败", e)
                 CheckinResult.Failed(e.message ?: "未知错误")
@@ -728,13 +729,13 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 "充值积分" to data.optDouble("topup_points", -1.0),
             ).forEach { (name, v) ->
                 if (v >= 0 && !(name == "会员积分" && v == 0.0)) {
-                    packages.add(CreditPackage(name, v, v, 0.0, "point"))
+                    packages.add(CreditPackage(name, v, v, 0.0, "积分"))
                 }
             }
             if (packages.isEmpty()) {
-                packages.add(CreditPackage("可用积分", available, available, 0.0, "point"))
+                packages.add(CreditPackage("可用积分", available, available, 0.0, "积分"))
             }
-            Credits(total = available, unit = "point", packages = packages)
+            Credits(total = available, unit = "积分", packages = packages)
         } catch (e: Exception) {
             RLog.e("Raccoon", "查询积分失败", e)
             null

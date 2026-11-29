@@ -52,6 +52,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             mode = RefreshCapability.RefreshMode.TOKEN,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         stickySession = false,
     )
@@ -715,7 +716,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                     val remain = looseAmount(q.opt("remaining")) ?: looseAmount(q.opt("available")) ?: continue
                     cycle += remain
                     pkgs.add(CreditPackage(label, remain, looseAmount(q.opt("total")) ?: remain,
-                        looseAmount(q.opt("used")) ?: 0.0, "Credits"))
+                        looseAmount(q.opt("used")) ?: 0.0, "积分"))
                 }
                 data.optJSONArray("dedicatedResourcePackages")?.let { packs ->
                     for (i in 0 until packs.length()) {
@@ -725,12 +726,12 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                         if (name.isEmpty() || remain == null) continue
                         cycle += remain
                         pkgs.add(CreditPackage(name, remain, looseAmount(p.opt("total")) ?: remain,
-                            looseAmount(p.opt("used")) ?: 0.0, "Credits"))
+                            looseAmount(p.opt("used")) ?: 0.0, "积分"))
                     }
                 }
                 if (pkgs.isEmpty()) return@withContext null
                 ChannelErrors.clearFor(id, account.uid, ChannelErrors.CREDITS)
-                Credits(total = cycle, unit = "Credits", packages = pkgs)
+                Credits(total = cycle, unit = "积分", packages = pkgs)
             }
         } catch (e: Exception) {
             ChannelErrors.reportFor(id, account.uid, ChannelErrors.CREDITS, e.message ?: "额度查询失败")
@@ -863,7 +864,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                     d.optBoolean("replayed", false) -> CheckinResult.AlreadyClaimed
                     status == "BLOCKED" && d.optString("failureCode") == "SAME_PERSON_ALREADY_CLAIMED" -> CheckinResult.AlreadyClaimed
                     status == "BLOCKED" -> CheckinResult.Failed("领取被拒（${d.optString("failureCode", "BLOCKED")}）")
-                    else -> CheckinResult.Claimed(reward ?: 0.0, "Credits")
+                    else -> CheckinResult.Claimed(reward ?: 0.0, "积分")
                 }
                 ChannelErrors.clearFor(id, account.uid, ChannelErrors.CHECKIN)
                 result

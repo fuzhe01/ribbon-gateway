@@ -61,6 +61,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             mode = com.ribbon.gateway.channel.RefreshCapability.RefreshMode.STS,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsModelList = true,
         supportsStreaming = true,
         supportsTools = true,
@@ -731,14 +732,14 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                         remaining = remain,
                         total = amount,
                         used = m.optDouble("package_credit_used", 0.0),
-                        unit = "credit",
+                        unit = "积分",
                     )
                 )
             }
             // 余额字段缺失判失败，不落 0；没有 Total 条目时用分项之和
             val fallback = if (packages.isNotEmpty()) packages.sumOf { it.remaining } else null
             val resolved = (total ?: fallback) ?: return@withContext null
-            Credits(total = resolved, unit = "credit", packages = packages)
+            Credits(total = resolved, unit = "积分", packages = packages)
         } catch (e: Exception) {
             RLog.e("CodeArts", "查询额度失败", e)
             null
@@ -854,7 +855,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
 
             val credit = claimData?.optDouble("benefitAmount", 0.0)?.takeIf { it > 0 }
                 ?: activity.optDouble("benefitAmount", 0.0)
-            CheckinResult.Claimed(credit = credit, unit = "credit")
+            CheckinResult.Claimed(credit = credit, unit = "积分")
         } catch (e: Exception) {
             RLog.e("CodeArts", "签到失败", e)
             CheckinResult.Failed(e.message ?: "未知错误")

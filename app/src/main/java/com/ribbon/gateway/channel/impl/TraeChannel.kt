@@ -49,6 +49,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             renewAtPercent = 50,
         ),
         supportsCredits = true,
+        creditUnit = "积分",
         supportsStreaming = true,
         stickySession = false,
     )
@@ -771,7 +772,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         remaining = remain,
                         total = limit,
                         used = pkgUsed,
-                        unit = "credit",
+                        unit = "积分",
                     )
                 )
                 remainSum += remain
@@ -783,7 +784,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             // total_balance 有就用，没有按各包剩余求和
             val total = o.optDouble("total_balance", -1.0)
                 .takeIf { it >= 0 } ?: remainSum
-            Credits(total = total, unit = "credit", packages = packages)
+            Credits(total = total, unit = "积分", packages = packages)
         } catch (e: Exception) {
             RLog.e("TRAE", "查询积分失败", e)
             null
@@ -870,7 +871,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             // credits 是本次获得的基础额度，extra_credits 是额外奖励
             val gained = claimO.optDouble("credits", 0.0) +
                 claimO.optDouble("extra_credits", 0.0)
-            CheckinResult.Claimed(credit = gained, unit = "credit")
+            CheckinResult.Claimed(credit = gained, unit = "积分")
         } catch (e: Exception) {
             RLog.e("TRAE", "签到失败", e)
             CheckinResult.Failed(e.message ?: "未知错误")
