@@ -750,13 +750,53 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * granted != true → 已领取（每号一次，不是每日）
      */
     /**
-     * 桌面端登录奖励。
-     *
-     * 两端的奖励走同一个 checkin 入口时只领 desktop；
-     * 需要领 mobile 的调 [claimLoginReward] 并传 "mobile"。
+     * 每日积分：GET office/v3/setting_info 触发网页登录初始化并发放，
+     * 从 point_grant_popups 取 source=daily 的到账积分。
+     * 客户端 login/points/grant 端点不触发发放，只返回 granted:false。
      */
     override suspend fun checkin(account: Account): CheckinResult? =
-        claimLoginReward(account, "desktop")
+        withContext(Dispatchers.IO) {
+            val headers = webHeaders(account).toMutableMap()
+            headers["User-Agent"] =
+                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/142.0.0.0 Safari/537.36"
+            headers["Referer"] = "$BASE/work/home"
+            val req = Request.Builder()
+                .url(BASE + "/api/web/office/v3/setting_info")
+                .headers(headers.toHeaders())
+                .get()
+                .build()
+            try {
+                val resp = Http.client.newCall(req).execute()
+                val text = resp.body?.string().orEmpty()
+                val code = resp.code
+                resp.close()
+                if (code !in 200..299) {
+                    return@withContext CheckinResult.Failed("网页登录初始化失败 HTTP $code")
+                }
+                val o = runCatching { JSONObject(text) }.getOrNull()
+                    ?: return@withContext CheckinResult.Failed("响应非 JSON")
+                if (o.optInt("code", -1) != 0) {
+                    return@withContext CheckinResult.Failed(
+                        o.optString("message").ifEmpty { "业务码 " + o.optInt("code") })
+                }
+                val popups = o.optJSONObject("data")?.optJSONArray("point_grant_popups")
+                if (popups != null) {
+                    for (i in 0 until popups.length()) {
+                        val p = popups.optJSONObject(i) ?: continue
+                        if (p.optString("source") != "daily") continue
+                        return@withContext CheckinResult.Claimed(
+                            credit = p.optDouble("points", 0.0), unit = "积分")
+                    }
+                }
+                // 没有弹窗：查账单确认今日是否已发放
+                val st = checkinStatus(account)
+                if (st?.todayCheckedIn == true) CheckinResult.AlreadyClaimed
+                else CheckinResult.Failed("网页登录已初始化，上游未返回每日积分")
+            } catch (e: Exception) {
+                RLog.e("Raccoon", "每日网页登录失败", e)
+                CheckinResult.Failed(e.message ?: "未知错误")
+            }
+        }
 
     /** 只读查询每日登录奖励状态：读积分账单判断今日是否已发放。 */
     override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =

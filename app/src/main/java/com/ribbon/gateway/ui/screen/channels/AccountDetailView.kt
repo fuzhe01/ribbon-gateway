@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,12 +27,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.Account
@@ -221,6 +225,48 @@ internal fun AccountDetailScreen(
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(WbTheme.dimens.xs))
+                // API Key 明文全量显示，点击复制。禁止打码、禁止截断、禁止折叠隐藏。
+                run {
+                    val ak = acc.extra.optString("meoo_project_ak")
+                        .ifEmpty { acc.extra.optString("api_key") }
+                        .ifEmpty { acc.extra.optString("apiKey") }
+                    if (ak.isNotEmpty()) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(WbShapes.continuous(WbTheme.dimens.radiusInput))
+                                .clickable {
+                                    copyToClipboard(context, ak)
+                                    chToast(context, "已复制 API Key")
+                                }
+                                .padding(vertical = WbTheme.dimens.xs),
+                        ) {
+                            ChText(
+                                text = "API Key（点击复制）",
+                                style = WbTheme.type.body,
+                                color = WbTheme.colors.textPrimary,
+                                maxLines = 1,
+                            )
+                            Spacer(Modifier.height(WbTheme.dimens.xxs))
+                            // 整串输出，不限行数，不省略号
+                            ChText(
+                                text = ak,
+                                style = WbTheme.type.caption,
+                                color = WbTheme.colors.textSecondary,
+                                maxLines = Int.MAX_VALUE,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                        ChDivider()
+                    } else if (ch?.id == "meoo") {
+                        ChRow(
+                            title = "创建密钥",
+                            subtitle = "用当前登录态签发 API Key，之后对话不再依赖 Cookie",
+                            onClick = { dialog = DetailAction.CreateApiKey },
+                        )
+                        ChDivider()
+                    }
+                }
                 if (acc.accessToken.isNotEmpty()) {
                     ChRow(
                         title = "复制 token",
@@ -278,6 +324,16 @@ internal fun AccountDetailScreen(
                 },
                 onDismiss = { dialog = null },
             )
+
+            DetailAction.CreateApiKey -> CreateApiKeyDialog(
+                account = acc,
+                onDone = {
+                    dialog = null
+                    refresh()
+                    onChanged()
+                },
+                onDismiss = { dialog = null },
+            )
         }
     }
 
@@ -296,6 +352,45 @@ internal fun AccountDetailScreen(
 private sealed class DetailAction {
     data object Delete : DetailAction()
     data object EditPriority : DetailAction()
+    data object CreateApiKey : DetailAction()
+}
+
+/** 用当前登录态签发 API Key：Cookie → 个人 AK → 建项目 → 开云服务 → 项目 AK。 */
+@Composable
+private fun CreateApiKeyDialog(
+    account: com.ribbon.gateway.store.Account,
+    onDone: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf("将用当前登录态签发 API Key，签发后对话不再依赖 Cookie") }
+    val scope = rememberCoroutineScope()
+    ChDialog(
+        title = "创建密钥",
+        message = status,
+        onDismiss = { if (!busy) onDismiss() },
+        confirmText = if (busy) "签发中…" else "开始签发",
+        onConfirm = {
+            if (!busy) {
+                busy = true
+                status = "正在签发…"
+                scope.launch {
+                    val r = withContext(Dispatchers.IO) {
+                        runCatching {
+                            com.ribbon.gateway.channel.impl.MeooChannel.issueApiKey(account)
+                        }
+                    }
+                    busy = false
+                    r.onSuccess {
+                        status = "已签发 API Key"
+                        onDone()
+                    }.onFailure {
+                        status = "签发失败：" + (it.message ?: "未知错误")
+                    }
+                }
+            }
+        },
+    )
 }
 
 @Composable
