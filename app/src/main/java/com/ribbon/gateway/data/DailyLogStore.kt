@@ -48,6 +48,8 @@ object DailyLogStore {
     /** 清空小时桶与失败原因明细，保留按天汇总；落盘成功才返回 true。 */
     fun cleanDetail(): Boolean = synchronized(lock) {
         hourBuckets.clear()
+        hourOkBuckets.clear()
+        hourWarnBuckets.clear()
         days.keys.toList().forEach { k ->
             days[k] = days[k]?.copy(failReasons = emptyMap()) ?: return@forEach
         }
@@ -71,7 +73,7 @@ object DailyLogStore {
         runCatching {
             val o = JSONObject(f.readText(Charsets.UTF_8))
             for (key in o.keys()) {
-                if (key == "__hours") continue
+                if (key == "__hours" || key == "__hours_ok" || key == "__hours_warn") continue
                 days[key] = DayStats.fromJson(o.getJSONObject(key))
             }
             o.optJSONObject("__hours")?.let { hours ->
@@ -84,6 +86,27 @@ object DailyLogStore {
                     hourBuckets[day] = buckets
                 }
             }
+            // 成功/警告小时桶；旧文件没有这两个键时视为全 0
+            o.optJSONObject("__hours_ok")?.let { hours ->
+                for (day in hours.keys()) {
+                    val arr = hours.optJSONArray(day) ?: continue
+                    val buckets = mutableMapOf<Int, Int>()
+                    for (i in 0 until minOf(24, arr.length())) {
+                        buckets[i] = arr.optInt(i, 0)
+                    }
+                    hourOkBuckets[day] = buckets
+                }
+            }
+            o.optJSONObject("__hours_warn")?.let { hours ->
+                for (day in hours.keys()) {
+                    val arr = hours.optJSONArray(day) ?: continue
+                    val buckets = mutableMapOf<Int, Int>()
+                    for (i in 0 until minOf(24, arr.length())) {
+                        buckets[i] = arr.optInt(i, 0)
+                    }
+                    hourWarnBuckets[day] = buckets
+                }
+            }
         }.onFailure {
             RLog.w("DailyLog", "统计文件加载失败: ${it.message}")
         }
@@ -94,7 +117,7 @@ object DailyLogStore {
         runCatching {
             val o = JSONObject()
             days.forEach { (k, v) -> o.put(k, v.toJson()) }
-            // 小时桶
+            // 小时桶：请求数 / 成功数 / 警告数三份
             val hours = JSONObject()
             hourBuckets.forEach { (day, buckets) ->
                 val arr = org.json.JSONArray()
@@ -102,6 +125,20 @@ object DailyLogStore {
                 hours.put(day, arr)
             }
             o.put("__hours", hours)
+            val hoursOk = JSONObject()
+            hourOkBuckets.forEach { (day, buckets) ->
+                val arr = org.json.JSONArray()
+                (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
+                hoursOk.put(day, arr)
+            }
+            o.put("__hours_ok", hoursOk)
+            val hoursWarn = JSONObject()
+            hourWarnBuckets.forEach { (day, buckets) ->
+                val arr = org.json.JSONArray()
+                (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
+                hoursWarn.put(day, arr)
+            }
+            o.put("__hours_warn", hoursWarn)
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(o.toString(), Charsets.UTF_8)
             if (!tmp.renameTo(f)) {
@@ -119,6 +156,12 @@ object DailyLogStore {
     /** 小时桶：day → (hour → 请求数)，供今日分布图。 */
     private val hourBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
 
+    /** 小时成功桶：day → (hour → 成功数)，趋势柱按真实成功率上色。 */
+    private val hourOkBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
+
+    /** 小时警告桶：day → (hour → 警告数)。中止/限流/本地未完成等非故障。 */
+    private val hourWarnBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
+
     /** 记录一次请求；失败时 reason 入失败原因桶。落盘按 5 秒节流。 */
     fun record(
         provider: String,
@@ -129,12 +172,14 @@ object DailyLogStore {
         tokens: Long = 0L,
         cachedTokens: Long = 0L,
         counted: Boolean = true,
+        warn: Boolean = false,
     ) {
         val now = TimeSource.millis()
         val day = dayKey(now)
         val hour = hourOf(now)
         synchronized(lock) {
-            var cur = (days[day] ?: DayStats(day = day)).plus(provider, ok, elapsedMs, counted)
+            var cur = (days[day] ?: DayStats(day = day))
+                .plus(provider, ok, elapsedMs, counted, warn)
             if (tokens > 0L || cachedTokens > 0L) {
                 cur = cur.copy(
                     tokens = cur.tokens + tokens.coerceAtLeast(0L),
@@ -153,6 +198,13 @@ object DailyLogStore {
             // 小时桶
             val buckets = hourBuckets.getOrPut(day) { mutableMapOf() }
             buckets[hour] = (buckets[hour] ?: 0) + 1
+            if (ok && counted) {
+                val okb = hourOkBuckets.getOrPut(day) { mutableMapOf() }
+                okb[hour] = (okb[hour] ?: 0) + 1
+            } else if (warn || !counted) {
+                val wb = hourWarnBuckets.getOrPut(day) { mutableMapOf() }
+                wb[hour] = (wb[hour] ?: 0) + 1
+            }
             dirty = true
             if (now - lastSaveAtMs >= SAVE_INTERVAL_MS) save()
         }
@@ -199,19 +251,23 @@ object DailyLogStore {
         }
     }
 
-    /**
-     * 今日按小时的三元组：(小时起始时间戳, 请求数, 成功数)。
-     * 成功数恒为 0：小时桶只累计请求数，无按小时成败拆分。
-     */
-    fun todayHourTriples(nowMs: Long = TimeSource.millis()): List<Triple<Long, Int, Int>> {
+    /** 今日逐小时 (起始毫秒, 总数, 成功数, 警告数)，趋势柱按三段上色。 */
+    fun todayHourQuads(nowMs: Long = TimeSource.millis()): List<HourStat> {
         val today = dayKey(nowMs)
         val startOfDay = runCatching {
             SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(today)?.time ?: 0L
         }.getOrDefault(0L)
         synchronized(lock) {
             val buckets = hourBuckets[today]
+            val okb = hourOkBuckets[today]
+            val wb = hourWarnBuckets[today]
             return (0 until 24).map { h ->
-                Triple(startOfDay + h * 3_600_000L, buckets?.get(h) ?: 0, 0)
+                HourStat(
+                    startMs = startOfDay + h * 3_600_000L,
+                    total = buckets?.get(h) ?: 0,
+                    ok = okb?.get(h) ?: 0,
+                    warn = wb?.get(h) ?: 0,
+                )
             }
         }
     }
@@ -220,12 +276,24 @@ object DailyLogStore {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
 }
 
-/** 一天的统计：requests / ok / failed / avgMs / tokens 及渠道、失败原因分布。 */
+/** 一个时间桶的成败拆分，趋势柱按三段上色。 */
+data class HourStat(
+    val startMs: Long,
+    val total: Int,
+    val ok: Int,
+    val warn: Int,
+) {
+    val failed: Int get() = (total - ok - warn).coerceAtLeast(0)
+}
+
+/** 一天的统计：requests / ok / warn / failed / avgMs / tokens 及渠道、失败原因分布。 */
 data class DayStats(
     val day: String,
     val requests: Int = 0,
     val ok: Int = 0,
     val failed: Int = 0,
+    /** 警告数：中止/限流/本地未完成等非故障请求。 */
+    val warn: Int = 0,
     val totalMs: Long = 0,
     val tokens: Long = 0,
     /** 缓存命中 token 数（用于算命中率）。 */
@@ -249,12 +317,21 @@ data class DayStats(
     val successRate: Double
         get() = if (ok + failed == 0) 0.0 else ok * 100.0 / (ok + failed)
 
-    fun plus(provider: String, success: Boolean, elapsedMs: Long, counted: Boolean = true): DayStats {
+    fun plus(
+        provider: String,
+        success: Boolean,
+        elapsedMs: Long,
+        counted: Boolean = true,
+        warn: Boolean = false,
+    ): DayStats {
         val prev = channels[provider] ?: ChannelDay()
+        // 警告档（中止/限流/本地未完成）进 warn，不算 failed；ok/failed 语义保持不变
+        val isWarn = !success && (warn || !counted)
         return copy(
             requests = requests + 1,
             ok = if (success) ok + 1 else ok,
-            failed = if (!success && counted) failed + 1 else failed,
+            failed = if (!success && counted && !warn) failed + 1 else failed,
+            warn = if (isWarn) this.warn + 1 else this.warn,
             totalMs = totalMs + elapsedMs,
             channels = channels + (provider to prev.plus(success, elapsedMs, counted)),
         )
@@ -278,6 +355,7 @@ data class DayStats(
             requests = requests + other.requests,
             ok = ok + other.ok,
             failed = failed + other.failed,
+            warn = warn + other.warn,
             totalMs = totalMs + other.totalMs,
             tokens = tokens + other.tokens,
             cachedTokens = cachedTokens + other.cachedTokens,
@@ -291,6 +369,7 @@ data class DayStats(
         put("requests", requests)
         put("ok", ok)
         put("failed", failed)
+        put("warn", warn)
         put("total_ms", totalMs)
         put("tokens", tokens)
         put("cached_tokens", cachedTokens)
@@ -336,6 +415,7 @@ data class DayStats(
                 requests = o.optInt("requests", 0),
                 ok = o.optInt("ok", 0),
                 failed = o.optInt("failed", 0),
+                warn = o.optInt("warn", 0),
                 totalMs = o.optLong("total_ms", 0L),
                 tokens = o.optLong("tokens", 0L),
                 cachedTokens = o.optLong("cached_tokens", 0L),

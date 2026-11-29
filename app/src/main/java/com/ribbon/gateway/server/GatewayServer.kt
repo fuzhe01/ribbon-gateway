@@ -410,6 +410,7 @@ class GatewayServer(
                         com.ribbon.gateway.data.DailyLogStore.record(
                             provider = account.provider, model = model,
                             ok = false, elapsedMs = 0L, reason = "并发已满",
+                            warn = true,
                         )
                         break
                     }
@@ -438,6 +439,7 @@ class GatewayServer(
                         com.ribbon.gateway.data.DailyLogStore.record(
                             provider = account.provider, model = model,
                             ok = false, elapsedMs = 0L, reason = "渠道不支持对话",
+                            warn = true,
                         )
                         continue
                     }
@@ -525,6 +527,7 @@ class GatewayServer(
                                 com.ribbon.gateway.data.DailyLogStore.record(
                                     provider = account.provider, model = model,
                                     ok = false, elapsedMs = queueMs, reason = "排队超时",
+                                    warn = true,
                                 )
                                 continue
                             }
@@ -623,6 +626,12 @@ class GatewayServer(
                                 outcome.errorKind != ErrorKind.RateLimited &&
                                 outcome.errorKind != ErrorKind.ModelRateLimited && !(
                                 !outcome.ok && outcome.errorKind == null &&
+                                    (outcome.committed || outcome.httpCode == 504)),
+                            // 警告档：中止 / 上游限流 / 本地未完成，与 RequestRecord 同口径
+                            warn = outcome.aborted ||
+                                outcome.errorKind == ErrorKind.RateLimited ||
+                                outcome.errorKind == ErrorKind.ModelRateLimited ||
+                                (!outcome.ok && outcome.errorKind == null &&
                                     (outcome.committed || outcome.httpCode == 504)),
                         )
                         // 原始日志：请求走哪个渠道、哪个账号、耗时多少

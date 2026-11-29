@@ -99,7 +99,7 @@ internal fun StatsView(
                     text = "日均 " + ((stats.ok + stats.failed) / max(1, range)) + " 次 · 失败合计 " +
                         stats.failed + " 次" +
                         (if (stats.requests > stats.ok + stats.failed)
-                            " · 中止 " + (stats.requests - stats.ok - stats.failed) else ""),
+                            " · 警告 " + (stats.requests - stats.ok - stats.failed) else ""),
                     style = TextStyle(fontSize = tokens.textMicro, color = tokens.textTertiary),
                 )
             }
@@ -115,7 +115,7 @@ internal fun StatsView(
             tokens = tokens,
             days = days,
             hours = if (range <= 1) {
-                com.ribbon.gateway.data.DailyLogStore.todayHourTriples()
+                com.ribbon.gateway.data.DailyLogStore.todayHourQuads()
             } else null,
             rangeLabel = rangeLabel(range),
         )
@@ -427,49 +427,46 @@ private fun topReason(d: DayStats): String {
 }
 
 /**
- * 趋势图：一根胶囊柱 = 一个时间桶。
+ * 趋势图：一根柱 = 一个时间桶，柱内按结果三段堆叠。
  *
  * ## 两种粒度
- * · **今天** → 24 个小时桶（[hours] 非 null）。日汇总在"今天"只有 1-2 条记录，
- *   画出来是孤柱，粒度必须下沉到小时。
- * · **7/15/30 天** → 每天一个桶，柱子数正好等于天数（逐项递增）。
+ * · **今天** → 24 个小时桶（[hours] 非 null），取 [com.ribbon.gateway.data.HourStat]。
+ * · **7/15/30 天** → 每天一个桶，取 [DayStats] 的 ok/warn/failed。
+ * 四个区间共用同一套绘制与刻度逻辑，只在桶来源和标签文字上分叉。
  *
- * 两条路径共用同一套绘制与配色，只在"桶的来源"和"标签文字"上分叉 ——
- * 复制一份绘制逻辑会出现两处改一处忘一处的老问题。
+ * ## 三段堆叠
+ * 从底到顶：成功（绿 tokens.ok）/ 警告（黄 tokens.warn）/ 失败（红 tokens.bad），
+ * 各段高度 = 该段数量 / maxTotal × 绘图高；整柱总高表达请求量。
+ * 色值与 [rateColor] 同一套。某段为 0 不画；空桶画 3dp 淡灰短横占位。
  *
- * ## 设计依据
- * 移动端不是仪表盘：**不要网格、不要坐标轴、不要图例**。
- * 柱高表达请求量（窗口内归一化），颜色表达健康度。
- * 标签只标首尾 —— 24 或 30 个逐项标会挤成一团，而用户看的是走向。
- *
- * ## 配色**复用** [rateColor]
- * 成功率配色在整个统计页只有一个判定入口：≥85% 绿、30–85% 黄、<30% 红。
- * 趋势柱必须与上方「成功率」数字同色，否则同一页会出现两套标准。
- * 无请求的桶画淡灰柱而不是不画 —— "那段时间没跑"本身是信息。
+ * ## 左侧刻度
+ * 绘图区左边留固定宽度画 Y 轴数字：0 / 中间值 / 最大值三档，
+ * 最大值取窗口内最大桶请求数。不画网格线与坐标轴线；底部仍只标首尾时间。
  */
 @Composable
 private fun TrendCard(
     tokens: LogTokens,
     days: List<DayStats>,
-    hours: List<Triple<Long, Int, Int>>?,
+    hours: List<com.ribbon.gateway.data.HourStat>?,
     rangeLabel: String,
 ) {
-    // 归一成统一的 (请求数, 成功数, 标签) 三元组，绘制层不再区分粒度
-    data class Bucket(val req: Int, val ok: Int, val label: String)
-
-    val buckets: List<Bucket> = if (hours != null) {
-        hours.map { (startMs, req, ok) ->
-            val h = java.util.Calendar.getInstance().apply { timeInMillis = startMs }
-                .get(java.util.Calendar.HOUR_OF_DAY)
-            Bucket(req, ok, String.format(java.util.Locale.US, "%02d:00", h))
-        }
-    } else {
-        // recentDays 返回的是「今天在前」的倒序，趋势图必须**左旧右新**，
-        // 否则横轴方向与时间相反（最右边是今天，最左边是 15 天前，读起来是倒的）。
-        days.reversed().map { Bucket(it.ok + it.failed, it.ok, it.day.takeLast(5)) }
+    // 统一桶：总数 / 成功 / 警告 / 标签；失败 = 总数 - 成功 - 警告
+    data class Bucket(val total: Int, val ok: Int, val warn: Int, val label: String) {
+        val failed: Int get() = (total - ok - warn).coerceAtLeast(0)
     }
 
-    val maxReq = buckets.maxOfOrNull { it.req }?.coerceAtLeast(1) ?: 1
+    val buckets: List<Bucket> = if (hours != null) {
+        hours.map { s ->
+            val h = java.util.Calendar.getInstance().apply { timeInMillis = s.startMs }
+                .get(java.util.Calendar.HOUR_OF_DAY)
+            Bucket(s.total, s.ok, s.warn, String.format(java.util.Locale.US, "%02d:00", h))
+        }
+    } else {
+        // recentDays 今天在前，趋势图左旧右新
+        days.reversed().map { Bucket(it.requests, it.ok, it.warn, it.day.takeLast(5)) }
+    }
+
+    val maxTotal = buckets.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
     WbCard(
         modifier = Modifier.padding(horizontal = tokens.pageMargin),
         contentPadding = tokens.cardPadding,
@@ -485,7 +482,7 @@ private fun TrendCard(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (hours != null) "每小时 · 柱高=请求量" else "每天 · 柱高=请求量",
+                text = if (hours != null) "每小时 · 成功/警告/失败" else "每天 · 成功/警告/失败",
                 style = TextStyle(fontSize = tokens.textMicro, color = tokens.textTertiary),
             )
         }
@@ -497,59 +494,103 @@ private fun TrendCard(
             val plotH = (h - labelH).coerceAtLeast(1f)
             val n = buckets.size
             if (n == 0) return@Canvas
-            val slot = w / n
-            // 24 小时时 slot 只有约 13dp，柱宽上限 26dp 不会触发；
-            // 7 天时 slot 约 45dp，上限 26dp 防止柱子胖成方块。
+            // 左侧刻度区：三档数字右对齐贴着绘图区
+            val axisW = 30.dp.toPx()
+            val plotW = (w - axisW).coerceAtLeast(1f)
+            val slot = plotW / n
             val barW = (slot * 0.58f).coerceAtMost(26.dp.toPx()).coerceAtLeast(1f)
-            // 柱底贴基线必须方（否则像悬空的胶囊），
-            // 顶部给 1dp 微圆只为去掉生硬的直角尖，不改变"方柱"的观感。
             val radius = androidx.compose.ui.geometry.CornerRadius(
                 1.dp.toPx().coerceAtMost(barW / 2f),
                 1.dp.toPx().coerceAtMost(barW / 2f),
             )
+            val okCol = tokens.ok
+            val warnCol = tokens.warn
+            val badCol = tokens.bad
             buckets.forEachIndexed { i, b ->
-                val frac = (b.req.toFloat() / maxReq).coerceIn(0f, 1f)
-                // 空桶画 3dp 的短横，作为"这一格没有数据"的占位：
-                // 既表明时间轴是完整的，又明显区别于有数据的柱（后者至少 6dp）。
-                // 空桶太矮在深色背景上几乎不可见，看不出总共有多少个时间槽。
-                val barH = if (b.req > 0) {
-                    (plotH * frac).coerceAtLeast(6.dp.toPx())
-                } else {
-                    3.dp.toPx()
-                }
-                val cx = slot * i + slot / 2f
-                val rate = if (b.req > 0) b.ok * 100.0 / b.req else 0.0
-                val tone = rateColor(tokens, rate, b.req)
+                val cx = axisW + slot * i + slot / 2f
                 val left = cx - barW / 2f
-                val top = plotH - barH
-                val col = tone.copy(alpha = if (b.req > 0) 1f else 0.30f)
-                // 先画带微圆的整柱，再把底部 radius 那一条补成直角矩形 ——
-                // DrawScope 没有"只圆两个角"的原语，补一条是最省的做法（不是画两遍整柱）。
-                drawRoundRect(
-                    color = col,
-                    topLeft = Offset(left, top),
-                    size = Size(barW, barH),
-                    cornerRadius = radius,
-                )
-                val r = radius.y.coerceAtMost(barH)
-                if (r > 0f) {
+                if (b.total <= 0) {
+                    // 空桶：3dp 淡灰短横占位
                     drawRect(
-                        color = col,
-                        topLeft = Offset(left, plotH - r),
-                        size = Size(barW, r),
+                        color = tokens.textTertiary.copy(alpha = 0.30f),
+                        topLeft = Offset(left, plotH - 3.dp.toPx()),
+                        size = Size(barW, 3.dp.toPx()),
+                    )
+                    return@forEachIndexed
+                }
+                val scale = plotH / maxTotal
+                // 段高按数量比例；整柱不足 6dp 时等比抬升保底
+                val rawOk = b.ok * scale
+                val rawWarn = b.warn * scale
+                val rawFail = b.failed * scale
+                val rawSum = rawOk + rawWarn + rawFail
+                val boost = if (rawSum > 0f && rawSum < 6.dp.toPx()) 6.dp.toPx() / rawSum else 1f
+                val okH = rawOk * boost
+                val warnH = rawWarn * boost
+                val failH = rawFail * boost
+                var y = plotH
+                // 底段：成功（绿），柱底方形
+                if (okH > 0f) {
+                    y -= okH
+                    drawRect(color = okCol, topLeft = Offset(left, y), size = Size(barW, okH))
+                }
+                // 中段：警告（黄）
+                if (warnH > 0f) {
+                    y -= warnH
+                    drawRect(color = warnCol, topLeft = Offset(left, y), size = Size(barW, warnH))
+                }
+                // 顶段：失败（红）
+                if (failH > 0f) {
+                    y -= failH
+                    drawRect(color = badCol, topLeft = Offset(left, y), size = Size(barW, failH))
+                }
+                // 柱顶 1dp 微圆：取最上层非零段的颜色盖一条圆角帽，底部补方无缝
+                val topCol = when {
+                    failH > 0f -> badCol
+                    warnH > 0f -> warnCol
+                    else -> okCol
+                }
+                val capH = radius.y.coerceAtMost(plotH - y)
+                if (capH > 0f) {
+                    drawRoundRect(
+                        color = topCol,
+                        topLeft = Offset(left, y),
+                        size = Size(barW, capH),
+                        cornerRadius = radius,
+                    )
+                    drawRect(
+                        color = topCol,
+                        topLeft = Offset(left, y + capH / 2f),
+                        size = Size(barW, capH / 2f),
                     )
                 }
             }
+            // 左侧 Y 轴刻度：0 / 中间值 / 最大值，右对齐
+            val tickPaint = android.graphics.Paint().apply {
+                color = android.graphics.Color.GRAY
+                textSize = 8.dp.toPx()
+                isAntiAlias = true
+                textAlign = android.graphics.Paint.Align.RIGHT
+            }
+            val midVal = (maxTotal + 1) / 2
+            val tickX = axisW - 4.dp.toPx()
+            drawContext.canvas.nativeCanvas.drawText(
+                maxTotal.toString(), tickX, 8.dp.toPx(), tickPaint)
+            drawContext.canvas.nativeCanvas.drawText(
+                midVal.toString(), tickX, plotH / 2f + 3.dp.toPx(), tickPaint)
+            drawContext.canvas.nativeCanvas.drawText(
+                "0", tickX, plotH, tickPaint)
+            // 底部首尾时间标签
             val paint = android.graphics.Paint().apply {
                 color = android.graphics.Color.GRAY
                 textSize = 9.dp.toPx()
                 isAntiAlias = true
             }
-            val left = buckets.first().label
-            drawContext.canvas.nativeCanvas.drawText(left, 0f, h - 4.dp.toPx(), paint)
-            val right = buckets.last().label
-            val rw = paint.measureText(right)
-            drawContext.canvas.nativeCanvas.drawText(right, w - rw, h - 4.dp.toPx(), paint)
+            val leftLabel = buckets.first().label
+            drawContext.canvas.nativeCanvas.drawText(leftLabel, axisW, h - 4.dp.toPx(), paint)
+            val rightLabel = buckets.last().label
+            val rw = paint.measureText(rightLabel)
+            drawContext.canvas.nativeCanvas.drawText(rightLabel, w - rw, h - 4.dp.toPx(), paint)
         }
     }
 }
