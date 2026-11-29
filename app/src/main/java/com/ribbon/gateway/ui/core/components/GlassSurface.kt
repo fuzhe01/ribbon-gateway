@@ -60,14 +60,19 @@ internal fun GlassSurface(
                 shape = { shape },
                 effects = {
                     val rPx = radius.toPx()
+                    val ePx = edgeW.toPx()
+                    val fPx = refract.toPx()
+                    val gPx = ringW.toPx()
+                    val w = size.width
+                    val h = size.height
                     runtimeShaderEffect("g1_liquid", G1_AGSL, "content") {
-                        it.setFloatUniform("resolution", size.width, size.height)
-                        it.setFloatUniform("radius", rPx)
-                        it.setFloatUniform("edgeW", edgeW.toPx())
-                        it.setFloatUniform("refract", refract.toPx())
-                        it.setFloatUniform("ringW", ringW.toPx())
-                        it.setFloatUniform("darken", darken)
-                        it.setFloatUniform("ringA", ringA)
+                        setFloatUniform("resolution", w, h)
+                        setFloatUniform("radius", rPx)
+                        setFloatUniform("edgeW", ePx)
+                        setFloatUniform("refract", fPx)
+                        setFloatUniform("ringW", gPx)
+                        setFloatUniform("darken", darken)
+                        setFloatUniform("ringA", ringA)
                     }
                 },
                 highlight = { Highlight(alpha = 0f) },
