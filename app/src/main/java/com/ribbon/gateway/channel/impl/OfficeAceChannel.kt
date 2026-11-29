@@ -1007,7 +1007,10 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
         val gained = maxOf(0.0, num(d.opt("points")) - num(d.opt("current_value")))
         if (src == "claim" && isToday) return@withContext CheckinResult.Claimed(gained, "积分")
         if (isToday) return@withContext CheckinResult.AlreadyClaimed
-        if (src != "claim") return@withContext CheckinResult.Claimed(0.0, "积分")
+        // 回退查订阅且生效时间不是今天：本次没领到，不能报成功
+        if (src != "claim") {
+            return@withContext CheckinResult.Failed("领取后未查到今日签到记录，请到积分页核对")
+        }
         val dayKey = todayBeijing()
         if (claimedTodayUids[account.uid] == dayKey) return@withContext CheckinResult.AlreadyClaimed
         claimedTodayUids[account.uid] = dayKey
