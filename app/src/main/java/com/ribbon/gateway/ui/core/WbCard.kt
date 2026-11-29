@@ -39,6 +39,24 @@ fun WbCard(
     val colors = WbTheme.colors
     val dimens = WbTheme.dimens
     val shape = WbShapes.continuous(WbTheme.radius.card)
+    // Translucent 走 G1 液态玻璃：采样页面背景层做边缘折射，无背景层时组件内降级
+    if (material == WbCardMaterial.Translucent) {
+        GlassSurface(
+            backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
+            shape = shape,
+            radius = WbTheme.radius.card,
+            modifier = modifier,
+        ) {
+            Column(
+                modifier = Modifier
+                    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+                    .padding(contentPadding),
+                verticalArrangement = Arrangement.spacedBy(dimens.xs),
+                content = content,
+            )
+        }
+        return
+    }
     val fill = when (material) {
         WbCardMaterial.Solid -> colors.card
         WbCardMaterial.Frosted -> colors.cardAlt

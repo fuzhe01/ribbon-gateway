@@ -37,9 +37,14 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.kyant.backdrop.backdrops.layerBackdrop
+import androidx.compose.runtime.provides
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import com.kyant.backdrop.Backdrop
 import com.ribbon.gateway.ui.compose.GlassBottomBar
 import kotlinx.coroutines.launch
+
+/** 页面背景层：卡片等玻璃材质通过它采样下层内容。无页面背景时为 null，组件走降级。 */
+val LocalGlassBackdrop = androidx.compose.runtime.staticCompositionLocalOf<Backdrop?> { null }
 
 class WbTabItem(
     val icon: ImageVector,
@@ -128,6 +133,9 @@ private fun WbAppScaffold(
                     Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
+                ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalGlassBackdrop provides backdrop,
                 ) {
                 HorizontalPager(
                     state = pagerState,
