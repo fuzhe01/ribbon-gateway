@@ -108,8 +108,9 @@ class AccountStore(
     private fun refreshCheckinStatusIfSupported(acc: Account) {
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) ?: return
         if (!ch.supportsCheckin) return
-        val status: com.ribbon.gateway.store.CheckinStatus? = runCatching {
-            kotlinx.coroutines.runBlocking { ch.checkinStatus(acc) }
+        val cred = ch as? com.ribbon.gateway.channel.CredentialChannel ?: return
+        val status: com.ribbon.gateway.store.CheckinStatus = runCatching {
+            kotlinx.coroutines.runBlocking { cred.checkinStatus(acc) }
         }.getOrNull() ?: return
         val latest = pool.get(acc.provider, acc.uid) ?: acc
         pool.put(latest.copy(checkinInfo = status))
