@@ -3,6 +3,11 @@ package com.ribbon.gateway.ui.screen.logs
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -146,33 +151,64 @@ internal fun StatsView(
 @Composable
 private fun RangeBar(tokens: LogTokens, range: Int, onRange: (Int) -> Unit) {
     val choices = listOf(1 to "今天", 7 to "7 天", 15 to "15 天", 30 to "30 天")
-    Row(
+    val idx = choices.indexOfFirst { it.first == range }.coerceAtLeast(0)
+    // 高亮块位置按槽位比例滑动，spring 带过冲回弹产生黏滞感
+    val pos by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = idx.toFloat(),
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+            stiffness = androidx.compose.animation.core.Spring.StiffnessMediumLow,
+        ),
+        label = "rangeSlide",
+    )
+    BoxWithConstraints(
         Modifier
             .fillMaxWidth()
-            .padding(horizontal = tokens.pageMargin, vertical = tokens.gapSm),
-        horizontalArrangement = Arrangement.spacedBy(tokens.gapXs),
+            .padding(horizontal = tokens.pageMargin, vertical = tokens.gapSm)
+            .heightIn(min = tokens.touchMin),
     ) {
-        for ((v, label) in choices) {
-            val on = v == range
-            Box(
-                Modifier
-                    .weight(1f)
-                    .heightIn(min = tokens.touchMin)
-                    .clip(RoundedCornerShape(tokens.radiusPill))
-                    // 选中态用实心强调色，"未选中"什么都不画 —— 四个胶囊各描一圈边，
-                    // 跟下面的卡框撞在一起就是"一对黑框"。
-                    .background(if (on) tokens.accent else Color.Transparent)
-                    .clickable { onRange(v) },
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = label,
-                    style = TextStyle(
-                        fontSize = tokens.textCaption,
-                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
-                        color = if (on) tokens.onAccent else tokens.textSecondary,
-                    ),
+        val slotW = maxWidth / choices.size
+        val pillH = tokens.touchMin
+        // 滑动高亮块：液态玻璃材质，跟随 pos 在四个槽位间移动
+        com.ribbon.gateway.ui.core.components.GlassSurface(
+            backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
+            shape = RoundedCornerShape(tokens.radiusPill),
+            radius = tokens.radiusPill,
+            modifier = Modifier
+                .offset(x = slotW * pos)
+                .width(slotW)
+                .height(pillH),
+            darken = 0.62f,
+            refract = 14.dp,
+            ringA = 0.7f,
+        ) {}
+        Row(Modifier.fillMaxWidth()) {
+            for ((i, pair) in choices.withIndex()) {
+                val (v, label) = pair
+                val on = i == idx
+                val fg by androidx.compose.animation.animateColorAsState(
+                    targetValue = if (on) tokens.textPrimary else tokens.textSecondary,
+                    label = "rangeFg",
                 )
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = pillH)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onRange(v) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = TextStyle(
+                            fontSize = tokens.textCaption,
+                            fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                            color = fg,
+                        ),
+                    )
+                }
             }
         }
     }

@@ -37,7 +37,6 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.kyant.backdrop.backdrops.layerBackdrop
-import androidx.compose.runtime.provides
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.Backdrop
 import com.ribbon.gateway.ui.compose.GlassBottomBar
@@ -171,6 +170,7 @@ private fun WbAppScaffold(
             )
         }
     }
+}
 }
 
 @Composable
