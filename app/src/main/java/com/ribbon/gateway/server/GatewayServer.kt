@@ -36,7 +36,7 @@ class GatewayServer(
         const val MAX_BODY_BYTES = 32L * 1024 * 1024
 
         /** 最大失败重试次数上限。 */
-        const val MAX_ATTEMPTS_LIMIT = 10
+        const val MAX_ATTEMPTS_LIMIT = 100
 
         /** 默认请求超时（毫秒）。 */
         const val DEFAULT_REQUEST_TIMEOUT_MS = 120_000L

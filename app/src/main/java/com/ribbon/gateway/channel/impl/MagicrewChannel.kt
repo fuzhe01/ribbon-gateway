@@ -116,7 +116,8 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                     else -> ErrorKind.Unknown
                 }
                 return@withContext ChatResult.Failed(
-                    code = bizCode > 0 ? bizCode : 401, kind = kind,
+                    code = if (bizCode > 0) bizCode else 401,
+                    kind = kind,
                     message = "麦吉网关密钥不可用（code=$bizCode）",
                 )
             }
