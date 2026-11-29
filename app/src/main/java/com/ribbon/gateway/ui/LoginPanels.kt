@@ -110,25 +110,19 @@ fun BrowserLoginPanel(
                                 },
                             )
                         } else if (useOAuthCallback) {
-                            // poll 型：只开网页，禁止 hook/探测自动交付（访客 token 会被误当凭据）。
-                            // 换票由 Compose 弹窗「关闭」触发 complete(null) 轮询。
-                            WebLoginActivity.start(
-                                host = activity,
-                                url = url,
-                                title = channel.displayName,
-                                callbackPrefix = "",
-                                pollOnly = true,
-                                onResult = { result ->
-                                    if (result != null) {
-                                        status = "正在完成登录…"
-                                        onResult(result)
-                                    } else {
-                                        // 授权页关闭即视为用户已完成登录，直接开始换票轮询
-                                        status = "授权页已关闭，正在确认授权结果…"
-                                        onResult(null)
-                                    }
-                                },
-                            )
+                            // poll 型：交系统浏览器完成授权（内置 WebView 会被上游风控拦成白屏），
+                            // App 内只等用户回来后点「完成登录」触发 complete(null) 轮询。
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(
+                                        android.content.Intent.ACTION_VIEW,
+                                        android.net.Uri.parse(url),
+                                    ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                                status = "已在系统浏览器打开授权页，完成后回到这里点「完成登录」"
+                            }.onFailure {
+                                status = "没有可用的浏览器：" + (it.message ?: "")
+                            }
                         } else {
                             WebLoginActivity.startCookieLogin(
                                 host = activity,
@@ -151,10 +145,30 @@ fun BrowserLoginPanel(
                     enabled = !busy,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (busy) "正在完成登录…" else "打开浏览器") }
+                // poll 型：授权在系统浏览器完成，回来点这个按钮换票
+                if (pollOnly) {
+                    ChTextButton(
+                        text = "复制授权链接",
+                        onClick = {
+                            runCatching {
+                                val cm = context.getSystemService(
+                                    android.content.Context.CLIPBOARD_SERVICE)
+                                    as android.content.ClipboardManager
+                                cm.setPrimaryClip(
+                                    android.content.ClipData.newPlainText("授权链接", url))
+                                status = "链接已复制，可粘到任意浏览器打开"
+                            }
+                        },
+                    )
+                }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text(if (busy) "取消" else "关闭") }
+            if (pollOnly && !busy) {
+                TextButton(onClick = { onResult(null) }) { Text("完成登录") }
+            } else {
+                TextButton(onClick = onDismiss) { Text(if (busy) "取消" else "关闭") }
+            }
         },
         dismissButton = {
             // 清除内置浏览器全部登录态（cookie + WebStorage），换账号重登用

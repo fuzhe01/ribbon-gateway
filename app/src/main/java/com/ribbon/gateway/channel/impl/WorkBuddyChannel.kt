@@ -40,6 +40,7 @@ open class WorkBuddyBase(
     override val vendor: String,
     private val base: String,
     private val modelPaths: List<String>,
+    private val extraModelIds: List<String> = emptyList(),
     private val requireSystemFirst: Boolean,
     refreshLifespanMs: Long,
     refreshMode: RefreshCapability.RefreshMode,
@@ -467,6 +468,10 @@ open class WorkBuddyBase(
             }
             ids.addAll(metaIds)
         }
+        // 配置清单只列 IDE 默认展示项，实际可对话的模型更多；补上已知可用 id
+        for (extra in extraModelIds) {
+            if (!hiddenModel(extra, null)) ids.add(extra)
+        }
         if (meta.isNotEmpty()) {
             com.ribbon.gateway.data.ModelCatalog.put(
                 com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta.values.toList())
@@ -502,9 +507,9 @@ open class WorkBuddyBase(
     /** 内部路由名与图像/视频模型不进列表。 */
     private fun hiddenModel(id: String, m: JSONObject?): Boolean {
         val low = id.lowercase()
-        if (low in setOf("auto", "default", "fast-model", "balanced-model", "deep-model", "nes-gf", "hy4-preview")) return true
+        if (low in setOf("auto", "default", "deep-model", "nes-gf")) return true
         if (listOf("codewise-", "nes-", "completion-").any { low.startsWith(it) }) return true
-        if (listOf("image", "video").any { low.contains(it) }) return true
+        if (listOf("image", "video", "seedance").any { low.contains(it) }) return true
         if (m == null) return false
         if (m.optBoolean("disabled", false)) return true
         val tags = m.optJSONArray("tags") ?: return false
@@ -882,6 +887,13 @@ object WorkBuddyIntlChannel : WorkBuddyBase(
     vendor = "Tencent WorkBuddy",
     base = "https://www.workbuddy.ai",
     modelPaths = listOf("/v3/config"),
+    extraModelIds = listOf(
+        "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5.4",
+        "hy4-preview", "hy4-preview-f", "hy4-preview-x",
+        "hy4flash", "hy4flash-free", "hy4std",
+        "deepseek-v4.1-flash", "kimi-k2.5", "kimi-k2.8-preview",
+        "minimax-m3.1-flash", "space-bunny",
+    ),
     requireSystemFirst = true,
     refreshLifespanMs = 31_536_000_000L,
     refreshMode = RefreshCapability.RefreshMode.FIXED,
