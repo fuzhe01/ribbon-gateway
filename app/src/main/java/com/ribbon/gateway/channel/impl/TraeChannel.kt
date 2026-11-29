@@ -915,7 +915,6 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return buildMap {
             put("Content-Type", "application/json")
             put("Accept", "*/*")
-            put("Accept-Encoding", "gzip, deflate")
             put("Accept-Language", "zh-CN")
             put("User-Agent", MARKET_UA)
             put("Authorization", "Cloud-IDE-JWT $token")

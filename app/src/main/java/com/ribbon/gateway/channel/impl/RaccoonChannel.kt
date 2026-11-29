@@ -705,7 +705,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             if (code !in 200..299) {
                 // 403 是接入层拒绝：退避 10 分钟，期间不再打这个端点
                 if (code == 403) {
-                    pointsBackoffUntil = System.currentTimeMillis() + 10 * 60_000L
+                    pointsBackoffUntil = System.currentTimeMillis() + 60_000L
                 }
                 RLog.w("Raccoon", "积分查询 HTTP $code ${text.take(120)}")
                 return@withContext null
