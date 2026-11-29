@@ -140,9 +140,12 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     message = "Meoo 未登录：账号没有 Cookie",
                 )
             }
-            // 上游 start 只认 message 字符串 + model：把对话记录（含工具调用与结果）拼成单条文本
+            // 上游 start 只认 message 字符串 + model：取最后一条 user 文本直发，
+            // 多轮上下文由 taskId 续接（上游服务端保存全部历史）
             val model = body.optString("model").ifEmpty { defaultModel }
-            val message = buildChatText(body)
+            // 客户端带 tools 时走文本桥接：上游只认固定内置工具集，自定义函数靠提示词约定输出 JSON
+            val bridged = body.optJSONArray("tools")?.length()?.let { it > 0 } == true
+            val message = if (bridged) bridgeText(body) else lastUserText(body)
             if (message.isEmpty()) {
                 return@withContext ChatResult.Failed(
                     code = 400,
@@ -150,44 +153,149 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     message = "Meoo：请求缺少 user 消息文本",
                 )
             }
-            when (val started = postStart(cookie, message, model)) {
+            // 桥接每轮自带完整历史，不复用 taskId；普通对话靠 taskId 续接上游上下文
+            val priorTask = if (bridged) "" else account.extra.optString("meoo_task_id")
+            when (val started = postStart(cookie, message, model, priorTask)) {
                 is StartOutcome.Streaming -> started.result
-                is StartOutcome.Tasked -> awaitReply(cookie, started.taskId, model)
+                is StartOutcome.Tasked -> {
+                    if (!bridged) persistTask(account, started.taskId)
+                    awaitReply(cookie, started.taskId, model, started.baseline, bridged)
+                }
                 is StartOutcome.Failed -> started.result
             }
         }
 
-    /** 把对话记录拼成单条文本：用户问题、助手工具调用、工具返回结果。 */
-    private fun buildChatText(body: JSONObject): String {
-        val msgs = body.optJSONArray("messages") ?: return body.optString("message").trim()
+    /**
+     * 工具桥接请求体：工具定义 + 裸 JSON 输出约定 + 扁平化历史。
+     * 上游不套代码块围栏，指令必须明确要裸 JSON。
+     */
+    private fun bridgeText(body: JSONObject): String {
         val sb = StringBuilder()
-        for (i in 0 until msgs.length()) {
-            val m = msgs.optJSONObject(i) ?: continue
-            when (m.optString("role", "user").lowercase()) {
-                "user" -> sb.append("用户：").append(contentToText(m.opt("content"))).append('\n')
-                "assistant" -> {
-                    val calls = m.optJSONArray("tool_calls")
-                    if (calls != null && calls.length() > 0) {
-                        for (j in 0 until calls.length()) {
-                            val c = calls.optJSONObject(j) ?: continue
-                            val f = c.optJSONObject("function") ?: continue
-                            sb.append("助手调用工具：")
-                                .append(JSONObject().put("tool_calls", JSONArray().put(JSONObject()
-                                    .put("name", f.optString("name"))
-                                    .put("arguments", runCatching {
-                                        JSONObject(f.optString("arguments", "{}"))
-                                    }.getOrDefault(JSONObject())))))
-                                .append('\n')
-                        }
-                    }
-                    val text = contentToText(m.opt("content"))
-                    if (text.isNotEmpty()) sb.append("助手：").append(text).append('\n')
-                }
-                "tool" -> sb.append("工具返回：")
-                    .append(contentToText(m.opt("content"))).append('\n')
+        val tools = body.optJSONArray("tools")
+        if (tools != null && tools.length() > 0) {
+            val defs = JSONArray()
+            for (i in 0 until tools.length()) {
+                val t = tools.optJSONObject(i) ?: continue
+                val f = t.optJSONObject("function") ?: t
+                defs.put(JSONObject()
+                    .put("name", f.optString("name"))
+                    .put("description", f.optString("description"))
+                    .put("parameters", f.optJSONObject("parameters") ?: JSONObject()))
             }
+            sb.append("可用工具（JSON Schema）：").append(defs.toString()).append("\n\n")
+            sb.append("需要调用工具时，只输出裸 JSON，不要代码块围栏，不要解释，不要自己执行工具：")
+                .append("{\"tool_calls\":[{\"name\":\"工具名\",\"arguments\":{...}}]}\n")
+                .append("不需要工具时正常回答。\n\n")
+        }
+        val arr = body.optJSONArray("messages")
+        if (arr != null && arr.length() > 0) {
+            sb.append("对话历史：\n")
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val role = m.optString("role")
+                val text = contentToText(m.opt("content"))
+                when (role) {
+                    "system" -> if (text.isNotEmpty()) sb.append(text).append("\n\n")
+                    "user" -> sb.append("user: ").append(text).append('\n')
+                    "assistant" -> {
+                        val calls = m.optJSONArray("tool_calls")
+                        if (calls != null && calls.length() > 0) {
+                            val out = JSONArray()
+                            for (j in 0 until calls.length()) {
+                                val c = calls.optJSONObject(j) ?: continue
+                                val f = c.optJSONObject("function") ?: continue
+                                out.put(JSONObject().put("name", f.optString("name"))
+                                    .put("arguments", runCatching {
+                                        JSONObject(f.optString("arguments"))
+                                    }.getOrDefault(JSONObject())))
+                            }
+                            sb.append("assistant: ")
+                                .append(JSONObject().put("tool_calls", out).toString()).append('\n')
+                        }
+                        if (text.isNotEmpty()) sb.append("assistant: ").append(text).append('\n')
+                    }
+                    "tool" -> sb.append("tool(").append(m.optString("name", "result"))
+                        .append("): ").append(text).append('\n')
+                }
+            }
+            sb.append("\n请继续。")
         }
         return sb.toString().trim()
+    }
+
+    /** 桥接模式下从正文抓 tool_calls JSON 转工具帧；抓不到或普通模式就交正文流。 */
+    private fun finishReply(text: String, model: String, bridged: Boolean): ChatResult {
+        if (!bridged) return ChatResult.Streaming(openAiStream(text, model), "text/event-stream")
+        val m = Regex("\\{[\\s\\S]*\"tool_calls\"[\\s\\S]*\\}").find(text)
+            ?: return ChatResult.Streaming(openAiStream(text, model), "text/event-stream")
+        val obj = runCatching { JSONObject(m.value) }.getOrNull()
+        val arr = obj?.optJSONArray("tool_calls")
+            ?: return ChatResult.Streaming(openAiStream(text, model), "text/event-stream")
+        val calls = JSONArray()
+        for (i in 0 until arr.length()) {
+            val c = arr.optJSONObject(i) ?: continue
+            val name = c.optString("name")
+            if (name.isEmpty()) continue
+            calls.put(JSONObject()
+                .put("id", "call_" + java.util.UUID.randomUUID().toString().replace("-", "").take(24))
+                .put("type", "function")
+                .put("function", JSONObject().put("name", name)
+                    .put("arguments", (c.optJSONObject("arguments") ?: JSONObject()).toString())))
+        }
+        if (calls.length() == 0) {
+            return ChatResult.Streaming(openAiStream(text, model), "text/event-stream")
+        }
+        return ChatResult.Streaming(toolCallStream(calls, model), "text/event-stream")
+    }
+
+    /** 工具调用帧的 OpenAI SSE 流，finish_reason=tool_calls。 */
+    private fun toolCallStream(calls: JSONArray, model: String): ByteArrayInputStream {
+        val id = "chatcmpl-meoo-" + System.currentTimeMillis()
+        val created = System.currentTimeMillis() / 1000
+        val sb = StringBuilder()
+        fun frame(delta: JSONObject, finish: String?) {
+            val choice = JSONObject().put("index", 0).put("delta", delta)
+            if (finish != null) choice.put("finish_reason", finish)
+            sb.append("data: ").append(JSONObject()
+                .put("id", id).put("object", "chat.completion.chunk")
+                .put("created", created).put("model", model)
+                .put("choices", JSONArray().put(choice)).toString()).append("\n\n")
+        }
+        frame(JSONObject().put("role", "assistant"), null)
+        val indexed = JSONArray()
+        for (i in 0 until calls.length()) {
+            val c = calls.getJSONObject(i)
+            indexed.put(JSONObject()
+                .put("index", i)
+                .put("id", c.optString("id"))
+                .put("type", "function")
+                .put("function", c.optJSONObject("function") ?: JSONObject()))
+        }
+        frame(JSONObject().put("tool_calls", indexed), null)
+        frame(JSONObject(), "tool_calls")
+        sb.append("data: [DONE]\n\n")
+        return ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8))
+    }
+
+    /** 会话 taskId 落账号 extra，下一轮续接上游上下文。 */
+    private fun persistTask(account: Account, taskId: String) {
+        if (taskId.isEmpty()) return
+        runCatching {
+            val extra = JSONObject(account.extra.toString()).put("meoo_task_id", taskId)
+            com.ribbon.gateway.ui.adapter.UiBridge.pool.put(account.copy(extra = extra))
+        }.onFailure { RLog.w("Meoo", "taskId 写回失败：" + it.message) }
+    }
+
+    /** 取最后一条 user 文本。 */
+    private fun lastUserText(body: JSONObject): String {
+        val arr = body.optJSONArray("messages") ?: return body.optString("message").trim()
+        var text = ""
+        for (i in 0 until arr.length()) {
+            val m = arr.optJSONObject(i) ?: continue
+            if (!m.optString("role").equals("user", ignoreCase = true)) continue
+            text = contentToText(m.opt("content"))
+        }
+        return text.trim()
     }
 
     /** content 字符串或 [{type:text}] 数组 → 纯文本。 */
@@ -202,16 +310,23 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         else -> ""
     }
 
-    /** 建任务的结果。 */
+    /** 建任务的结果。baseline = 发请求前上游已有的消息数（多轮续接时跳过旧消息）。 */
     private sealed interface StartOutcome {
         class Streaming(val result: ChatResult) : StartOutcome
-        class Tasked(val taskId: String) : StartOutcome
+        class Tasked(val taskId: String, val baseline: Int) : StartOutcome
         class Failed(val result: ChatResult) : StartOutcome
     }
 
-    /** POST `/api/assistant/start` 建任务。 */
-    private fun postStart(cookie: String, message: String, model: String): StartOutcome {
+    /** POST `/api/assistant/start` 建任务；带旧 taskId 续接上游会话上下文。 */
+    private fun postStart(cookie: String, message: String, model: String, priorTask: String): StartOutcome {
+        // 续接时先取旧消息数作基线，轮询只消费新增消息
+        var baseline = 0
+        if (priorTask.isNotEmpty()) {
+            val old = fetchMessages(cookie, priorTask)
+            baseline = old?.optJSONObject("data")?.optJSONArray("messages")?.length() ?: 0
+        }
         val startBody = JSONObject().put("message", message).put("model", model)
+        if (priorTask.isNotEmpty()) startBody.put("taskId", priorTask)
         val req = Request.Builder()
             .url(BASE + EP_CHAT)
             .headers(headers(cookie, "application/json"))
@@ -242,7 +357,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val text = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
             resp.close()
             val taskId = taskIdOf(runCatching { JSONObject(text) }.getOrNull())
-            if (taskId.isNotEmpty()) return StartOutcome.Tasked(taskId)
+            if (taskId.isNotEmpty()) return StartOutcome.Tasked(taskId, baseline)
             return StartOutcome.Failed(
                 ChatResult.Failed(200, ErrorKind.Unknown, "上游返回了无法识别的内容：" + text.take(300), text)
             )
@@ -271,9 +386,17 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         else -> ErrorClassifier.classify(http, text)
     }
 
-    /** 轮询 messages 直到 assistant 完成；上游带 tool_calls 时先出工具调用帧再出正文。 */
-    private suspend fun awaitReply(cookie: String, taskId: String, model: String): ChatResult {
+    /**
+     * 轮询 messages 消费本轮新增消息：上游 agent 在一次任务内自主循环工具调用，
+     * 客户端只读不写。跳过 baseline 之前的旧消息；把本轮 assistant 正文与
+     * 未配对结果的 tool_calls 依次输出。最后一条 assistant 无 tool_calls 即本轮结束。
+     */
+    private suspend fun awaitReply(
+        cookie: String, taskId: String, model: String, baseline: Int, bridged: Boolean = false,
+    ): ChatResult {
         val deadline = System.currentTimeMillis() + POLL_TIMEOUT_MS
+        var consumed = baseline
+        val pending = StringBuilder()
         while (System.currentTimeMillis() < deadline) {
             val root = fetchMessages(cookie, taskId)
             if (root != null) {
@@ -281,87 +404,54 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     return ChatResult.Failed(401, ErrorKind.AuthInvalid, "登录态已失效，请重新登录")
                 }
                 val msgs = root.optJSONObject("data")?.optJSONArray("messages")
-                if (msgs != null) {
-                    for (i in 0 until msgs.length()) {
+                if (msgs != null && msgs.length() > consumed) {
+                    // 收集本轮已完成的 tool_call_id（tool 结果消息配对）
+                    val answered = HashSet<String>()
+                    for (i in baseline until msgs.length()) {
+                        val m = msgs.optJSONObject(i) ?: continue
+                        if (m.optString("role").equals("tool", ignoreCase = true)) {
+                            m.optString("tool_call_id").takeIf { it.isNotEmpty() }
+                                ?.let { answered.add(it) }
+                        }
+                    }
+                    var lastAssistantDone = false
+                    for (i in consumed until msgs.length()) {
                         val m = msgs.optJSONObject(i) ?: continue
                         if (!m.optString("role").equals("assistant", ignoreCase = true)) continue
                         val status = m.optString("status")
                         if (status.isNotEmpty() && status != "complete") continue
+                        consumed = i + 1
+                        val content = m.optString("content")
+                        if (content.isNotEmpty()) {
+                            if (pending.isNotEmpty()) pending.append("\n\n")
+                            pending.append(content)
+                        }
                         val calls = m.optJSONArray("tool_calls")
-                        if (calls != null && calls.length() > 0) {
-                            val normalized = normalizeToolCalls(calls)
-                            if (normalized != null) {
-                                val content = m.optString("content")
-                                if (content.isEmpty()) {
-                                    return ChatResult.Streaming(
-                                        toolCallStream(normalized, model), "text/event-stream")
-                                }
-                                // 工具调用与正文同消息：分两段输出
-                                return ChatResult.Streaming(
-                                    concatStreams(toolCallStream(normalized, model),
-                                        openAiStream(content, model)), "text/event-stream")
+                        val unanswered = JSONArray()
+                        if (calls != null) {
+                            for (j in 0 until calls.length()) {
+                                val c = calls.optJSONObject(j) ?: continue
+                                if (c.optString("id") !in answered) unanswered.put(c)
                             }
                         }
-                        val content = m.optString("content")
-                        if (content.isEmpty()) continue
-                        return ChatResult.Streaming(openAiStream(content, model), "text/event-stream")
+                        if (unanswered.length() > 0) {
+                            // 工具还在跑：等下一轮配对，不提前交卷
+                            lastAssistantDone = false
+                        } else {
+                            lastAssistantDone = true
+                        }
+                    }
+                    if (lastAssistantDone && pending.isNotEmpty()) {
+                        return finishReply(pending.toString(), model, bridged)
                     }
                 }
             }
             kotlinx.coroutines.delay(POLL_INTERVAL_MS)
         }
+        if (pending.isNotEmpty()) {
+            return finishReply(pending.toString(), model, bridged)
+        }
         return ChatResult.Failed(-1, ErrorKind.Unknown, "等待 Meoo 生成正文超时，taskId=" + taskId)
-    }
-
-    /** 上游 tool_calls → OpenAI 形状（arguments 统一为字符串）。 */
-    private fun normalizeToolCalls(arr: JSONArray): JSONArray? {
-        val out = JSONArray()
-        for (i in 0 until arr.length()) {
-            val c = arr.optJSONObject(i) ?: continue
-            val f = c.optJSONObject("function")
-            val name = f?.optString("name") ?: c.optString("name")
-            if (name.isEmpty()) continue
-            val rawArgs = f?.opt("arguments") ?: c.opt("arguments")
-            val args = when (rawArgs) {
-                is JSONObject -> rawArgs.toString()
-                is String -> rawArgs
-                null, JSONObject.NULL -> "{}"
-                else -> rawArgs.toString()
-            }
-            out.put(JSONObject()
-                .put("id", c.optString("id").ifEmpty { "call_meoo_" + System.currentTimeMillis() + "_" + i })
-                .put("type", "function")
-                .put("function", JSONObject().put("name", name).put("arguments", args)))
-        }
-        return if (out.length() > 0) out else null
-    }
-
-    /** 工具调用帧的 OpenAI SSE 流（finish_reason=tool_calls）。 */
-    private fun toolCallStream(calls: JSONArray, model: String): ByteArrayInputStream {
-        val id = "chatcmpl-meoo-" + System.currentTimeMillis()
-        val created = System.currentTimeMillis() / 1000
-        val sb = StringBuilder()
-        fun frame(delta: JSONObject, finish: String?) {
-            val choice = JSONObject().put("index", 0).put("delta", delta)
-            if (finish != null) choice.put("finish_reason", finish)
-            val chunk = JSONObject()
-                .put("id", id).put("object", "chat.completion.chunk")
-                .put("created", created).put("model", model)
-                .put("choices", JSONArray().put(choice))
-            sb.append("data: ").append(chunk.toString()).append("\n\n")
-        }
-        frame(JSONObject().put("role", "assistant"), null)
-        frame(JSONObject().put("tool_calls", calls), null)
-        frame(JSONObject(), "tool_calls")
-        sb.append("data: [DONE]\n\n")
-        return ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8))
-    }
-
-    /** 两段 OpenAI SSE 流顺序拼接。 */
-    private fun concatStreams(first: ByteArrayInputStream, second: ByteArrayInputStream): ByteArrayInputStream {
-        val firstBytes = first.readBytes()
-        val secondBytes = second.readBytes()
-        return ByteArrayInputStream(firstBytes + secondBytes)
     }
 
     /** 取一次消息列表。 */
@@ -466,7 +556,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                             }
                         }
                         if (m.optBoolean("multimodal", false)) o.put("supports_images", true)
-                        // 上游消息带原生 tool_calls 结构，工具调用可透传
+                        // 上游内置工具由 agent 自主调用，不接受客户端自定义 tools
                         o.put("supports_tools", true)
                         out.add(o)
                     }
