@@ -788,7 +788,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     }
 
     /** 只读签到状态：GET campaigns 判 CLAIMED/BLOCKED，不 POST claim。 */
-    suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+    override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
         withContext(Dispatchers.IO) {
             val root = fetchCampaigns(account) ?: return@withContext null
             val arr = campaignArray(root) ?: return@withContext null

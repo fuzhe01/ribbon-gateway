@@ -40,7 +40,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     com.ribbon.gateway.channel.auth.CookieLoginChannel {
 
     override val capabilities = ChannelCapabilities(
-        checkin = CheckinCapability(daily = true, autoDailyGrant = true),
+        checkin = CheckinCapability(daily = true),
         // token 寿命 14 天（TokenExpireDuration=1209600 秒）；refresh_token 一次性
         refresh = com.ribbon.gateway.channel.RefreshCapability(
             supported = true,
@@ -876,6 +876,36 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             CheckinResult.Failed(e.message ?: "未知错误")
         }
     }
+
+    /** 只读查询签到状态：POST 查状态端点，不发领取请求。 */
+    override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+        withContext(Dispatchers.IO) {
+            try {
+                val uid = account.uid.ifEmpty { account.extra.optString("uid") }
+                if (uid.isEmpty()) return@withContext null
+                val headers = checkinHeaders(uid, account.accessToken)
+                val req = Request.Builder()
+                    .url(UG_HOST + EP_CHECKIN_INFO)
+                    .headers(headers.toHeaders())
+                    .post("{}".toRequestBody("application/json".toMediaType()))
+                    .build()
+                val resp = Http.client.newCall(req).execute()
+                val text = resp.body?.string().orEmpty()
+                resp.close()
+                if (resp.code !in 200..299) return@withContext null
+                val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+                if (o.optInt("code", -1) != 0) return@withContext null
+                com.ribbon.gateway.store.CheckinStatus(
+                    active = o.optBoolean("enable", false),
+                    todayCheckedIn = o.optBoolean("checked_in", false),
+                    streakDays = o.optInt("streak_days", 0),
+                    atMs = TimeSource.millis(),
+                )
+            } catch (e: Exception) {
+                RLog.e("TRAE", "查询签到状态失败", e)
+                null
+            }
+        }
 
     /**
      * TRAE 市场端签到头。从 userId 派生

@@ -46,8 +46,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     CookieLoginChannel, SmsProtocol {
 
     override val capabilities = ChannelCapabilities(
-        // 签到入口是一次性登录奖励，不是每日签到
-        checkin = CheckinCapability(daily = false),
+        // 签到入口是每日登录奖励，不是一次性
+        checkin = CheckinCapability(daily = true),
         refresh = RefreshCapability(
             supported = true, oneShot = false,
             lifespanMs = 86400_000L, renewAtPercent = 50,
@@ -756,4 +756,49 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      */
     override suspend fun checkin(account: Account): CheckinResult? =
         claimLoginReward(account, "desktop")
+
+    /** 只读查询每日登录奖励状态：读积分账单判断今日是否已发放。 */
+    override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+        withContext(Dispatchers.IO) {
+            val now = TimeSource.millis()
+            val req = Request.Builder()
+                .url(BASE + "/api/web/points/v2/bills?paging.limit=100&type=income")
+                .headers(webHeaders(account).toHeaders())
+                .get()
+                .build()
+            try {
+                val resp = Http.client.newCall(req).execute()
+                val text = resp.body?.string().orEmpty()
+                resp.close()
+                if (!resp.isSuccessful) return@withContext null
+                val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
+                if (root.optInt("code", -1) != 0) return@withContext null
+                val items = root.optJSONObject("data")?.optJSONArray("items")
+                    ?: return@withContext null
+                val fmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                fmt.timeZone = java.util.TimeZone.getTimeZone("Asia/Shanghai")
+                val day = fmt.format(java.util.Date())
+                var latest = 0.0
+                var today = false
+                for (i in 0 until items.length()) {
+                    val item = items.optJSONObject(i) ?: continue
+                    if (item.optString("biz_type") != "daily_grant") continue
+                    if (latest <= 0.0) {
+                        latest = item.optJSONObject("popup")?.optDouble("points", 0.0)
+                            ?: item.optDouble("points", 0.0)
+                    }
+                    val at = item.optString("grant_at").ifEmpty { item.optString("created_at") }
+                    if (at.startsWith(day)) { today = true; break }
+                }
+                com.ribbon.gateway.store.CheckinStatus(
+                    active = true,
+                    todayCheckedIn = today,
+                    streakDays = 0,
+                    atMs = now,
+                )
+            } catch (e: Exception) {
+                RLog.e("Raccoon", "查询签到状态失败", e)
+                null
+            }
+        }
 }

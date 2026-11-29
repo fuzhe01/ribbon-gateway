@@ -107,9 +107,17 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             // 网关 key：没过期直接用；否则用 refresh_token 续或拿 JWT 现签
             val key = ensureGatewayKey(account)
             if (key.isEmpty()) {
+                val bizCode = lastKeyErrorCode
+                lastKeyErrorCode = -1
+                val kind = when (bizCode) {
+                    // 套餐限制：换 key 被拒，不是凭据失效
+                    6006, 6008 -> ErrorKind.Quota
+                    2155, 2179 -> ErrorKind.AuthInvalid
+                    else -> ErrorKind.Unknown
+                }
                 return@withContext ChatResult.Failed(
-                    code = 401, kind = ErrorKind.AuthInvalid,
-                    message = "麦吉网关密钥不可用，请重新登录",
+                    code = bizCode > 0 ? bizCode : 401, kind = kind,
+                    message = "麦吉网关密钥不可用（code=$bizCode）",
                 )
             }
             val up = rewriteBody(body)
@@ -234,18 +242,26 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         return readKeyResponse(req)
     }
 
-    /** 解析签发/续期响应的 data.api_key / refresh_token / api_key_expires_at。 */
+    /** 解析签发/续期响应的 data.api_key / refresh_token / api_key_expires_at；失败记录业务码。 */
     private fun readKeyResponse(req: Request): GatewayKey? {
         Http.client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
+                lastKeyErrorCode = resp.code
                 RLog.w("Magicrew", "网关 key HTTP " + resp.code + " " + text.take(120))
                 return null
             }
-            val d = runCatching { JSONObject(text) }.getOrNull()?.optJSONObject("data")
-                ?: return null
+            val o = runCatching { JSONObject(text) }.getOrNull()
+            val d = o?.optJSONObject("data")
+            if (d == null) {
+                lastKeyErrorCode = o?.optInt("code", -1) ?: -1
+                return null
+            }
             val key = d.optString("api_key").trim()
-            if (key.isEmpty()) return null
+            if (key.isEmpty()) {
+                lastKeyErrorCode = o?.optInt("code", -1) ?: -1
+                return null
+            }
             return GatewayKey(
                 apiKey = key,
                 refreshToken = d.optString("refresh_token").trim(),
@@ -253,6 +269,9 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             )
         }
     }
+
+    /** 最近一次网关 key 换取失败的业务码；成功时为 -1。 */
+    @Volatile private var lastKeyErrorCode = -1
 
     /** 到期时间：毫秒数 / "yyyy-MM-dd HH:mm:ss" / ISO 都认；解析不出按 2 小时估。 */
     private fun keyExpiryMs(v: Any?): Long {
@@ -319,7 +338,8 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     private fun classifyUpstream(code: Int, text: String, org: String): ErrorKind {
         val biz = runCatching { JSONObject(text) }.getOrNull()?.let { o ->
             when (o.optInt("code", -1)) {
-                // 403 token无效（网关）、2155 用户不存在、2179 auth_token 不存在
+                // 6006/6008 套餐限制；403 token无效、2155 用户不存在、2179 auth_token 不存在
+                6006, 6008 -> ErrorKind.Quota
                 403, 2155, 2179 -> ErrorKind.AuthInvalid
                 else -> null
             }
@@ -348,8 +368,16 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 val arr = runCatching { JSONObject(text) }.getOrNull()
                     ?.optJSONObject("data")?.optJSONArray("models")
                 if (arr == null) {
-                    ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
-                        "models 字段缺失：" + text.take(160))
+                    // 业务码在顶层 code，非 0 时按真实原因报，不报「字段缺失」
+                    val root = runCatching { JSONObject(text) }.getOrNull()
+                    val bizCode = root?.optInt("code", 0) ?: 0
+                    if (bizCode != 0) {
+                        ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                            "业务码 $bizCode：" + root?.optString("message").orEmpty().take(120))
+                    } else {
+                        ChannelErrors.reportFor(id, account.uid, ChannelErrors.MODELS,
+                            "models 字段缺失：" + text.take(160))
+                    }
                     return@withContext emptyList()
                 }
                 val list = buildList {

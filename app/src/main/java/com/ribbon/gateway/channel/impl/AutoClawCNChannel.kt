@@ -462,6 +462,48 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         }
     }
 
+    /** 只读查询签到状态：读任务列表判断每日签到任务状态，不发完成请求。 */
+    override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+        withContext(Dispatchers.IO) {
+            try {
+                val listUrl = BASE + EP_TASKS
+                val listReq = Request.Builder()
+                    .url(listUrl)
+                    .headers(authHeaders(account).toHeaders())
+                    .get()
+                    .build()
+                val listResp = Http.client.newCall(listReq).execute()
+                val listText = listResp.body?.string().orEmpty()
+                listResp.close()
+                if (listResp.code !in 200..299) return@withContext null
+                val listO = runCatching { JSONObject(listText) }.getOrNull()
+                    ?: return@withContext null
+                val tasks = listO.optJSONArray("data") ?: listO.optJSONArray("tasks")
+                    ?: return@withContext null
+                var done = false
+                var points = 0.0
+                for (i in 0 until tasks.length()) {
+                    val task = tasks.optJSONObject(i) ?: continue
+                    if (task.optString("task_id") != DAILY_SIGNIN_ID) continue
+                    points = task.optDouble("reward_points", 0.0)
+                    if (task.optString("status") == "completed" ||
+                        task.optString("status") == "claimed") {
+                        done = true
+                    }
+                    break
+                }
+                com.ribbon.gateway.store.CheckinStatus(
+                    active = true,
+                    todayCheckedIn = done,
+                    streakDays = 0,
+                    atMs = TimeSource.millis(),
+                )
+            } catch (e: Exception) {
+                RLog.e("AutoClawCN", "查询签到状态失败", e)
+                null
+            }
+        }
+
     /** 带鉴权的请求头：baseHeaders + Authorization / X-Authorization（SHA-256 秒级签名）。 */
     private fun authHeaders(account: Account): Map<String, String> = baseHeaders() + mapOf(
         "Authorization" to account.accessToken,

@@ -1017,7 +1017,7 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
     private val claimedTodayUids = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** 只读签到状态：GET subscription 的 bonus_skus 判今日是否已领，不 POST claim。 */
-    suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
+    override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
         withContext(Dispatchers.IO) {
             val sub = subscription(account) ?: return@withContext null
             val now = TimeSource.millis()

@@ -200,6 +200,9 @@ interface CredentialChannel : Channel {
     /** 每日签到。null = 没有签到；写操作，不做自动重试。 */
     suspend fun checkin(account: Account): CheckinResult? = null
 
+    /** 只读查询签到状态，不发领取请求。null = 渠道不提供只读查询。 */
+    suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? = null
+
     /** 凭据到期时间（毫秒）。0 表示永久有效或未知。 */
     fun expiresAt(account: Account): Long = 0L
 }
