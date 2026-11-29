@@ -591,7 +591,8 @@ class AccountStore(
                 if (!acc.enabled || acc.authInvalid) return@filter false
                 if (skipCheckedInToday) {
                     val ci = acc.checkinInfo
-                    if (ci != null && ci.todayCheckedIn &&
+                    // stale = 上次结果未确认，不能当已签跳过，否则漏号
+                    if (ci != null && ci.todayCheckedIn && !ci.stale &&
                         com.ribbon.gateway.data.DayKey.of(ci.atMs) == today
                     ) return@filter false
                 }
@@ -615,9 +616,15 @@ class AccountStore(
                 continue
             }
             val now = TimeSource.millis()
-            val result = runCatching {
+            // 异常转 Failed 保留原因，避免静默吞掉后界面只显示失败数看不到缘由
+            val result = try {
                 kotlinx.coroutines.runBlocking { ch.checkin(acc) }
-            }.getOrNull()
+            } catch (e: Exception) {
+                com.ribbon.gateway.channel.CheckinResult.Failed(
+                    e.message ?: e.javaClass.simpleName)
+            }
+            // 同号连打会触发上游限流，逐个之间留间隔
+            Thread.sleep(CHECKIN_INTERVAL_MS)
             // 以池内最新记录为基底，避免覆盖签到期间的其他写入
             val latest = pool.get(acc.provider, acc.uid) ?: acc
 
@@ -689,6 +696,9 @@ class AccountStore(
 
         /** 唤醒续期同号最小重试间隔：10 分钟。 */
         private const val WAKE_RENEW_COOLDOWN_MS = 10 * 60 * 1000L
+
+        /** 批量签到逐账号间隔，避免连打触发上游限流。 */
+        private const val CHECKIN_INTERVAL_MS = 1200L
 
         // ── 选号策略 ────────────────────────────────────────────────
         const val STRATEGY_STICKY_UNTIL_UNAVAILABLE = "sticky_until_unavailable"
