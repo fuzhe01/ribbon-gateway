@@ -43,6 +43,7 @@ object CookieCredential {
     private val COOKIE_DOMAINS = mapOf(
         "trae" to "https://www.trae.cn",
         "buddy" to "https://copilot.tencent.com",
+        "buddy_intl" to "https://www.workbuddy.ai",
         "loomy" to "https://loomyad.xunfei.cn",
         "raccoon" to "https://xiaohuanxiong.com",
         "qodercn" to "https://qoder.com.cn",
