@@ -1208,7 +1208,8 @@ private suspend fun loadOneChannel(
                         ModelCatalog.putIds(catalogTicket, fetched)
                         for (id in fetched) {
                             if (id.isNotEmpty()) {
-                                models[id] = ModelCatalog.Entry(name = id)
+                                models[id] = ModelCatalog.Entry(
+                                    name = ModelCatalog.prettyName(id))
                             }
                         }
                         if (models.isNotEmpty()) {

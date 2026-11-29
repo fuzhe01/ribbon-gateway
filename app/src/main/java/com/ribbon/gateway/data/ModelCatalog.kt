@@ -52,8 +52,12 @@ object ModelCatalog {
             for (m in models) {
                 val id = m.optString("id")
                 if (id.isEmpty()) continue
+                val raw = m.optString("name", id)
                 val entry = Entry(
-                    name = m.optString("name", id),
+                    // 渠道没给友好名（回传原样 id）时统一走 prettyName
+                    name = if (raw.isBlank() || raw == id || raw == id.substringAfterLast('/')) {
+                        prettyName(id)
+                    } else raw,
                     credits = m.optString("credits", ""),
                     isFree = m.optBoolean("free", false),
                     maxInputTokens = m.optInt("max_input_tokens", 0),
@@ -78,13 +82,58 @@ object ModelCatalog {
                 if (id.isEmpty()) continue
                 val key = "${ticket.provider}/$id"
                 if (entries.containsKey(key)) continue
-                entries[key] = Entry(name = id)
+                entries[key] = Entry(name = prettyName(id))
                 any = true
             }
             if (any) fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()
             return any
         }
     }
+
+    /** 渠道给的 name 就是原始 id 时，换成可读显示名。 */
+    fun prettyName(id: String): String {
+        val raw = id.substringAfterLast('/')
+        ALIAS[raw.lowercase()]?.let { return it }
+        // 分段：连字符/下划线切词，每段按词典或首字母大写处理
+        val parts = raw.split('-', '_').filter { it.isNotEmpty() }
+        if (parts.isEmpty()) return raw
+        return parts.joinToString("-") { p -> WORD[p.lowercase()] ?: capWord(p) }
+    }
+
+    private fun capWord(s: String): String {
+        // 纯数字或带点的版本号原样保留
+        if (s.all { it.isDigit() || it == '.' }) return s
+        // 形如 4o / 5.2 / v3 的短代号原样
+        if (s.length <= 3 && s.any { it.isDigit() }) return s.lowercase()
+        return s.replaceFirstChar { it.uppercaseChar() }
+    }
+
+    /** 整串别名：上游内部代号 → 对外产品名。 */
+    private val ALIAS = mapOf(
+        "auto" to "Auto（自动选择）",
+        "default-model" to "Auto（自动选择）",
+        "fast-model" to "Fast（快速）",
+        "balanced-model" to "Balanced（均衡）",
+        "primary-model" to "Primary（旗舰）",
+        "auto-chat" to "Auto Chat",
+    )
+
+    /** 词段词典：小写词 → 展示写法。 */
+    private val WORD = mapOf(
+        "gpt" to "GPT", "glm" to "GLM", "qwen" to "Qwen", "qwq" to "QwQ",
+        "deepseek" to "DeepSeek", "kimi" to "Kimi", "minimax" to "MiniMax",
+        "mimo" to "MiMo", "hy" to "Hunyuan", "hunyuan" to "Hunyuan",
+        "claude" to "Claude", "gemini" to "Gemini", "grok" to "Grok",
+        "llama" to "Llama", "mistral" to "Mistral", "doubao" to "Doubao",
+        "step" to "Step", "ernie" to "ERNIE", "spark" to "Spark",
+        "max" to "Max", "pro" to "Pro", "plus" to "Plus", "flash" to "Flash",
+        "lite" to "Lite", "turbo" to "Turbo", "preview" to "Preview",
+        "latest" to "Latest", "thinking" to "Thinking", "chat" to "Chat",
+        "instruct" to "Instruct", "vision" to "Vision", "coder" to "Coder",
+        "air" to "Air", "mini" to "Mini", "nano" to "Nano", "std" to "Std",
+        "space" to "Space", "bunny" to "Bunny", "sonnet" to "Sonnet",
+        "opus" to "Opus", "haiku" to "Haiku", "o4" to "o4", "o3" to "o3",
+    )
 
     /** 清空某渠道的缓存。 */
     fun clear(provider: String) {

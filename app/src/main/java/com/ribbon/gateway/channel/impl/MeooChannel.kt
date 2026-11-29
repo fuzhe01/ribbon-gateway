@@ -140,6 +140,17 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return data != null && data.optString("redirectUrl").isNotEmpty()
     }
 
+    /** 上游请求体上限约 1MB，超出返 413。超限时从最早的消息开始丢，保留首条 system 与最近几轮。 */
+    private fun trimToFit(body: JSONObject) {
+        val limit = 900 * 1024
+        if (body.toString().toByteArray(Charsets.UTF_8).size <= limit) return
+        val arr = body.optJSONArray("messages") ?: return
+        while (arr.length() > 2 && body.toString().toByteArray(Charsets.UTF_8).size > limit) {
+            // 保留 [0]（通常是 system）与最后一条（当前问题），从 [1] 开始丢
+            arr.remove(1)
+        }
+    }
+
     override suspend fun chat(account: Account, body: JSONObject): ChatResult =
         withContext(Dispatchers.IO) {
             // 项目 AK 缺失时先用 Cookie 签发
@@ -155,6 +166,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val up = JSONObject(body.toString())
             if (up.optString("model").isEmpty()) up.put("model", defaultModel)
             up.put("stream", true)
+            trimToFit(up)
             val req = Request.Builder()
                 .url(API_BASE + EP_CHAT)
                 .headers(apiHeaders(pak))
@@ -392,7 +404,12 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** 官方模型列表：{"models":[字符串数组]}。 */
     override suspend fun fetchModels(account: Account): List<String> =
         withContext(Dispatchers.IO) {
-            val pak = account.extra.optString("meoo_project_ak")
+            var pak = account.extra.optString("meoo_project_ak")
+            // 没有项目 AK 就先用 Cookie 签发，否则列表恒空
+            if (pak.isEmpty()) {
+                pak = runCatching { issueApiKey(account).extra.optString("meoo_project_ak") }
+                    .getOrDefault("")
+            }
             if (pak.isEmpty()) return@withContext emptyList()
             val req = Request.Builder()
                 .url(API_BASE + EP_MODELS)
@@ -414,7 +431,8 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         val key = arr.optString(i)
                         if (key.isEmpty()) continue
                         // 官方兼容端点原生支持 tools
-                        out.add(JSONObject().put("id", key).put("name", key)
+                        out.add(JSONObject().put("id", key)
+                            .put("name", com.ribbon.gateway.data.ModelCatalog.prettyName(key))
                             .put("supports_tools", true))
                     }
                     if (out.isNotEmpty()) {
