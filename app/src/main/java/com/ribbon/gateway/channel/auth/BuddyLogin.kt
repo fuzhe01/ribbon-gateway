@@ -159,6 +159,7 @@ object BuddyLogin {
         val url = endpointOf(provider) +
             "/v2/plugin/auth/token?state=" + enc(state)
         val headers = Headers.Builder()
+            .add(H_DOMAIN, domainOf(provider))
             .add(H_NO_AUTH, "true")
             .add("User-Agent", userAgentOf(provider))
             .build()
