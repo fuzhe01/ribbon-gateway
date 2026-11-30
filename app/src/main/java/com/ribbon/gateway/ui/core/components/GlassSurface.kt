@@ -59,20 +59,23 @@ internal fun GlassSurface(
                 backdrop = backdrop,
                 shape = { shape },
                 effects = {
-                    val rPx = radius.toPx()
-                    val ePx = edgeW.toPx()
-                    val fPx = refract.toPx()
-                    val gPx = ringW.toPx()
                     val w = size.width
                     val h = size.height
-                    runtimeShaderEffect("g1_liquid", G1_AGSL, "content") {
-                        setFloatUniform("resolution", w, h)
-                        setFloatUniform("radius", rPx)
-                        setFloatUniform("edgeW", ePx)
-                        setFloatUniform("refract", fPx)
-                        setFloatUniform("ringW", gPx)
-                        setFloatUniform("darken", darken)
-                        setFloatUniform("ringA", ringA)
+                    // 首帧尺寸未知时跳过着色器，避免 NaN uniform 崩溃
+                    if (w.isFinite() && h.isFinite() && w > 0f && h > 0f) {
+                        val rPx = radius.toPx().coerceAtMost(w.coerceAtMost(h) / 2f)
+                        val ePx = edgeW.toPx().coerceAtMost(w / 2f)
+                        val fPx = refract.toPx().coerceAtMost(w / 2f)
+                        val gPx = ringW.toPx().coerceAtLeast(1f)
+                        runtimeShaderEffect("g1_liquid", G1_AGSL, "content") {
+                            setFloatUniform("resolution", w, h)
+                            setFloatUniform("radius", rPx)
+                            setFloatUniform("edgeW", ePx)
+                            setFloatUniform("refract", fPx)
+                            setFloatUniform("ringW", gPx)
+                            setFloatUniform("darken", darken)
+                            setFloatUniform("ringA", ringA)
+                        }
                     }
                 },
                 highlight = { Highlight(alpha = 0f) },
@@ -117,8 +120,9 @@ uniform float darken;
 uniform float ringA;
 
 float sdRoundRect(float2 p, float2 halfSize, float r) {
-    float2 q = abs(p) - (halfSize - float2(r));
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float2 q = abs(p) - (halfSize - float2(r, r));
+    float2 q0 = max(q, float2(0.0, 0.0));
+    return length(q0) + min(max(q.x, q.y), 0.0) - r;
 }
 
 half4 main(float2 coord) {
@@ -131,7 +135,7 @@ half4 main(float2 coord) {
     half4 c = content.eval(coord + n * push);
     float3 rgb = c.rgb * darken;
     float k = max(0.0, 1.0 - dist / ringW) * ringA;
-    rgb = rgb + (half3(1.0) - rgb) * k;
+    rgb = rgb + (float3(1.0, 1.0, 1.0) - rgb) * k;
     return half4(rgb, 1.0);
 }
 """
