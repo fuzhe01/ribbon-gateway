@@ -284,6 +284,9 @@ object AccountTransfer {
                     }
                     hadOriginal = true
                 }
+            } catch (readError: java.io.FileNotFoundException) {
+                // ACTION_CREATE_DOCUMENT 新建文档尚未有内容，部分 SAF provider 读不到原流
+                hadOriginal = false
             } catch (readError: Exception) {
                 throw java.io.IOException("无法备份原导出文件，已停止覆盖", readError)
             }
