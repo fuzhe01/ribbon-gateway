@@ -451,7 +451,7 @@ private fun ChannelListScreen(
                 }
                 // 文件名用实际导出数，不用全量数。
                 val exportCount = if (exportScope == ExportScope.ENABLED_ONLY) countEnabled else totalAccounts
-                exportAllLauncher.launch("ribbon-accounts-" + label + "-" + exportCount + ".json")
+                exportAllLauncher.launch("ribbon-accounts-" + label + "-" + exportCount + ".zip")
             },
             onDismiss = { exportPickOpen = false },
             content = {
@@ -617,7 +617,7 @@ private fun ChannelDetailScreen(
                     } else {
                         // 文件名用渠道 id（ASCII），显示名可能含中文被个别文件管理器拒收。
                         exportLauncher.launch(
-                            "ribbon-accounts-" + channelId + "-" + mine.size + ".json"
+                            "ribbon-accounts-" + channelId + "-" + mine.size + ".zip"
                         )
                     }
                 },

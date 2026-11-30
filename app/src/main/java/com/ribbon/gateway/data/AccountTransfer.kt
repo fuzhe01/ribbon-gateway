@@ -147,6 +147,15 @@ object AccountTransfer {
      *
      * @return 写入的账号数。-1 表示失败。
      */
+    /**
+     * 导出为 zip 包。
+     *
+     * 包内结构：
+     * · `manifest.json` —— 包信息与各渠道计数
+     * · `<渠道id>/<uid>.json` —— 每渠道一个目录，每号一个文件
+     *
+     * 导入端认这个结构，也认裸 JSON。
+     */
     fun export(
         ctx: Context,
         store: AccountStore,
@@ -159,17 +168,31 @@ object AccountTransfer {
                 (provider == null || acc.provider == provider) &&
                     (includeDisabled || acc.enabled)
             }
-            val arr = JSONArray()
-            accounts.forEach { arr.put(it.toJson()) }
-            val root = JSONObject()
-                .put("version", 1)
-                .put("accounts", arr)
+            val byProvider = accounts.groupBy { it.provider }
             // "wt" 截断写：覆盖同名旧文件时不残留旧内容尾巴。
             val stream = ctx.contentResolver.openOutputStream(uri, "wt")
                 ?: error("无法打开目标文件写入流")
-            stream.bufferedWriter(Charsets.UTF_8).use {
-                it.write(root.toString(2))
-                it.flush()
+            java.util.zip.ZipOutputStream(stream).use { zos ->
+                val manifest = JSONObject()
+                    .put("version", 1)
+                    .put("exported_at", System.currentTimeMillis())
+                    .put("total", accounts.size)
+                val counts = JSONObject()
+                for ((prov, list) in byProvider) {
+                    counts.put(prov, list.size)
+                    for (acc in list) {
+                        // 文件名用 uid，去掉路径分隔符与非法字符
+                        val safe = acc.uid.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                        zos.putNextEntry(java.util.zip.ZipEntry("$prov/$safe.json"))
+                        zos.write(acc.toJson().toString(2).toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
+                }
+                manifest.put("channels", counts)
+                zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+                zos.finish()
             }
             accounts.size
         }.getOrElse { e ->
