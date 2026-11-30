@@ -280,8 +280,8 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             // 双重检查：等锁期间并发请求可能已换好票
             val pool = com.ribbon.gateway.ui.adapter.UiBridge.pool
             val latest = pool.get(id, account.uid) ?: account
-            if (!force && fresh(latest)) return latest.accessToken
-            val (token, expiresAt) = fetchToken(latest) ?: return null
+            if (!force && fresh(latest)) return@synchronized latest.accessToken
+            val (token, expiresAt) = fetchToken(latest) ?: return@synchronized null
             // 原子读-改-写：只更新 token 与有效期，同值不落盘
             pool.update(id, account.uid) { acc ->
                 if (acc.accessToken == token && acc.expiresAtMs == expiresAt) acc
