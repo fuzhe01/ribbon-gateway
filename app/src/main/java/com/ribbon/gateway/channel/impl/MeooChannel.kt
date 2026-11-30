@@ -366,14 +366,13 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             return@withContext account
         }
         val lock = akLocks.computeIfAbsent(account.uid) { kotlinx.coroutines.sync.Mutex() }
-        lock.withLock {
+        val result = lock.withLock {
             // 双重检查：等锁期间并发请求可能已签发
             val latest = com.ribbon.gateway.ui.adapter.UiBridge.pool.get(id, account.uid) ?: account
-            if (latest.extra.optString("meoo_project_ak").isNotEmpty()) {
-                return@withLock latest
-            }
-            issueApiKeyLocked(latest)
+            if (latest.extra.optString("meoo_project_ak").isNotEmpty()) latest
+            else issueApiKeyLocked(latest)
         }
+        result
     }
 
     /** 签发本体；调用方已持有该账号互斥锁。 */

@@ -377,10 +377,6 @@ private fun ChannelListScreen(
             }
         }
 
-        // 按渠道总积分降序排，积分最多的排最前；同分按注册序稳定
-        val sortedChannels = remember(channels, channelStats) {
-            channels.sortedByDescending { channelStats[it.id]?.creditSum ?: -1.0 }
-        }
         items(count = sortedChannels.size, key = { sortedChannels[it].id }) { index ->
             val ch = sortedChannels[index]
             val stats = channelStats.getValue(ch.id)
