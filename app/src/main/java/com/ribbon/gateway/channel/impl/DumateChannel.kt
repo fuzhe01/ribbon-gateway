@@ -339,7 +339,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 .post(body.toString().toRequestBody(JSON_MEDIA))
                 .build()
             val resp = try {
-                Http.client.newCall(req).execute()
+                Http.chatClient.newCall(req).execute()
             } catch (e: Exception) {
                 RLog.e("Dumate", "对话请求失败", e)
                 return ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")

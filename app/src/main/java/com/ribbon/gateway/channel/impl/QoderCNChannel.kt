@@ -173,7 +173,7 @@ object QoderCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             .getOrElse { return@withContext ChatResult.Failed(-1, ErrorKind.Unknown, it.message ?: "签名失败") }
         val req = Request.Builder().url(url).headers(cr.headers).post(cr.encodedBody.toRequestBody(JSON)).build()
         try {
-            val resp = Http.client.newCall(req).execute()
+            val resp = Http.chatClient.newCall(req).execute()
             if (resp.isSuccessful) {
                 val stream = resp.body?.byteStream()
                 if (stream == null) {

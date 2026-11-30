@@ -21,7 +21,12 @@ class GatewayFgsService : Service() {
         private const val CHANNEL_ID = "ribbon_gateway"
         private const val NOTIF_ID = 0x52474257  // "RGW"
 
-        /** 拉起前台服务。后台启动被系统拒绝时只记日志，网关照常运行。 */
+        /** 前台服务保护是否缺失：后台启动被系统拒绝时置位，onStartCommand 成功进入前台后复位。 */
+        @Volatile
+        var fgsDegraded: Boolean = false
+            private set
+
+        /** 拉起前台服务。后台启动被系统拒绝时置降级标志，网关照常运行，下次进前台补拉。 */
         fun start(ctx: Context) {
             val intent = Intent(ctx, GatewayFgsService::class.java)
             runCatching {
@@ -30,13 +35,22 @@ class GatewayFgsService : Service() {
                 } else {
                     ctx.startService(intent)
                 }
-            }.onFailure { RLog.w("GatewayFgs", "前台服务启动失败: ${it.message}") }
+            }.onFailure {
+                fgsDegraded = true
+                RLog.w("GatewayFgs", "前台服务启动失败: ${it.message}")
+            }
         }
 
         /** 停止前台服务（网关停止时调用）。 */
         fun stop(ctx: Context) {
+            fgsDegraded = false
             runCatching { ctx.stopService(Intent(ctx, GatewayFgsService::class.java)) }
                 .onFailure { RLog.w("GatewayFgs", "前台服务停止失败: ${it.message}") }
+        }
+
+        /** App 进前台时补拉：网关在跑但前台服务缺失时再拉一次。 */
+        fun retryIfDegraded(ctx: Context) {
+            if (fgsDegraded) start(ctx)
         }
     }
 
@@ -45,6 +59,7 @@ class GatewayFgsService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         startForeground(NOTIF_ID, buildNotification())
+        fgsDegraded = false
         // 进程被杀后由 RibbonApp/闹钟负责重建网关，这里不自行复活
         return START_NOT_STICKY
     }

@@ -165,7 +165,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             }
 
             val resp = try {
-                Http.client.newCall(req).execute()
+                Http.chatClient.newCall(req).execute()
             } catch (e: Exception) {
                 RLog.e("QwenOffice", "请求失败", e)
                 return@withContext ChatResult.Failed(

@@ -23,4 +23,9 @@ object Http {
         // 失败重连：连接抖动时 OkHttp 内部先重试一次，减少无谓换号
         .retryOnConnectionFailure(true)
         .build()
+
+    /** 流式对话专用：读超时不限，长思考（数分钟静默推理）不被掐断。 */
+    val chatClient: OkHttpClient = client.newBuilder()
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
 }

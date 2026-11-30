@@ -110,8 +110,12 @@ class AccountStore(
         return info
     }
 
-    /** 额度刷新顺带查一次只读签到状态；渠道没提供只读接口就跳过，不发领取请求。 */
+    /** 额度刷新顺带查一次只读签到状态；6 小时内查过且非 stale 就跳过，不发领取请求。 */
     private fun refreshCheckinStatusIfSupported(acc: Account) {
+        val ci = acc.checkinInfo
+        if (ci != null && !ci.stale &&
+            TimeSource.millis() - ci.atMs < CHECKIN_STATUS_FRESH_MS
+        ) return
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) ?: return
         if (!ch.supportsCheckin) return
         val cred = ch as? com.ribbon.gateway.channel.CredentialChannel ?: return
@@ -400,9 +404,20 @@ class AccountStore(
             acc.provider, acc.uid,
             com.ribbon.gateway.channel.ChannelErrors.REFRESH,
         )
-        pool.put(renewed)
+        // 只合并续期得到的凭据字段，保留并发请求写入的健康、额度与模型状态
+        val merged = pool.update(acc.provider, acc.uid) { cur ->
+            cur.copy(
+                accessToken = renewed.accessToken,
+                refreshToken = renewed.refreshToken,
+                expiresAtMs = renewed.expiresAtMs,
+                issuedAtMs = renewed.issuedAtMs,
+                refreshExpiresAtMs = renewed.refreshExpiresAtMs,
+                extra = renewed.extra,
+                authInvalid = false,
+            )
+        } ?: renewed
         logRenew(acc, ok = true)
-        return renewed
+        return merged
     }
 
     /** 落一条续期日志：措辞与 renewBatchOf 的失败标记「续期未成功」对齐。 */
@@ -767,6 +782,12 @@ class AccountStore(
 
         /** 唤醒续期同号最小重试间隔：10 分钟。 */
         private const val WAKE_RENEW_COOLDOWN_MS = 10 * 60 * 1000L
+
+        /** 续期逐号间隔，避免同渠道瞬时连发。 */
+        private const val RENEW_INTERVAL_MS = 300L
+
+        /** 签到状态新鲜度：6 小时内不重复只读查询。 */
+        private const val CHECKIN_STATUS_FRESH_MS = 6 * 3600_000L
 
         /** 批量签到逐账号间隔，避免连打触发上游限流。 */
         private const val CHECKIN_INTERVAL_MS = 1200L

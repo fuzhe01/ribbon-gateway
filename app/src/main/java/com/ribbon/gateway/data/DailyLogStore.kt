@@ -16,6 +16,29 @@ object DailyLogStore {
     private val days = mutableMapOf<String, DayStats>()
     private val lock = Any()
 
+    /** 落盘串行锁；与计数锁分离，磁盘 IO 不阻塞请求统计。 */
+    private val ioLock = Any()
+
+    /** 内存变更版本，用于判断异步落盘期间是否有新计数。 */
+    private var changeVersion = 0L
+
+    private val persistScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val persistRequested = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "daily-log-io").apply { isDaemon = true }
+    }
+
+    /** 落盘用的不可变快照。 */
+    private data class Snapshot(
+        val file: File?,
+        val version: Long,
+        val days: Map<String, DayStats>,
+        val hours: Map<String, Map<Int, Int>>,
+        val hoursOk: Map<String, Map<Int, Int>>,
+        val hoursWarn: Map<String, Map<Int, Int>>,
+        val hoursSeq: Map<String, Map<Int, List<Int>>>,
+    )
+
     /** 上次落盘时间与未落盘标记，供 record 节流。 */
     private var lastSaveAtMs = 0L
     private var dirty = false
@@ -46,19 +69,21 @@ object DailyLogStore {
     }
 
     /** 清空小时桶与失败原因明细，保留按天汇总；落盘成功才返回 true。 */
-    fun cleanDetail(): Boolean = synchronized(lock) {
-        hourBuckets.clear()
-        hourOkBuckets.clear()
-        hourWarnBuckets.clear()
-        hourSeqBuckets.clear()
-        days.keys.toList().forEach { k ->
-            days[k] = days[k]?.copy(failReasons = emptyMap()) ?: return@forEach
+    fun cleanDetail(): Boolean {
+        synchronized(lock) {
+            hourBuckets.clear()
+            hourOkBuckets.clear()
+            hourWarnBuckets.clear()
+            hourSeqBuckets.clear()
+            days.keys.toList().forEach { k ->
+                days[k] = days[k]?.copy(failReasons = emptyMap()) ?: return@forEach
+            }
+            changeVersion++
+            dirty = true
         }
-        val f = file ?: return@synchronized false
-        runCatching {
-            save()
-            f.exists()
-        }.getOrDefault(false)
+        flush()
+        val f = synchronized(lock) { file } ?: return false
+        return f.exists()
     }
 
     fun attach(dir: File) {
@@ -132,56 +157,95 @@ object DailyLogStore {
         }
     }
 
-    private fun save() {
-        val f = file ?: return
-        runCatching {
-            val o = JSONObject()
-            days.forEach { (k, v) -> o.put(k, v.toJson()) }
-            // 小时桶：请求数 / 成功数 / 警告数三份
-            val hours = JSONObject()
-            hourBuckets.forEach { (day, buckets) ->
-                val arr = org.json.JSONArray()
-                (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
-                hours.put(day, arr)
-            }
-            o.put("__hours", hours)
-            val hoursOk = JSONObject()
-            hourOkBuckets.forEach { (day, buckets) ->
-                val arr = org.json.JSONArray()
-                (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
-                hoursOk.put(day, arr)
-            }
-            o.put("__hours_ok", hoursOk)
-            val hoursWarn = JSONObject()
-            hourWarnBuckets.forEach { (day, buckets) ->
-                val arr = org.json.JSONArray()
-                (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
-                hoursWarn.put(day, arr)
-            }
-            o.put("__hours_warn", hoursWarn)
-            // 事件序列：每桶一个字符串，字符即状态码
-            val hoursSeq = JSONObject()
-            hourSeqBuckets.forEach { (day, buckets) ->
-                val arr = org.json.JSONArray()
-                (0 until 24).forEach { h ->
-                    val list = buckets[h]
-                    arr.put(if (list.isNullOrEmpty()) "" else
-                        buildString(list.size) { list.forEach { append('0' + it) } })
+    /** 在计数锁内取不可变快照，随后磁盘 IO 在锁外执行。 */
+    private fun snapshotLocked(): Snapshot = Snapshot(
+        file = file,
+        version = changeVersion,
+        days = LinkedHashMap(days),
+        hours = hourBuckets.mapValues { LinkedHashMap(it.value) },
+        hoursOk = hourOkBuckets.mapValues { LinkedHashMap(it.value) },
+        hoursWarn = hourWarnBuckets.mapValues { LinkedHashMap(it.value) },
+        hoursSeq = hourSeqBuckets.mapValues { e ->
+            e.value.mapValues { it.value.toList() }
+        },
+    )
+
+    /** 快照序列化并原子落盘；成功后才推进节流时间与清脏。 */
+    private fun writeSnapshot(snap: Snapshot) {
+        val f = snap.file ?: return
+        var success = false
+        synchronized(ioLock) {
+            runCatching {
+                val o = JSONObject()
+                snap.days.forEach { (k, v) -> o.put(k, v.toJson()) }
+                val hours = JSONObject()
+                snap.hours.forEach { (day, buckets) ->
+                    val arr = org.json.JSONArray()
+                    (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
+                    hours.put(day, arr)
                 }
-                hoursSeq.put(day, arr)
+                o.put("__hours", hours)
+                val hoursOk = JSONObject()
+                snap.hoursOk.forEach { (day, buckets) ->
+                    val arr = org.json.JSONArray()
+                    (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
+                    hoursOk.put(day, arr)
+                }
+                o.put("__hours_ok", hoursOk)
+                val hoursWarn = JSONObject()
+                snap.hoursWarn.forEach { (day, buckets) ->
+                    val arr = org.json.JSONArray()
+                    (0 until 24).forEach { arr.put(buckets[it] ?: 0) }
+                    hoursWarn.put(day, arr)
+                }
+                o.put("__hours_warn", hoursWarn)
+                val hoursSeq = JSONObject()
+                snap.hoursSeq.forEach { (day, buckets) ->
+                    val arr = org.json.JSONArray()
+                    (0 until 24).forEach { h ->
+                        val list = buckets[h]
+                        arr.put(if (list.isNullOrEmpty()) "" else
+                            buildString(list.size) { list.forEach { append('0' + it) } })
+                    }
+                    hoursSeq.put(day, arr)
+                }
+                o.put("__hours_seq", hoursSeq)
+                val tmp = File(f.parentFile, "${f.name}.tmp")
+                tmp.writeText(o.toString(), Charsets.UTF_8)
+                if (!tmp.renameTo(f)) {
+                    tmp.copyTo(f, overwrite = true)
+                    tmp.delete()
+                }
+                success = true
+            }.onFailure {
+                RLog.e("DailyLog", "统计文件保存失败: ${it.message}")
             }
-            o.put("__hours_seq", hoursSeq)
-            val tmp = File(f.parentFile, "${f.name}.tmp")
-            tmp.writeText(o.toString(), Charsets.UTF_8)
-            if (!tmp.renameTo(f)) {
-                // rename 失败：copy 覆盖后删 tmp
-                tmp.copyTo(f, overwrite = true)
-                tmp.delete()
+        }
+        if (success) {
+            synchronized(lock) {
+                lastSaveAtMs = TimeSource.millis()
+                if (changeVersion == snap.version) dirty = false
             }
-            lastSaveAtMs = TimeSource.millis()
-            dirty = false
-        }.onFailure {
-            RLog.e("DailyLog", "统计文件保存失败: ${it.message}")
+        }
+    }
+
+    /** 到节流时点后排一次异步落盘；写期间有新请求则再排一轮。 */
+    private fun schedulePersist() {
+        persistRequested.set(true)
+        if (!persistScheduled.compareAndSet(false, true)) return
+        try {
+            persistExecutor.execute {
+                try {
+                    val snap = synchronized(lock) { snapshotLocked() }
+                    writeSnapshot(snap)
+                } finally {
+                    persistScheduled.set(false)
+                    if (persistRequested.getAndSet(false)) schedulePersist()
+                }
+            }
+        } catch (t: Throwable) {
+            persistScheduled.set(false)
+            throw t
         }
     }
 
@@ -253,15 +317,16 @@ object DailyLogStore {
                 seq.add(if (ok && counted) 0 else if (warn || !counted) 1 else 2)
             }
             dirty = true
-            if (now - lastSaveAtMs >= SAVE_INTERVAL_MS) save()
+            changeVersion++
+            // 计数锁内不做磁盘 IO，到点由单线程异步落盘
+            if (now - lastSaveAtMs >= SAVE_INTERVAL_MS) schedulePersist()
         }
     }
 
-    /** 把未落盘的统计立即写盘；进程退出/服务停止前调用。 */
+    /** 立即把当前快照写盘；与异步写串行，进程退出/服务停止前调用。 */
     fun flush() {
-        synchronized(lock) {
-            if (dirty) save()
-        }
+        val snap = synchronized(lock) { snapshotLocked() }
+        writeSnapshot(snap)
     }
 
     private fun hourOf(ms: Long): Int {

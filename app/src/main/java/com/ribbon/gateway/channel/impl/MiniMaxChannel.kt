@@ -224,7 +224,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
         return withContext(Dispatchers.IO) {
             try {
-                val resp = Http.client.newCall(req).execute()
+                val resp = Http.chatClient.newCall(req).execute()
                 val contentType = resp.header("Content-Type")
                 if (resp.isSuccessful && (isSse(contentType) || contentType == null)) {
                     val stream = resp.body?.byteStream()

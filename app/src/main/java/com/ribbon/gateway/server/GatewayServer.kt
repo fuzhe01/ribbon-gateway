@@ -10,7 +10,7 @@ import java.io.BufferedOutputStream
 import java.net.ServerSocket
 import java.net.Socket
 import java.security.MessageDigest
-import java.util.concurrent.Executors
+import java.util.concurrent.ThreadPoolExecutor
 import org.json.JSONObject
 
 /**
@@ -98,7 +98,11 @@ class GatewayServer(
         val addr = bindAddress()
         runtime.markStarting(listenPort)
         // 每次启动重建线程池：stop 时被 shutdownNow 的池不能复用
-        val workers = Executors.newCachedThreadPool()
+        // 有界线程池：64 worker + 200 排队；满载时 accept 线程直接处理（不丢连接）
+        val workers = java.util.concurrent.ThreadPoolExecutor(
+            64, 64, 60L, java.util.concurrent.TimeUnit.SECONDS,
+            java.util.concurrent.LinkedBlockingQueue(200),
+        ) { r, _ -> r.run() }
         executor = workers
         Thread({
             // bind 失败短退避重试：重启时旧 socket 可能还没释放
@@ -249,9 +253,10 @@ class GatewayServer(
                     else -> ""
                 }
 
-                // 对话转发期间放宽读超时：长思考的上游两帧间隔可能超过 30 秒
+                // 对话转发期间用 30s 空闲读超时：两帧间隔可能超过普通请求，
+                // 但不能无限等——静默死连会一直占 worker
                 if (routePath == "/v1/chat/completions") {
-                    s.soTimeout = 0
+                    s.soTimeout = 30_000
                 }
 
                 // 分发
@@ -304,9 +309,8 @@ class GatewayServer(
                     return
                 }
 
-                // 故障转移：按候选顺序尝试，可重试错误换号；参数/模型类错误不换
+                // 故障转移：候选预排序一次，游标顺序取号；可重试错误换号，参数错误不换
                 val attemptLimit = maxAttempts.coerceIn(1, MAX_ATTEMPTS_LIMIT)
-                val tried = HashSet<String>()
                 var attempts = 0
                 var lastOutcome: Forwarder.ForwardOutcome? = null
                 // 单请求总时限：0 = 不限。超预算后不再开新一轮尝试。
@@ -326,6 +330,22 @@ class GatewayServer(
                     globalId == com.ribbon.gateway.store.AccountStore.STRATEGY_STICKY_UNTIL_UNAVAILABLE
                 val pickSession = if (stickyOn) sessionKey else ""
                 val prevSticky = router.stickyOf(pickSession)
+                val ordered = router.orderCandidates(
+                    resolution.candidates, effectiveStrategy,
+                    resolution.group?.id.orEmpty(), resolution.group,
+                ).toMutableList()
+                // 粘性命中账号提到队首，游标仍只顺序消费一次
+                if (prevSticky != null) {
+                    val idx = ordered.indexOfFirst {
+                        it.provider + "/" + it.uid == prevSticky
+                    }
+                    if (idx > 0) ordered.add(0, ordered.removeAt(idx))
+                }
+                val tried = HashSet<String>(ordered.size * 2)
+                var candidateCursor = 0
+                var stickyChanged = false
+                var stickyExpectedOnRollback = prevSticky
+                var waitedAfterNullMs = 0L
 
                 while (attempts < attemptLimit) {
                     if (com.ribbon.gateway.core.TimeSource.millis() >= deadlineAt) {
@@ -333,32 +353,46 @@ class GatewayServer(
                             false, 504, reason = "单请求总时限已到（" + (budgetMs / 1000) + " 秒）")
                         break
                     }
-                    val remaining = resolution.candidates.filter {
-                        (it.provider + "/" + it.uid) !in tried
-                    }
-                    if (remaining.isEmpty()) break
-                    val picked = router.pick(
-                        candidates = remaining,
-                        sessionKey = pickSession,
-                        strategy = effectiveStrategy,
-                        groupKey = resolution.group?.id.orEmpty(),
-                        group = resolution.group,
-                        requestedModel = resolution.model,
-                    )
-                    if (picked == null) {
-                        // 候选都被熔断/冷却挡住：等一会儿重选（不消耗尝试次数），
-                        // 冷却到期或半开试探放行后换号继续；仅在尝试额度用尽或总时限到了才收口
-                        if (attempts < attemptLimit &&
-                            com.ribbon.gateway.core.TimeSource.millis() + 1500L < deadlineAt
-                        ) {
-                            runCatching { Thread.sleep(1500L) }
-                            continue
+                    // 游标取下一个未尝试候选；pick 只做单号过滤，不再全量排序
+                    var pickedAccount: Account? = null
+                    while (candidateCursor < ordered.size) {
+                        val next = ordered[candidateCursor++]
+                        val nextKey = next.provider + "/" + next.uid
+                        if (nextKey in tried) continue
+                        val picked = router.pick(
+                            candidates = listOf(next),
+                            sessionKey = pickSession,
+                            strategy = effectiveStrategy,
+                            groupKey = resolution.group?.id.orEmpty(),
+                            group = resolution.group,
+                            requestedModel = resolution.model,
+                        )
+                        stickyExpectedOnRollback = router.stickyOf(pickSession)
+                        if (picked != null) {
+                            pickedAccount = picked
+                            tried.add(nextKey)
+                            break
                         }
-                        break
                     }
-                    var account: Account = picked
+                    if (pickedAccount == null) {
+                        if (tried.size >= ordered.size) break
+                        // 睡到最近冷却/熔断到期；有限请求不越过总时限，无限预算单段最多等 5 秒
+                        val now = com.ribbon.gateway.core.TimeSource.millis()
+                        val readyIn = router.nextReadyDelayMs(
+                            ordered, resolution.model, resolution.group, now)
+                        val left = if (budgetMs > 0L) deadlineAt - now
+                        else 5_000L - waitedAfterNullMs
+                        if (left <= 0L) break
+                        val sleepMs = minOf(readyIn, left)
+                        if (sleepMs <= 0L) break
+                        runCatching { Thread.sleep(sleepMs) }
+                        if (budgetMs <= 0L) waitedAfterNullMs += sleepMs
+                        candidateCursor = 0
+                        continue
+                    }
                     attempts++
-                    tried.add(account.provider + "/" + account.uid)
+                    waitedAfterNullMs = 0L
+                    var account: Account = pickedAccount
 
                     // 并发限流占槽位；占不到先在预算内等待重试，再换下一个候选账号。
                     // 等待上限 = min(排队超时, 总时限剩余 - 排队预留)。
@@ -384,14 +418,18 @@ class GatewayServer(
                         }
                     }
                     if (!acquired) {
-                        for (alt in remaining) {
-                            if (alt.uid == account.uid && alt.provider == account.provider) continue
+                        // alt 按在途负载升序，先试最空闲的号
+                        val altCandidates = ordered.filter {
+                            (it.provider + "/" + it.uid) !in tried
+                        }.sortedBy { gate.inFlightOf(com.ribbon.gateway.data.Gate.key(it.provider, it.uid)) }
+                        for (alt in altCandidates) {
                             if (!alt.isAvailable) continue
                             // 换 alt 也要过冷却与熔断：目标模型冷却中或熔断打开的号不换
                             val altModel = router.modelFor(alt, resolution)
                             if (alt.modelCooling(altModel)) continue
-                            if (!com.ribbon.gateway.data.Breakers.default
-                                    .breakerFor(alt.provider, alt.uid).allowRequest()) continue
+                            val breaker = com.ribbon.gateway.data.Breakers.default
+                                .breakerFor(alt.provider, alt.uid)
+                            if (!breaker.allowRequest()) continue
                             val altKey = com.ribbon.gateway.data.Gate.key(alt.provider, alt.uid)
                             if (gate.tryAcquire(altKey)) {
                                 account = alt
@@ -400,8 +438,11 @@ class GatewayServer(
                                 tried.add(alt.provider + "/" + alt.uid)
                                 // 换号后同步粘性映射，避免会话粘到没发请求的号
                                 router.writeSticky(pickSession, alt.provider + "/" + alt.uid)
+                                stickyChanged = true
                                 break
                             }
+                            // 半开试探槽已消费但没拿到并发槽：回调释放并计入失败，避免槽泄漏
+                            breaker.onFailure()
                         }
                     }
                     // 组命中时按选中账号取对应成员的 model
@@ -601,6 +642,7 @@ class GatewayServer(
                             runtime.hitAccount(account.uid, account.provider)
                             // 成功号写回粘性：并发闸门换号后以实际发请求的号为准
                             router.writeSticky(pickSession, account.provider + "/" + account.uid)
+                            stickyChanged = true
                         } else if (!outcome.aborted && kind != null &&
                             kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone &&
                             kind != ErrorKind.Unknown && kind != ErrorKind.Queued
@@ -694,10 +736,16 @@ class GatewayServer(
                     }
                 }
 
+                // 本请求没主动改粘性时才回滚；CAS 防止覆盖并发会话的新映射
+                fun rollbackStickyIfNeeded() {
+                    if (!stickyChanged) {
+                        router.rollbackSticky(pickSession, prevSticky, stickyExpectedOnRollback)
+                    }
+                }
                 val finalOutcome = lastOutcome
                 if (finalOutcome == null) {
                     // 没发出去任何请求：恢复原粘性映射，记一条熔断跳过再报错
-                    router.writeSticky(pickSession, prevSticky)
+                    rollbackStickyIfNeeded()
                     runtime.recordRequest(
                         RequestRecord(
                             provider = resolution.provider.orEmpty(),
@@ -724,7 +772,7 @@ class GatewayServer(
                 }
                 if (finalOutcome.ok || finalOutcome.committed) return
                 // 全部尝试失败且未写客户端：回滚粘性映射，写最终错误
-                router.writeSticky(pickSession, prevSticky)
+                rollbackStickyIfNeeded()
                 val type = finalOutcome.errorKind?.name?.lowercase() ?: when {
                     finalOutcome.httpCode == 501 -> "not_implemented"
                     // 本地闸门/排队失败无 errorKind，按限流语义报

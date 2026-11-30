@@ -22,6 +22,85 @@ class Router(
     /** 轮询计数器：groupKey → 已发次数。ROUND_ROBIN 用它取模。 */
     private val roundRobinCounters = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
 
+    /** 裸模型名索引：小写模型名 → 可用账号列表；账号池版本变化时重建。 */
+    @Volatile
+    private var modelIndex: Map<String, List<Account>> = emptyMap()
+
+    @Volatile
+    private var modelIndexRevision = -1L
+
+    /** 裸名候选查询，按池版本惰性重建索引，避免每次全量扫描。 */
+    private fun candidatesForModel(model: String): List<Account> {
+        val rev = pool.revision
+        var index = modelIndex
+        if (modelIndexRevision != rev) {
+            synchronized(this) {
+                if (modelIndexRevision != rev) {
+                    val next = HashMap<String, MutableList<Account>>()
+                    for (acc in pool.usable()) {
+                        for (m in acc.knownModels) {
+                            if (m.isBlank()) continue
+                            next.getOrPut(m.lowercase()) { ArrayList() }.add(acc)
+                        }
+                    }
+                    index = next
+                    modelIndex = index
+                    modelIndexRevision = rev
+                } else {
+                    index = modelIndex
+                }
+            }
+        }
+        return index[model.lowercase()].orEmpty()
+    }
+
+    /** 把候选按策略预排序一次，供故障转移游标顺序消费。 */
+    fun orderCandidates(
+        candidates: List<Account>,
+        strategy: com.ribbon.gateway.store.RoutingGroup.Strategy?,
+        groupKey: String = "",
+        group: com.ribbon.gateway.store.RoutingGroup? = null,
+    ): List<Account> = orderBy(candidates, strategy, groupKey, group)
+
+    /** 距离最近一个账号可重试的等待毫秒；冷却、限流、风控与熔断统一取最早到期。 */
+    fun nextReadyDelayMs(
+        candidates: List<Account>,
+        requestedModel: String = "",
+        group: com.ribbon.gateway.store.RoutingGroup? = null,
+        nowMs: Long = com.ribbon.gateway.core.TimeSource.millis(),
+        capMs: Long = 5_000L,
+    ): Long {
+        var earliest = Long.MAX_VALUE
+        fun offer(at: Long) {
+            if (at > nowMs && at < earliest) earliest = at
+        }
+        for (acc in candidates) {
+            offer(acc.rateLimitedUntilMs)
+            if (acc.riskActive(nowMs)) offer(acc.riskClearAt)
+            val models = when {
+                group != null -> group.members.filter { it.provider == acc.provider }.map { it.model }
+                requestedModel.isNotEmpty() -> listOf(requestedModel)
+                else -> emptyList()
+            }
+            if (models.isEmpty()) {
+                acc.modelCooldown.values.forEach(::offer)
+            } else {
+                for ((name, until) in acc.modelCooldown) {
+                    if (models.any { it.equals(name, ignoreCase = true) }) offer(until)
+                }
+            }
+            val remain = breakers.breakerFor(acc.provider, acc.uid).remainMs(nowMs)
+            if (remain > 0) offer(nowMs + remain)
+        }
+        val delay = if (earliest == Long.MAX_VALUE) 250L else earliest - nowMs
+        return delay.coerceIn(50L, capMs)
+    }
+
+    /** 仅当当前映射仍是 expectedCurrent 时恢复为 previous，避免覆盖并发会话的新选择。 */
+    fun rollbackSticky(sessionKey: String, previous: String?, expectedCurrent: String?): Boolean {
+        if (sessionKey.isEmpty() || sticky == null || !stickyEnabled()) return false
+        return sticky.compareAndSet(sessionKey, expectedCurrent, previous)
+    }
 
     /**
      * 解析结果。
@@ -94,11 +173,9 @@ class Router(
             }
         }
 
-        // ② 裸名：在所有渠道的已知模型里找，多渠道同名时返回全部候选供故障转移
+        // ② 裸名：查小写模型名索引，多渠道同名时返回全部候选供故障转移
         val bare = raw.substringAfterLast('/')
-        val hits = pool.usable().filter { acc ->
-            acc.knownModels.any { it.equals(bare, ignoreCase = true) }
-        }
+        val hits = candidatesForModel(bare)
         if (hits.isNotEmpty()) {
             // provider 取第一个命中的（候选里可能跨渠道，调用方按 account.provider 区分）
             return Resolution(hits.first().provider, bare, hits)
@@ -157,8 +234,8 @@ class Router(
                 return targets.any { m -> !acc.modelCooling(m, nowMs) }
             }
             val live = alive.filter { hasLiveModel(it) }
-            if (live.isNotEmpty()) alive = live
-            else if (alive.size > 1) alive = emptyList()
+            // 单候选冷却中也剔除，交由调用方等待到期，不发注定失败的请求
+            alive = live
         }
         if (alive.isEmpty()) return null
 

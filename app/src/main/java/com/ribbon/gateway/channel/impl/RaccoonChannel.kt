@@ -792,7 +792,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         withContext(Dispatchers.IO) {
             val now = TimeSource.millis()
             val req = Request.Builder()
-                .url(BASE + "/api/web/points/v2/bills?paging.limit=100&type=income")
+                .url(BASE + "/api/web/points/v2/bills?paging.limit=30&type=income")
                 .headers(webHeaders(account).toHeaders())
                 .get()
                 .build()

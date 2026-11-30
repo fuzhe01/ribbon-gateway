@@ -255,7 +255,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 .post(up.toString().toRequestBody(JSON))
                 .build()
             val resp = try {
-                Http.client.newCall(req).execute()
+                Http.chatClient.newCall(req).execute()
             } catch (e: Exception) {
                 RLog.e("Meoo", "对话请求失败", e)
                 return@withContext ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
@@ -285,7 +285,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         .post(up.toString().toRequestBody(JSON))
                         .build()
                     val retry = try {
-                        Http.client.newCall(retryReq).execute()
+                        Http.chatClient.newCall(retryReq).execute()
                     } catch (e: Exception) {
                         return@withContext ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
                     }
@@ -347,7 +347,9 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         val extra = JSONObject(account.extra.toString())
         extra.remove("meoo_project_ak")
         val stripped = account.copy(extra = extra)
-        com.ribbon.gateway.ui.adapter.UiBridge.pool.put(stripped)
+        com.ribbon.gateway.ui.adapter.UiBridge.pool.update(
+            stripped.provider, stripped.uid
+        ) { cur -> cur.copy(extra = stripped.extra) }
         return issueApiKey(stripped)
     }
 
@@ -481,7 +483,9 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             .put("meoo_project_id", urlId)
             .put("meoo_project_ak", projectAk)
         val updated = account.copy(extra = extra)
-        com.ribbon.gateway.ui.adapter.UiBridge.pool.put(updated)
+        com.ribbon.gateway.ui.adapter.UiBridge.pool.update(
+            updated.provider, updated.uid
+        ) { cur -> cur.copy(extra = updated.extra) }
         updated
     }
 

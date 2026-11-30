@@ -163,11 +163,23 @@ private fun KaSwitchGroup(
         StRowGap()
         WbRow(
             title = "前台服务通知",
-            hint = "网关运行时常驻通知「网关运行中」，不依赖隐形保活开关",
+            hint = when {
+                snap.gatewayRunning && snap.fgsDegraded ->
+                    "系统曾拒绝后台启动前台服务，网关缺一层保护；回到本页已尝试补拉"
+                else -> "网关运行时常驻通知「网关运行中」，不依赖隐形保活开关"
+            },
             trailing = {
                 WbBadge(
-                    text = if (snap.gatewayRunning) "常驻中" else "未运行",
-                    tone = if (snap.gatewayRunning) WbBadgeTone.Ok else WbBadgeTone.Neutral,
+                    text = when {
+                        !snap.gatewayRunning -> "未运行"
+                        snap.fgsDegraded -> "无前台保护"
+                        else -> "常驻中"
+                    },
+                    tone = when {
+                        !snap.gatewayRunning -> WbBadgeTone.Neutral
+                        snap.fgsDegraded -> WbBadgeTone.Warn
+                        else -> WbBadgeTone.Ok
+                    },
                 )
             },
         )
@@ -475,6 +487,8 @@ private class KaSnapshot(
     val floatingIntent: Boolean,
 
     val gatewayRunning: Boolean,
+    /** 网关前台服务保护是否缺失（后台启动曾被系统拒绝）。 */
+    val fgsDegraded: Boolean,
     val wakelock: Boolean,
     val wifiLock: Boolean,
     val alarmTask: Boolean,
@@ -602,6 +616,7 @@ private fun readSnapshot(context: Context): KaSnapshot = KaSnapshot(
     overlayAttached = FloatingService.overlayAttached,
     floatingIntent = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_FLOATING, false),
     gatewayRunning = GatewayService.isRunning,
+    fgsDegraded = com.ribbon.gateway.GatewayFgsService.fgsDegraded,
     wakelock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WAKELOCK, false),
     wifiLock = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_WIFI_LOCK, false),
     alarmTask = KeepAlivePrefs.getBool(context, KeepAlivePrefs.KEY_ALARM_TASK, false),

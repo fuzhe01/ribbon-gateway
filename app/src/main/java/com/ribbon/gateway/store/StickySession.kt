@@ -114,6 +114,24 @@ class StickySessionStore(private val file: File) {
         schedulePersist()
     }
 
+    /** 期望旧值匹配才覆盖；expectedOld/newValue 为 null 分别表示期望无映射/删除。 */
+    fun compareAndSet(sessionKey: String, expectedOld: String?, newValue: String?): Boolean {
+        if (sessionKey.isEmpty()) return false
+        val now = System.currentTimeMillis()
+        var changed = false
+        map.compute(sessionKey) { _, cur ->
+            val current = cur?.takeIf { now - it.updatedAt <= TTL_MS }?.accountKey
+            if (current != expectedOld) return@compute cur
+            changed = true
+            if (newValue == null) null else Entry(newValue, now)
+        }
+        if (changed) {
+            if (newValue != null && map.size > MAX_ENTRIES) prune()
+            schedulePersist()
+        }
+        return changed
+    }
+
     fun remove(sessionKey: String) {
         if (map.remove(sessionKey) != null) schedulePersist()
     }

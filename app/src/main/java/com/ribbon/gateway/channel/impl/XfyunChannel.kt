@@ -491,7 +491,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             val resp = try {
-                Http.client.newCall(req).execute()
+                Http.chatClient.newCall(req).execute()
             } catch (e: Exception) {
                 RLog.e("Xfyun", "对话请求失败", e)
                 return@withContext ChatResult.Failed(

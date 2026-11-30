@@ -131,7 +131,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 .build()
 
             try {
-                val resp = Http.client.newCall(req).execute()
+                val resp = Http.chatClient.newCall(req).execute()
                 if (!resp.isSuccessful) {
                     val text = resp.body?.string().orEmpty()
                     resp.close()
@@ -221,15 +221,15 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                         when (val r2 = runCatching { issueKey(latest) }.getOrNull()) {
                             is KeyOutcome.Ok -> r2.key
                             is KeyOutcome.Fail -> return "" to r2.code
-                            null -> return "" to first
+                            else -> return "" to first
                         }
                     }
-                    null -> {
+                    else -> {
                         // 网络异常：换 key 重试签发，仍失败返回 -1
                         when (val r2 = runCatching { issueKey(latest) }.getOrNull()) {
                             is KeyOutcome.Ok -> r2.key
                             is KeyOutcome.Fail -> return "" to r2.code
-                            null -> return "" to -1
+                            else -> return "" to -1
                         }
                     }
                 }
@@ -237,7 +237,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                 when (val r = runCatching { issueKey(latest) }.getOrNull()) {
                     is KeyOutcome.Ok -> r.key
                     is KeyOutcome.Fail -> return "" to r.code
-                    null -> null
+                    else -> null
                 }
             }
             if (issued == null) {
@@ -311,9 +311,6 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             ))
         }
     }
-
-    /** 最近一次网关 key 换取失败的业务码；成功时为 -1。 */
-    @Volatile private var lastKeyErrorCode = -1
 
     /** 到期时间：毫秒数 / "yyyy-MM-dd HH:mm:ss" / ISO 都认；解析不出按 2 小时估。 */
     private fun keyExpiryMs(v: Any?): Long {

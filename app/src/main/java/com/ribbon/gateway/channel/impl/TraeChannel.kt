@@ -427,7 +427,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
         return withContext(Dispatchers.IO) {
             try {
-                val resp = Http.client.newCall(req).execute()
+                val resp = Http.chatClient.newCall(req).execute()
                 if (!resp.isSuccessful) {
                     val text = resp.body?.string().orEmpty()
                     resp.close()

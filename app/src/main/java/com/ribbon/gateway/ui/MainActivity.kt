@@ -29,6 +29,12 @@ class MainActivity : ComponentActivity() {
     // 跨页瞬时信号：控制台「余额未获取」弹窗点某账号时写入 uid，ChannelsPage 消费后清空。
     private var pendingAccount by mutableStateOf<String?>(null)
 
+    override fun onResume() {
+        super.onResume()
+        // 进前台补拉一次：网关在跑但后台 FGS 启动曾被系统拒绝的，这时能拉起来了
+        com.ribbon.gateway.GatewayFgsService.retryIfDegraded(applicationContext)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {

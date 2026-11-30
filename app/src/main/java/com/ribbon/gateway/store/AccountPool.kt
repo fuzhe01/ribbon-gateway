@@ -168,19 +168,16 @@ class AccountPool(private val file: File) {
     /** 查询单个账号。 */
     fun get(provider: String, uid: String): Account? = accounts[keyOf(provider, uid)]
 
-    /** 按渠道列出账号。 */
+    /** 按渠道列出账号，直接读不可变排序快照。 */
     fun byProvider(provider: String): List<Account> =
-        accounts.values.filter { it.provider == provider }
-            .sortedBy { it.uid }
+        providerSnapshot[provider] ?: emptyList()
 
-    /** 列出所有账号（按 provider + uid 排序），顺带清掉已过期的模型冷却条目。 */
-    fun all(): List<Account> =
-        accounts.values.map { it.pruneExpiredCooldown() }
-            .sortedWith(compareBy({ it.provider }, { it.uid }))
+    /** 列出所有账号，直接读不可变排序快照。 */
+    fun all(): List<Account> = allSnapshot
 
-    /** 列出可用账号（凭据有效 + 启用）。 */
+    /** 列出可用账号（凭据有效 + 启用），不重复排序。 */
     fun usable(nowMs: Long = TimeSource.millis()): List<Account> =
-        all().filter { it.isUsable(nowMs) }
+        allSnapshot.filter { it.isUsable(nowMs) }
 
     /**
      * 凭据是否可用于发请求（只判凭据，不判 enabled/风控/限流）。
