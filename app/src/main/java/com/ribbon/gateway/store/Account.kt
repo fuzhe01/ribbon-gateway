@@ -107,6 +107,12 @@ data class Account(
             it.key.equals(model, ignoreCase = true) && it.value > nowMs
         }
 
+    /** 清掉已过期的冷却条目，防止 map 无限膨胀。 */
+    fun pruneExpiredCooldown(nowMs: Long = TimeSource.millis()): Account {
+        val live = modelCooldown.filterValues { it > nowMs }
+        return if (live.size == modelCooldown.size) this else copy(modelCooldown = live)
+    }
+
     /**
      * 状态描述（界面显示），优先级：失效 > 风控 > 限流 > 停用 > 过期 > 可用。
      */

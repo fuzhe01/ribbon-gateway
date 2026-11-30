@@ -137,9 +137,10 @@ class AccountPool(private val file: File) {
         accounts.values.filter { it.provider == provider }
             .sortedBy { it.uid }
 
-    /** 列出所有账号（按 provider + uid 排序）。 */
+    /** 列出所有账号（按 provider + uid 排序），顺带清掉已过期的模型冷却条目。 */
     fun all(): List<Account> =
-        accounts.values.sortedWith(compareBy({ it.provider }, { it.uid }))
+        accounts.values.map { it.pruneExpiredCooldown() }
+            .sortedWith(compareBy({ it.provider }, { it.uid }))
 
     /** 列出可用账号（凭据有效 + 启用）。 */
     fun usable(nowMs: Long = TimeSource.millis()): List<Account> =

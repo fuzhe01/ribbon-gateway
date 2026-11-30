@@ -141,9 +141,8 @@ class Router(
             }
             if (filtered.isNotEmpty()) alive = filtered
         }
-        // 目标模型全部处于冷却中的号直接剔除：选中它们只会空转一次再换号。
-        // 全池都冷却时保留原列表，让上游返回真实错误而不是本地无候选。
-        if (alive.size > 1) {
+        // 目标模型冷却中的号先剔除；全部冷却时 alive 置空，由调用方等待重试
+        if (alive.isNotEmpty()) {
             val nowMs = com.ribbon.gateway.core.TimeSource.millis()
             fun hasLiveModel(acc: Account): Boolean {
                 val targets = when {
@@ -159,6 +158,7 @@ class Router(
             }
             val live = alive.filter { hasLiveModel(it) }
             if (live.isNotEmpty()) alive = live
+            else if (alive.size > 1) alive = emptyList()
         }
         if (alive.isEmpty()) return null
 

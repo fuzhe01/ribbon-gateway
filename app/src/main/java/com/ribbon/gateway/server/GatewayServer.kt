@@ -346,8 +346,8 @@ class GatewayServer(
                         requestedModel = resolution.model,
                     )
                     if (picked == null) {
-                        // 候选都被熔断/冷却挡住：还有尝试额度就等一会儿再选，
-                        // 半开试探与短冷却到期后能继续换号，而不是提前收口
+                        // 候选都被熔断/冷却挡住：等一会儿重选（不消耗尝试次数），
+                        // 冷却到期或半开试探放行后换号继续；仅在尝试额度用尽或总时限到了才收口
                         if (attempts < attemptLimit &&
                             com.ribbon.gateway.core.TimeSource.millis() + 1500L < deadlineAt
                         ) {
