@@ -96,15 +96,14 @@ class StickySessionStore(private val file: File) {
         }
     }
 
-    /** 读绑定；过期条目顺手移除。 */
+    /** 读绑定；先纯读，确认过期才按原条目删除。 */
     fun get(sessionKey: String): String? {
-        val now = System.currentTimeMillis()
-        var result: String? = null
-        map.computeIfPresent(sessionKey) { _, e ->
-            if (now - e.updatedAt > TTL_MS) null
-            else { result = e.accountKey; e }
+        val entry = map[sessionKey] ?: return null
+        if (System.currentTimeMillis() - entry.updatedAt > TTL_MS) {
+            map.remove(sessionKey, entry)
+            return null
         }
-        return result
+        return entry.accountKey
     }
 
     fun put(sessionKey: String, accountKey: String) {

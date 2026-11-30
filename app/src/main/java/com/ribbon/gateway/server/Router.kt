@@ -225,9 +225,8 @@ class Router(
             val nowMs = com.ribbon.gateway.core.TimeSource.millis()
             fun hasLiveModel(acc: Account): Boolean {
                 val targets = when {
-                    group != null -> group.members.filter { m ->
-                        m.provider == acc.provider && m.weight > 0 &&
-                            acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
+                    group != null -> membersByProvider?.get(acc.provider).orEmpty().filter { m ->
+                        m.weight > 0 && acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
                     }.map { it.model }
                     requestedModel.isNotEmpty() -> listOf(requestedModel)
                     else -> acc.knownModels
