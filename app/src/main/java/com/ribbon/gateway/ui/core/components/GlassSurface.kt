@@ -71,8 +71,8 @@ internal fun GlassSurface(
                     }
                 },
                 highlight = { Highlight(alpha = 0f) },
-                shadow = { Shadow(radius = 8f, alpha = 0.35f) },
-                innerShadow = { InnerShadow(radius = 3f, alpha = 0.18f) },
+                shadow = { Shadow(radius = 8.dp.toPx(), alpha = 0.35f) },
+                innerShadow = { InnerShadow(radius = 3.dp.toPx(), alpha = 0.18f) },
                 onDrawSurface = {
                     drawRect(Color(0f, 0f, 0f, (1f - brightness).coerceIn(0f, 1f)))
                 },
