@@ -156,6 +156,26 @@ object AccountTransfer {
      *
      * 导入端认这个结构，也认裸 JSON。
      */
+    /**
+     * 导出用的账号 JSON：只写凭据，不写运行期状态。
+     *
+     * 不含：enabled、priority、label、credits、credit_detail、checkin_info、
+     * known_models、model_cooldown、last_error_kind、last_error_msg、
+     * risk_active、risk_clear_at、rate_limited_until、last_known_page_url。
+     */
+    private fun exportJson(acc: Account): JSONObject = JSONObject().apply {
+        put("uid", acc.uid)
+        put("provider", acc.provider)
+        put("nickname", acc.nickname)
+        put("access_token", acc.accessToken)
+        put("refresh_token", acc.refreshToken)
+        put("expires_at", acc.expiresAtMs)
+        put("issued_at", acc.issuedAtMs)
+        put("refresh_expires_at", acc.refreshExpiresAtMs)
+        put("enterprise_id", acc.enterpriseId)
+        if (acc.extra.length() > 0) put("extra", acc.extra)
+    }
+
     fun export(
         ctx: Context,
         store: AccountStore,
@@ -184,7 +204,7 @@ object AccountTransfer {
                         // 文件名用 uid，去掉路径分隔符与非法字符
                         val safe = acc.uid.replace(Regex("[\\\\/:*?\"<>|]"), "_")
                         zos.putNextEntry(java.util.zip.ZipEntry("$prov/$safe.json"))
-                        zos.write(acc.toJson().toString(2).toByteArray(Charsets.UTF_8))
+                        zos.write(exportJson(acc).toString(2).toByteArray(Charsets.UTF_8))
                         zos.closeEntry()
                     }
                 }
