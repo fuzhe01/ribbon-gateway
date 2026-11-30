@@ -63,7 +63,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     override val displayName = "Raccoon"
     override val vendor = "商汤 · 小浣熊"
     override val brandColor = 0xFF8B5CF6
-    override val defaultModel = "sn-sensenova-6-8-flash"
+    override val defaultModel = "sn-sensenova-6-8-flash-lite"
     // 网页登录：官网完成滑块+短信后下发 xhx_token cookie，捕获换账号。
     // 短信直连路径（SmsProtocol）保留给导入工具，界面不走它。
     override val loginKind = Channel.LoginKind.COOKIE
@@ -436,6 +436,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             httpCode == 402 || biz == 402 -> ErrorKind.Quota
             biz == 200003 -> ErrorKind.AuthInvalid
             biz == 200108 -> ErrorKind.RateLimited
+            // 200109 风控封禁（非官方客户端/异常调用），不是普通限流
+            biz == 200109 -> ErrorKind.PolicyBlocked
             httpCode == 401 -> ErrorKind.AuthInvalid
             httpCode == 403 -> ErrorKind.PolicyBlocked
             httpCode == 429 -> ErrorKind.RateLimited
@@ -443,10 +445,18 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
+    /** 显示名归一到上游 id：小写、空格转连字符，无 sn- 前缀补上。 */
+    private fun normalizeModelId(raw: String): String {
+        val s = raw.trim().lowercase().replace(Regex("\\s+"), "-")
+        if (s.isEmpty()) return defaultModel
+        if (s.startsWith("sn-")) return s
+        return "sn-$s"
+    }
+
     /** 上游对话请求体：system 并入 messages，思考档位放 extra_body。 */
     private fun toRaccoonBody(req: JSONObject): JSONObject {
         val o = JSONObject()
-        o.put("model", req.optString("model").ifEmpty { defaultModel })
+        o.put("model", normalizeModelId(req.optString("model")))
         o.put("stream", true)
         val msgs = org.json.JSONArray()
         val sys = req.optString("system")
