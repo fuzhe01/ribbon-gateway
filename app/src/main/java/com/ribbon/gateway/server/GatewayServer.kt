@@ -90,10 +90,13 @@ class GatewayServer(
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
     @Volatile private var executor: java.util.concurrent.ExecutorService? = null
+    /** 启动世代号；旧 accept 线程退出时不得覆盖新一轮状态。 */
+    @Volatile private var generation = 0L
 
     fun start() {
         if (running) return
         running = true
+        val gen = ++generation
         val listenPort = port()
         val addr = bindAddress()
         runtime.markStarting(listenPort)
@@ -111,7 +114,7 @@ class GatewayServer(
             var ss: ServerSocket? = null
             var lastErr: Exception? = null
             for (attempt in 1..3) {
-                if (!running) break
+                if (!running || generation != gen) break
                 try {
                     val s = ServerSocket()
                     s.reuseAddress = true
@@ -129,7 +132,7 @@ class GatewayServer(
                 }
             }
             if (ss == null) {
-                if (running) {
+                if (running && generation == gen) {
                     running = false
                     runtime.markStopped()
                     runtime.recordError(
@@ -141,18 +144,24 @@ class GatewayServer(
                 }
                 return@Thread
             }
+            if (!running || generation != gen) {
+                runCatching { ss.close() }
+                return@Thread
+            }
             serverSocket = ss
             try {
-                runtime.markRunning(listenPort)
-                RLog.i("Gateway", "监听 $addr:$listenPort")
-                com.ribbon.gateway.GatewayService.notifyStateChanged()
-                while (running) {
+                if (generation == gen) {
+                    runtime.markRunning(listenPort)
+                    RLog.i("Gateway", "监听 $addr:$listenPort")
+                    com.ribbon.gateway.GatewayService.notifyStateChanged()
+                }
+                while (running && generation == gen) {
                     val socket = ss.accept()
                     workers.execute(ConnectionTask(socket))
                 }
             } catch (e: Exception) {
-                // accept 异常（非主动 stop）：收口成「已停止 + 错误」，让 UI 能显示并重试
-                if (running) {
+                // accept 异常（非主动 stop）：只有当前世代才能收口运行态与前台服务
+                if (running && generation == gen) {
                     RLog.e("Gateway", "服务异常", e)
                     running = false
                     runtime.markStopped()
@@ -168,6 +177,8 @@ class GatewayServer(
     }
 
     fun stop() {
+        // 递增世代，旧 accept 线程随后退出时只关闭自己的 socket
+        generation++
         runtime.markStopping()
         running = false
         runCatching { serverSocket?.close() }

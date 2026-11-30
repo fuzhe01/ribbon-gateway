@@ -40,9 +40,11 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         RLog.i("BootReceiver", "开机自启：按开关恢复网关/保活/闹钟")
-        if (wantFloating) {
+        // 手动停止标记优先于开机恢复；原开机自启总闸仍保留
+        val userStopped = com.ribbon.gateway.data.NetworkPrefs.isUserStopped(app)
+        if (wantFloating && !userStopped) {
             runCatching {
-                GatewayService.start(app)
+                GatewayService.start(app, manual = false)
                 FloatingService.start(app)
             }.onFailure { RLog.e("BootReceiver", "恢复网关保活失败", it) }
         }

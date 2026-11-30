@@ -86,8 +86,14 @@ object GatewayService {
 
     // ── 动作 ────────────────────────────────────────────────────────
 
-    fun start(context: Context) {
-        appCtx = context.applicationContext
+    fun start(context: Context, manual: Boolean = true) {
+        val ctx = context.applicationContext
+        if (manual) {
+            com.ribbon.gateway.data.NetworkPrefs.setUserStopped(ctx, false)
+        } else if (com.ribbon.gateway.data.NetworkPrefs.isUserStopped(ctx)) {
+            return
+        }
+        appCtx = ctx
         gateway?.start()
         // 网关运行期间的前台服务保护，与悬浮保活开关无关
         GatewayFgsService.start(context)
@@ -97,6 +103,7 @@ object GatewayService {
     }
 
     fun stop(context: Context) {
+        com.ribbon.gateway.data.NetworkPrefs.setUserStopped(context, true)
         gateway?.stop()
         runtime.markStopped()
         GatewayFgsService.stop(context)

@@ -159,7 +159,7 @@ object ReviveAlarm {
             GatewayService.runtime.isRunning || GatewayService.runtime.isStarting
         }.getOrDefault(false)
         if (!gatewayRunning) {
-            runCatching { GatewayService.start(app) }
+            runCatching { GatewayService.start(app, manual = false) }
                 .onFailure { RLog.e("ReviveAlarm", "拉活失败", it) }
         }
 

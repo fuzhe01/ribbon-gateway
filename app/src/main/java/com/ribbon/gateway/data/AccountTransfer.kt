@@ -307,8 +307,16 @@ object AccountTransfer {
                             "导出写入失败且原件恢复失败，备份保留在 ${backup.absolutePath}", writeError)
                     }
                     backup.delete()
+                    throw java.io.IOException("导出写入失败，原文件已恢复", writeError)
                 }
-                throw java.io.IOException("导出写入失败，原文件已恢复", writeError)
+                // 新建目标没有原件：删除半截文件，并如实报告清理结果
+                val cleaned = runCatching {
+                    ctx.contentResolver.delete(uri, null, null)
+                    true
+                }.getOrDefault(false)
+                val cleanupText = if (cleaned) "，已清理未完成文件"
+                else "，未完成文件清理失败，请手动删除"
+                throw java.io.IOException("导出写入失败" + cleanupText, writeError)
             }
             backup.delete()
             return accounts.size

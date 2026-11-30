@@ -12,6 +12,7 @@ object NetworkPrefs {
     private const val FILE = "network"
     private const val KEY_PORT = "port"
     private const val KEY_LAN = "allow_lan"
+    private const val KEY_USER_STOPPED = "user_stopped"
     const val DEFAULT_PORT = 8790
     const val PORT_MIN = 1024
     const val PORT_MAX = 65535 - 9
@@ -29,6 +30,13 @@ object NetworkPrefs {
 
     fun setAllowLan(ctx: Context, allow: Boolean) {
         sp(ctx).edit().putBoolean(KEY_LAN, allow).apply()
+    }
+
+    /** 用户是否手动停止过网关；首次安装默认 false。 */
+    fun isUserStopped(ctx: Context): Boolean = sp(ctx).getBoolean(KEY_USER_STOPPED, false)
+
+    fun setUserStopped(ctx: Context, stopped: Boolean) {
+        sp(ctx).edit().putBoolean(KEY_USER_STOPPED, stopped).apply()
     }
 }
 
