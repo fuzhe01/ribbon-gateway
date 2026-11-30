@@ -2,6 +2,7 @@ package com.ribbon.gateway.ui.core.components
 
 import android.os.Build
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -85,7 +86,12 @@ internal fun GlassSurface(
                         )
                     )
                 },
-            ),
+            )
+                .border(
+                    width = 0.4.dp,
+                    color = Color(1f, 1f, 1f, 0.10f),
+                    shape = shape,
+                ),
         ) { content() }
     } else {
         // 降级：低不透明度压暗层，壁纸直接透出，不描边
