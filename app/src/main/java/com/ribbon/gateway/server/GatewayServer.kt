@@ -352,7 +352,7 @@ class GatewayServer(
                         }
                         break
                     }
-                    var account = picked
+                    var account: Account = picked
                     attempts++
                     tried.add(account.provider + "/" + account.uid)
 
