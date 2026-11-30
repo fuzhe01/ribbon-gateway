@@ -485,8 +485,11 @@ private fun TrendCard(
     hours: List<com.ribbon.gateway.data.HourStat>?,
     rangeLabel: String,
 ) {
-    // 统一桶：总数 / 成功 / 警告 / 标签；失败 = 总数 - 成功 - 警告
-    data class Bucket(val total: Int, val ok: Int, val warn: Int, val label: String) {
+    // 统一桶：总数 / 成功 / 警告 / 事件序列 / 标签；失败 = 总数 - 成功 - 警告
+    data class Bucket(
+        val total: Int, val ok: Int, val warn: Int,
+        val seq: List<Int>, val label: String,
+    ) {
         val failed: Int get() = (total - ok - warn).coerceAtLeast(0)
     }
 
@@ -494,11 +497,11 @@ private fun TrendCard(
         hours.map { s ->
             val h = java.util.Calendar.getInstance().apply { timeInMillis = s.startMs }
                 .get(java.util.Calendar.HOUR_OF_DAY)
-            Bucket(s.total, s.ok, s.warn, String.format(java.util.Locale.US, "%02d:00", h))
+            Bucket(s.total, s.ok, s.warn, s.seq, String.format(java.util.Locale.US, "%02d:00", h))
         }
     } else {
         // recentDays 今天在前，趋势图左旧右新
-        days.reversed().map { Bucket(it.requests, it.ok, it.warn, it.day.takeLast(5)) }
+        days.reversed().map { Bucket(it.requests, it.ok, it.warn, it.seq, it.day.takeLast(5)) }
     }
 
     val maxTotal = buckets.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
@@ -554,47 +557,50 @@ private fun TrendCard(
                     return@forEachIndexed
                 }
                 val scale = plotH / maxTotal
-                // 段高按数量比例；整柱不足 6dp 时等比抬升保底
-                val rawOk = b.ok * scale
-                val rawWarn = b.warn * scale
-                val rawFail = b.failed * scale
-                val rawSum = rawOk + rawWarn + rawFail
-                val boost = if (rawSum > 0f && rawSum < 6.dp.toPx()) 6.dp.toPx() / rawSum else 1f
-                val okH = rawOk * boost
-                val warnH = rawWarn * boost
-                val failH = rawFail * boost
+                val barH = (b.total * scale).coerceAtLeast(6.dp.toPx())
+                fun colOf(code: Int) = when (code) {
+                    0 -> okCol
+                    1 -> warnCol
+                    else -> badCol
+                }
+                // 事件序列：按发生顺序从柱底往上堆，相邻同色合并成段
+                val runs = ArrayList<Pair<Int, Int>>()
+                if (b.seq.isNotEmpty()) {
+                    var cur = b.seq[0]
+                    var cnt = 1
+                    for (k in 1 until b.seq.size) {
+                        if (b.seq[k] == cur) cnt++ else {
+                            runs.add(cur to cnt); cur = b.seq[k]; cnt = 1
+                        }
+                    }
+                    runs.add(cur to cnt)
+                } else {
+                    // 旧数据无序列：按 成功→警告→失败 兜底
+                    if (b.ok > 0) runs.add(0 to b.ok)
+                    if (b.warn > 0) runs.add(1 to b.warn)
+                    if (b.failed > 0) runs.add(2 to b.failed)
+                }
+                val seqTotal = runs.sumOf { it.second }.coerceAtLeast(1)
                 var y = plotH
-                // 底段：成功（绿），柱底方形
-                if (okH > 0f) {
-                    y -= okH
-                    drawRect(color = okCol, topLeft = Offset(left, y), size = Size(barW, okH))
+                var lastCol = okCol
+                for ((code, cnt) in runs) {
+                    val segH = barH * cnt / seqTotal
+                    if (segH <= 0f) continue
+                    y -= segH
+                    lastCol = colOf(code)
+                    drawRect(color = lastCol, topLeft = Offset(left, y), size = Size(barW, segH))
                 }
-                // 中段：警告（黄）
-                if (warnH > 0f) {
-                    y -= warnH
-                    drawRect(color = warnCol, topLeft = Offset(left, y), size = Size(barW, warnH))
-                }
-                // 顶段：失败（红）
-                if (failH > 0f) {
-                    y -= failH
-                    drawRect(color = badCol, topLeft = Offset(left, y), size = Size(barW, failH))
-                }
-                // 柱顶 1dp 微圆：取最上层非零段的颜色盖一条圆角帽，底部补方无缝
-                val topCol = when {
-                    failH > 0f -> badCol
-                    warnH > 0f -> warnCol
-                    else -> okCol
-                }
+                // 柱顶 1dp 微圆：取最后一段（时间上最新）的颜色盖圆角帽，底部补方无缝
                 val capH = radius.y.coerceAtMost(plotH - y)
                 if (capH > 0f) {
                     drawRoundRect(
-                        color = topCol,
+                        color = lastCol,
                         topLeft = Offset(left, y),
                         size = Size(barW, capH),
                         cornerRadius = radius,
                     )
                     drawRect(
-                        color = topCol,
+                        color = lastCol,
                         topLeft = Offset(left, y + capH / 2f),
                         size = Size(barW, capH / 2f),
                     )

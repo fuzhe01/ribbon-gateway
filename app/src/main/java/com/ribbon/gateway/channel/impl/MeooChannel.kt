@@ -94,6 +94,13 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private const val ENV_RETRY = 6
     private const val ENV_RETRY_MS = 4_500L
 
+    /** 官方兼容端点支持的模型集。 */
+    private val OFFICIAL_MODELS = setOf(
+        "qwen3.8-flash", "qwen4-max", "qwen3.8-max", "qwen3.7-max", "qwen3.7-plus",
+        "deepseek-v4.1-flash-1017", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731",
+        "glm-5.2-fast-preview", "glm-5.2",
+    )
+
     private val UA_DEFAULT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/120.0.6099.291 Safari/537.36"
@@ -164,7 +171,11 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             } else account
             val pak = acc.extra.optString("meoo_project_ak")
             val up = JSONObject(body.toString())
-            if (up.optString("model").isEmpty()) up.put("model", defaultModel)
+            // 网页版时代的旧模型 id（auto/kimi-k3 等）官方端点不认，回落默认模型
+            val reqModel = up.optString("model")
+            if (reqModel.isEmpty() || reqModel !in OFFICIAL_MODELS) {
+                up.put("model", defaultModel)
+            }
             up.put("stream", true)
             trimToFit(up)
             val req = Request.Builder()
@@ -436,6 +447,8 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                             .put("supports_tools", true))
                     }
                     if (out.isNotEmpty()) {
+                        // 官方列表是完整集：先清旧条目，避免网页版时代的过期 id 残留
+                        com.ribbon.gateway.data.ModelCatalog.clear(id)
                         com.ribbon.gateway.data.ModelCatalog.put(
                             com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
                     }

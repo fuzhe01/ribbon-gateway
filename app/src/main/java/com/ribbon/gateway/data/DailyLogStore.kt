@@ -50,6 +50,7 @@ object DailyLogStore {
         hourBuckets.clear()
         hourOkBuckets.clear()
         hourWarnBuckets.clear()
+        hourSeqBuckets.clear()
         days.keys.toList().forEach { k ->
             days[k] = days[k]?.copy(failReasons = emptyMap()) ?: return@forEach
         }
@@ -73,7 +74,8 @@ object DailyLogStore {
         runCatching {
             val o = JSONObject(f.readText(Charsets.UTF_8))
             for (key in o.keys()) {
-                if (key == "__hours" || key == "__hours_ok" || key == "__hours_warn") continue
+                if (key == "__hours" || key == "__hours_ok" ||
+                    key == "__hours_warn" || key == "__hours_seq") continue
                 days[key] = DayStats.fromJson(o.getJSONObject(key))
             }
             o.optJSONObject("__hours")?.let { hours ->
@@ -105,6 +107,24 @@ object DailyLogStore {
                         buckets[i] = arr.optInt(i, 0)
                     }
                     hourWarnBuckets[day] = buckets
+                }
+            }
+            // 事件序列：字符串每字符一个状态码；旧文件没有此键时视为空
+            o.optJSONObject("__hours_seq")?.let { hours ->
+                for (day in hours.keys()) {
+                    val arr = hours.optJSONArray(day) ?: continue
+                    val buckets = mutableMapOf<Int, MutableList<Int>>()
+                    for (i in 0 until minOf(24, arr.length())) {
+                        val s = arr.optString(i, "")
+                        if (s.isEmpty()) continue
+                        val list = ArrayList<Int>(s.length)
+                        for (c in s) {
+                            val v = c - '0'
+                            if (v in 0..2) list.add(v)
+                        }
+                        if (list.isNotEmpty()) buckets[i] = list
+                    }
+                    if (buckets.isNotEmpty()) hourSeqBuckets[day] = buckets
                 }
             }
         }.onFailure {
@@ -139,6 +159,18 @@ object DailyLogStore {
                 hoursWarn.put(day, arr)
             }
             o.put("__hours_warn", hoursWarn)
+            // 事件序列：每桶一个字符串，字符即状态码
+            val hoursSeq = JSONObject()
+            hourSeqBuckets.forEach { (day, buckets) ->
+                val arr = org.json.JSONArray()
+                (0 until 24).forEach { h ->
+                    val list = buckets[h]
+                    arr.put(if (list.isNullOrEmpty()) "" else
+                        buildString(list.size) { list.forEach { append('0' + it) } })
+                }
+                hoursSeq.put(day, arr)
+            }
+            o.put("__hours_seq", hoursSeq)
             val tmp = File(f.parentFile, "${f.name}.tmp")
             tmp.writeText(o.toString(), Charsets.UTF_8)
             if (!tmp.renameTo(f)) {
@@ -161,6 +193,12 @@ object DailyLogStore {
 
     /** 小时警告桶：day → (hour → 警告数)。中止/限流/本地未完成等非故障。 */
     private val hourWarnBuckets = mutableMapOf<String, MutableMap<Int, Int>>()
+
+    /** 小时事件序列：day → (hour → 按发生顺序的状态码)。0=成功 1=警告 2=失败。 */
+    private val hourSeqBuckets = mutableMapOf<String, MutableMap<Int, MutableList<Int>>>()
+
+    /** 单桶事件序列上限：超出后只累计计数不再存序列。 */
+    private const val SEQ_CAP = 4096
 
     /** 记录一次请求；失败时 reason 入失败原因桶。落盘按 5 秒节流。 */
     fun record(
@@ -204,6 +242,12 @@ object DailyLogStore {
             } else if (warn || !counted) {
                 val wb = hourWarnBuckets.getOrPut(day) { mutableMapOf() }
                 wb[hour] = (wb[hour] ?: 0) + 1
+            }
+            // 事件序列：按发生顺序记状态，趋势柱按时间先后从下往上堆色
+            val seq = hourSeqBuckets.getOrPut(day) { mutableMapOf() }
+                .getOrPut(hour) { mutableListOf() }
+            if (seq.size < SEQ_CAP) {
+                seq.add(if (ok && counted) 0 else if (warn || !counted) 1 else 2)
             }
             dirty = true
             if (now - lastSaveAtMs >= SAVE_INTERVAL_MS) save()
@@ -261,12 +305,14 @@ object DailyLogStore {
             val buckets = hourBuckets[today]
             val okb = hourOkBuckets[today]
             val wb = hourWarnBuckets[today]
+            val seqb = hourSeqBuckets[today]
             return (0 until 24).map { h ->
                 HourStat(
                     startMs = startOfDay + h * 3_600_000L,
                     total = buckets?.get(h) ?: 0,
                     ok = okb?.get(h) ?: 0,
                     warn = wb?.get(h) ?: 0,
+                    seq = seqb?.get(h)?.toList() ?: emptyList(),
                 )
             }
         }
@@ -276,12 +322,13 @@ object DailyLogStore {
         SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(ms))
 }
 
-/** 一个时间桶的成败拆分，趋势柱按三段上色。 */
+/** 一个时间桶的成败拆分；seq 是按发生顺序的状态码（0成功 1警告 2失败），趋势柱按时间从下往上堆色。 */
 data class HourStat(
     val startMs: Long,
     val total: Int,
     val ok: Int,
     val warn: Int,
+    val seq: List<Int> = emptyList(),
 ) {
     val failed: Int get() = (total - ok - warn).coerceAtLeast(0)
 }
@@ -294,6 +341,8 @@ data class DayStats(
     val failed: Int = 0,
     /** 警告数：中止/限流/本地未完成等非故障请求。 */
     val warn: Int = 0,
+    /** 当日事件序列：按发生顺序的状态码（0成功 1警告 2失败），趋势柱按时间堆色。 */
+    val seq: List<Int> = emptyList(),
     val totalMs: Long = 0,
     val tokens: Long = 0,
     /** 缓存命中 token 数（用于算命中率）。 */
@@ -327,11 +376,13 @@ data class DayStats(
         val prev = channels[provider] ?: ChannelDay()
         // 警告档（中止/限流/本地未完成）进 warn，不算 failed；ok/failed 语义保持不变
         val isWarn = !success && (warn || !counted)
+        val code = if (success) 0 else if (isWarn) 1 else 2
         return copy(
             requests = requests + 1,
             ok = if (success) ok + 1 else ok,
             failed = if (!success && counted && !warn) failed + 1 else failed,
             warn = if (isWarn) this.warn + 1 else this.warn,
+            seq = if (seq.size < 4096) seq + code else seq,
             totalMs = totalMs + elapsedMs,
             channels = channels + (provider to prev.plus(success, elapsedMs, counted)),
         )
@@ -356,6 +407,7 @@ data class DayStats(
             ok = ok + other.ok,
             failed = failed + other.failed,
             warn = warn + other.warn,
+            seq = (seq + other.seq).let { if (it.size > 8192) it.takeLast(8192) else it },
             totalMs = totalMs + other.totalMs,
             tokens = tokens + other.tokens,
             cachedTokens = cachedTokens + other.cachedTokens,
@@ -370,6 +422,9 @@ data class DayStats(
         put("ok", ok)
         put("failed", failed)
         put("warn", warn)
+        if (seq.isNotEmpty()) {
+            put("seq", buildString(seq.size) { seq.forEach { append('0' + it) } })
+        }
         put("total_ms", totalMs)
         put("tokens", tokens)
         put("cached_tokens", cachedTokens)
@@ -416,6 +471,9 @@ data class DayStats(
                 ok = o.optInt("ok", 0),
                 failed = o.optInt("failed", 0),
                 warn = o.optInt("warn", 0),
+                seq = o.optString("seq", "").mapNotNull { c ->
+                    (c - '0').takeIf { it in 0..2 }
+                },
                 totalMs = o.optLong("total_ms", 0L),
                 tokens = o.optLong("tokens", 0L),
                 cachedTokens = o.optLong("cached_tokens", 0L),
