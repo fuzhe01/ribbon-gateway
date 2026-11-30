@@ -63,8 +63,6 @@ internal fun GlassSurface(
                     val h = size.height
                     // 首帧尺寸未知时跳过着色器，避免 NaN uniform 崩溃
                     if (w.isFinite() && h.isFinite() && w > 0f && h > 0f) {
-                        // 向外采样需要边界外的壁纸像素：扩大记录区，坐标用 offset 补偿
-                        padding = maxOf(padding, refractPx)
                         // 采用底部导航指示器同款：vibrancy + 轻微 blur + lens，取消白色描边
                         vibrancy()
                         blur(8.dp.toPx() * 1.35f)
