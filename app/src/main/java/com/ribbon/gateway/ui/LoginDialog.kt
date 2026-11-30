@@ -233,10 +233,11 @@ fun StLoginDialog(
                 else -> BrowserLoginPanel(
                     channel = channel,
                     url = s.authUrl,
-                    // 非 cookie 捕获渠道一律走授权页面板：有回调前缀走 loopback 拦截，
-                    // 没有则 pollOnly 只开网页、禁止 cookie/头自动交付（访客态会误交付），
-                    // 换票由关页触发 complete(null) 轮询。cookie 渠道走捕获换票。
-                    useOAuthCallback = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) == null,
+                    // 回调型（waitForCallback=true，含双协议 Trae）走 loopback 完整链路；
+                    // 双协议里 waitForCallback=false 的（Dumate/QwenOffice）走 cookie 捕获换票；
+                    // 其余 poll 型（无 CookieLoginChannel）走系统浏览器 + 面板内换票按钮。
+                    useOAuthCallback = s.waitForCallback ||
+                        com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) == null,
                     callbackPrefix = s.callbackPrefix,
                     // cookie 捕获先经渠道真实换票校验，访客态不交付
                     cookieValidator = oauthCookieValidator(channel),
@@ -244,6 +245,9 @@ fun StLoginDialog(
                     errorText = finishError,
                     expectState = s.expectState,
                     stateOverwrittenByUpstream = s.stateOverwrittenByUpstream,
+                    // poll 型：面板给「完成登录」按钮与复制链接入口
+                    pollOnly = !s.waitForCallback &&
+                        com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) == null,
                     onResult = { result -> finish(result) },
                     onDismiss = {
                         // busy 时「取消」＝放弃登录：终止换票任务并关窗。
@@ -281,15 +285,27 @@ private fun loginTitleOf(channel: Channel): String =
  *
  * 实现了 CookieLoginChannel 的渠道用 loginFromCookie 真换票，换不到账号不交付；
  * 其余 poll 型渠道（complete 内部轮询）不做 cookie 校验，返回 null。
+ * 校验成功的账号进 [validatedAccount] 缓存，交付时复用，真换票渠道只打一次上游。
  */
 private fun oauthCookieValidator(channel: Channel): ((String) -> Boolean)? {
     val impl = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) ?: return null
     return { raw ->
-        kotlinx.coroutines.runBlocking {
-            runCatching { impl.loginFromCookie(raw, channel.displayName) }.getOrNull() != null
+        val acc = kotlinx.coroutines.runBlocking {
+            runCatching { impl.loginFromCookie(raw, channel.displayName) }.getOrNull()
         }
+        if (acc != null) {
+            validatedChannelId = channel.id
+            validatedPayload = raw
+            validatedAccount = acc
+        }
+        acc != null
     }
 }
+
+/** cookie 校验成功的账号缓存：key 是渠道 id + 捕获体原文，交付一次后清空。 */
+@Volatile private var validatedChannelId = ""
+@Volatile private var validatedPayload = ""
+@Volatile private var validatedAccount: Account? = null
 
 /** 渠道登录入口 URL。COOKIE/BROWSER 渠道用；指向登录页而不是营销首页。 */
 private fun loginUrlOf(channel: Channel): String {
@@ -326,6 +342,14 @@ private suspend fun resolveBrowserLogin(
 
     val impl = com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel)
     if (impl != null) {
+        // 校验阶段已换到票的渠道直接复用缓存，不再重复换票
+        if (validatedChannelId == channel.id && validatedPayload == payload) {
+            val cached = validatedAccount
+            validatedAccount = null
+            validatedPayload = ""
+            validatedChannelId = ""
+            if (cached != null) return cached
+        }
         // 渠道已实现自己的换票，拿不到凭据即换票失败。
         return impl.loginFromCookie(payload, nickname)
     }

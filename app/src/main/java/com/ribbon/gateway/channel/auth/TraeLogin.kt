@@ -545,7 +545,9 @@ object TraeLogin {
                 CallbackKind.LOOPBACK -> parseCallback(p)
                     ?.let { exchange(it, machineId, deviceId) }?.also { cachedAccount = it }
                 CallbackKind.NONE -> {
-                    RLog.w("TraeLogin", "回调既不是 loopback 也不是 SSO 中转：${p.take(120)}")
+                    // 只记 host/path，回调 query 里可能带票，不落日志
+                    RLog.w("TraeLogin", "回调既不是 loopback 也不是 SSO 中转：host=" +
+                        OAuthLoopback.hostOf(p) + " path=" + OAuthLoopback.pathOf(p))
                     null
                 }
             }

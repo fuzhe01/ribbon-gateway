@@ -222,11 +222,12 @@ object ReviveAlarm {
             }
         }.apply { isDaemon = true; name = "ribbon-revive" }
 
-        // 超长兜底：到点中断工作线程并释放运行标记
+        // 超长兜底：到点只 interrupt 提示收口；running 由 worker 的 finally 唯一释放，
+        // 网络 IO 不吃 interrupt 时 worker 仍在跑，下一轮见 running=true 直接跳过，不双轮并发
         watchdog.postDelayed({
             if (running.get()) {
                 worker.interrupt()
-                running.set(false)
+                RLog.w("ReviveAlarm", "本轮执行超时，已发中断提示，等其自然收口")
             }
         }, MAX_RUN_MS)
 

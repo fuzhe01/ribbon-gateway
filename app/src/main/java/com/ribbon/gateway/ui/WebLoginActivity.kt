@@ -589,22 +589,45 @@ class WebLoginActivity : android.app.Activity() {
     private fun startCallbackServer(port: Int) {
         if (callbackServer != null) return
         if (port <= 0) return
-        runCatching {
-            val ss = java.net.ServerSocket()
-            ss.reuseAddress = true
-            ss.bind(java.net.InetSocketAddress(java.net.InetAddress.getByName("127.0.0.1"), port))
-            callbackServer = ss
-            callbackServerThread = Thread({
-                while (callbackServer?.isClosed == false) {
-                    val sock = try { ss.accept() } catch (e: Exception) { break }
-                    runCatching { handleCallbackSocket(sock) }
+        // bind 与挑端口之间有时间窗：失败换临时端口重试，最多 3 次。
+        // 换了端口后 loopback 拦截按路径放行（isLoopbackCallback 只比路径），
+        // 但授权 URL 里的端口已固定，所以只在 bind 失败时才换。
+        var ss: java.net.ServerSocket? = null
+        var boundPort = port
+        for (attempt in 1..3) {
+            val r = runCatching {
+                java.net.ServerSocket().apply {
+                    reuseAddress = true
+                    bind(java.net.InetSocketAddress(
+                        java.net.InetAddress.getByName("127.0.0.1"), boundPort))
                 }
-            }, "wb-callback-http").apply { isDaemon = true; start() }
-            appendDiag("LOCAL 回调服务已启动 127.0.0.1:$port" +
-                if (expectState.isNotEmpty() || expectTrace.isNotEmpty()) " · 会话绑定已启用" else "")
-        }.onFailure {
-            appendDiag("LOCAL 回调服务启动失败：${it.javaClass.simpleName} ${it.message}")
+            }
+            if (r.isSuccess) { ss = r.getOrNull(); break }
+            appendDiag("LOCAL 回调服务 bind 失败（第 $attempt 次）：" +
+                r.exceptionOrNull()?.javaClass?.simpleName)
+            if (attempt < 3) {
+                // 换系统临时端口再试；仍失败则下轮继续换
+                boundPort = runCatching {
+                    java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+                        .use { it.localPort }
+                }.getOrDefault(0)
+                if (boundPort <= 0) break
+            }
         }
+        val server = ss
+        if (server == null) {
+            appendDiag("LOCAL 回调服务启动失败（已重试 3 次），本次登录只能走 cookie 兜底")
+            return
+        }
+        callbackServer = server
+        callbackServerThread = Thread({
+            while (callbackServer?.isClosed == false) {
+                val sock = try { server.accept() } catch (e: Exception) { break }
+                runCatching { handleCallbackSocket(sock) }
+            }
+        }, "wb-callback-http").apply { isDaemon = true; start() }
+        appendDiag("LOCAL 回调服务已启动 127.0.0.1:$boundPort" +
+            if (expectState.isNotEmpty() || expectTrace.isNotEmpty()) " · 会话绑定已启用" else "")
     }
 
     /**
@@ -1273,7 +1296,8 @@ class WebLoginActivity : android.app.Activity() {
                     statusView.text = "没有读到登录态，请重试"
                     appendDiag("页面存储里没有登录态，原文长度=" + dump.length)
                     com.ribbon.gateway.core.RLog.e("WebLogin",
-                        "页面存储里没有登录态，原文前400字符=" + dump.take(400))
+                        "页面存储里没有登录态，原文前400字符（已脱敏）=" +
+                            redactSecrets(dump.take(400)))
                 }
             }
         }
@@ -1443,6 +1467,12 @@ class WebLoginActivity : android.app.Activity() {
         runCatching { web.postDelayed({ cookieLoginProbeTick() }, 3000) }
     }
 
+    /** 自动探测最近一次 dump 的 cookie 原文；没变就跳过整段 JS dump。 */
+    private var cookieAutoLastDumped = ""
+
+    /** 同一串 cookie 连续跳过的轮数；每 5 轮兜底 dump 一次，兜住 storage 单独变化的渠道。 */
+    private var cookieAutoSameRounds = 0
+
     /** 检测到登录态变化时交付；同一捕获体只校验一次，成败都记指纹。 */
     private fun tryCookieLoginAuto() {
         if (delivered || cookieDomain.isEmpty()) return
@@ -1451,6 +1481,14 @@ class WebLoginActivity : android.app.Activity() {
         // 有校验器时空 cookie 也往下走，凭据由 STORAGE 段供给、校验器判真伪。
         if (cookie.isBlank() && cookieValidator == null) return
         if (cookie.isNotEmpty() && !hasLoginHintKey(cookie) && cookieValidator == null) return
+        // cookie 原文没变时跳过 dump；每 5 轮兜底一次，兜住 storage 单独变化的渠道
+        if (cookieValidator != null && cookie == cookieAutoLastDumped) {
+            cookieAutoSameRounds++
+            if (cookieAutoSameRounds % 5 != 0) return
+        } else {
+            cookieAutoSameRounds = 0
+        }
+        cookieAutoLastDumped = cookie
         appendDiag("COOKIE 登录探测：长度=${cookie.length} 基线=$cookieDomainBaseline")
         dumpStorageThen(cookie) { merged ->
             if (merged.isBlank() || delivered) return@dumpStorageThen
@@ -2358,7 +2396,8 @@ class WebLoginActivity : android.app.Activity() {
             setResult(RESULT_OK, Intent().putExtra(EXTRA_CALLBACK_URL, url))
             deliver(url)
             if (keepOpenOnCallback) {
-                com.ribbon.gateway.core.RLog.i("WebLogin", "登录回调放行给云端: $url")
+                com.ribbon.gateway.core.RLog.i(
+                    "WebLogin", "登录回调放行给云端: " + redactSecrets(url))
                 showCallbackDone()
                 return false
             }

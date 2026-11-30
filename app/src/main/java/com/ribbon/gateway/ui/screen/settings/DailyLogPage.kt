@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,7 @@ import com.ribbon.gateway.GatewayService
 import com.ribbon.gateway.data.DailyLogPrefs
 import com.ribbon.gateway.data.DailyLogStore
 import com.ribbon.gateway.data.DayKey
+import com.ribbon.gateway.data.DayStats
 import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.screen.logs.formatTokens
 
@@ -40,9 +42,22 @@ internal fun DailyLogPage(onBack: () -> Unit) {
 
     val autoClean = remember(refresh) { DailyLogPrefs.autoCleanOn(ctx) }
     val hour = remember(refresh) { DailyLogPrefs.cleanHour(ctx) }
-    val today = remember(refresh) { DailyLogStore.rangeStats(1) }
-    val last7 = remember(refresh) { DailyLogStore.recentDays(7) }
-    val statsBytes = remember(refresh) { DailyLogStore.statsBytes() }
+    // 文件统计在 IO 线程加载，不阻塞组合
+    var today by remember { mutableStateOf(DayStats(day = "")) }
+    var last7 by remember { mutableStateOf<List<DayStats>>(emptyList()) }
+    var statsBytes by remember { mutableStateOf(0L) }
+    LaunchedEffect(refresh) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            Triple(
+                DailyLogStore.rangeStats(1),
+                DailyLogStore.recentDays(7),
+                DailyLogStore.statsBytes(),
+            )
+        }
+        today = loaded.first
+        last7 = loaded.second
+        statsBytes = loaded.third
+    }
     val lastClean = remember(refresh) { DailyLogPrefs.lastCleanDay() }
 
     StSubScaffold(

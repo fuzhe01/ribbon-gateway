@@ -105,10 +105,10 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override suspend fun chat(account: Account, body: JSONObject): ChatResult =
         withContext(Dispatchers.IO) {
             // 网关 key：没过期直接用；否则用 refresh_token 续或拿 JWT 现签
-            val key = ensureGatewayKey(account)
+            val keyResult = ensureGatewayKey(account)
+            val key = keyResult.first
             if (key.isEmpty()) {
-                val bizCode = lastKeyErrorCode
-                lastKeyErrorCode = -1
+                val bizCode = keyResult.second
                 val kind = when (bizCode) {
                     // 套餐限制：换 key 被拒，不是凭据失效
                     6006, 6008 -> ErrorKind.Quota
@@ -194,20 +194,58 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         return up
     }
 
-    /** 取可用的 mgw_ key：缓存未过期用缓存，否则续期/现签并写回账号池。 */
-    private fun ensureGatewayKey(account: Account): String {
-        val cached = account.accessToken.trim()
-        if (cached.startsWith("mgw_") &&
-            account.expiresAtMs > TimeSource.millis() + 60_000L
-        ) return cached
-        val rt = account.extra.optString("mgw_refresh_token").trim()
-        val issued = if (rt.isNotEmpty()) {
-            runCatching { refreshKey(rt) }.getOrNull() ?: runCatching { issueKey(account) }.getOrNull()
-        } else {
-            runCatching { issueKey(account) }.getOrNull()
-        } ?: return ""
-        persistKey(account, issued)
-        return issued.apiKey
+    /** 每账号网关 key 签发互斥锁：同号并发只签发一次。 */
+    private val keyLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    /** 取可用的 mgw_ key 与错误码：缓存未过期用缓存，否则续期/现签并写回账号池。 */
+    private fun ensureGatewayKey(account: Account): Pair<String, Int> {
+        fun cachedOf(a: Account): String {
+            val c = a.accessToken.trim()
+            return if (c.startsWith("mgw_") &&
+                a.expiresAtMs > TimeSource.millis() + 60_000L) c else ""
+        }
+        val cached = cachedOf(account)
+        if (cached.isNotEmpty()) return cached to -1
+        val lock = keyLocks.computeIfAbsent(account.uid) { Any() }
+        synchronized(lock) {
+            // 双重检查：等锁期间并发请求可能已换好 key
+            val latest = com.ribbon.gateway.ui.adapter.UiBridge.pool.get(id, account.uid) ?: account
+            val again = cachedOf(latest)
+            if (again.isNotEmpty()) return again to -1
+            val rt = latest.extra.optString("mgw_refresh_token").trim()
+            val issued = if (rt.isNotEmpty()) {
+                when (val r = runCatching { refreshKey(rt) }.getOrNull()) {
+                    is KeyOutcome.Ok -> r.key
+                    is KeyOutcome.Fail -> {
+                        val first = r.code
+                        when (val r2 = runCatching { issueKey(latest) }.getOrNull()) {
+                            is KeyOutcome.Ok -> r2.key
+                            is KeyOutcome.Fail -> return "" to r2.code
+                            null -> return "" to first
+                        }
+                    }
+                    null -> {
+                        // 网络异常：换 key 重试签发，仍失败返回 -1
+                        when (val r2 = runCatching { issueKey(latest) }.getOrNull()) {
+                            is KeyOutcome.Ok -> r2.key
+                            is KeyOutcome.Fail -> return "" to r2.code
+                            null -> return "" to -1
+                        }
+                    }
+                }
+            } else {
+                when (val r = runCatching { issueKey(latest) }.getOrNull()) {
+                    is KeyOutcome.Ok -> r.key
+                    is KeyOutcome.Fail -> return "" to r.code
+                    null -> null
+                }
+            }
+            if (issued == null) {
+                return "" to -1
+            }
+            persistKey(latest, issued)
+            return issued.apiKey to -1
+        }
     }
 
     /** 一把网关 key。 */
@@ -218,7 +256,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     )
 
     /** POST /api/v1/model-gateway/tokens：用登录 JWT 签一把 mgw_ key（2 小时）。 */
-    private fun issueKey(account: Account): GatewayKey? {
+    private fun issueKey(account: Account): KeyOutcome {
         val req = Request.Builder()
             .url(BASE + EP_GATEWAY_TOKENS)
             .headers(headers(account, "application/json").toHeaders())
@@ -228,7 +266,7 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     }
 
     /** PUT /api/v1/model-gateway/tokens：refresh_token 换新 key，不需要登录态。 */
-    private fun refreshKey(refreshToken: String): GatewayKey? {
+    private fun refreshKey(refreshToken: String): KeyOutcome {
         val req = Request.Builder()
             .url(BASE + EP_GATEWAY_TOKENS)
             .headers(mapOf(
@@ -243,31 +281,34 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
         return readKeyResponse(req)
     }
 
-    /** 解析签发/续期响应的 data.api_key / refresh_token / api_key_expires_at；失败记录业务码。 */
-    private fun readKeyResponse(req: Request): GatewayKey? {
+    /** 签发/续期结果：成功带 key，失败带 HTTP 或业务码。 */
+    private sealed class KeyOutcome {
+        data class Ok(val key: GatewayKey) : KeyOutcome()
+        data class Fail(val code: Int) : KeyOutcome()
+    }
+
+    /** 解析签发/续期响应的 data.api_key / refresh_token / api_key_expires_at。 */
+    private fun readKeyResponse(req: Request): KeyOutcome {
         Http.client.newCall(req).execute().use { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                lastKeyErrorCode = resp.code
                 RLog.w("Magicrew", "网关 key HTTP " + resp.code + " " + text.take(120))
-                return null
+                return KeyOutcome.Fail(resp.code)
             }
             val o = runCatching { JSONObject(text) }.getOrNull()
             val d = o?.optJSONObject("data")
             if (d == null) {
-                lastKeyErrorCode = o?.optInt("code", -1) ?: -1
-                return null
+                return KeyOutcome.Fail(o?.optInt("code", -1) ?: -1)
             }
             val key = d.optString("api_key").trim()
             if (key.isEmpty()) {
-                lastKeyErrorCode = o?.optInt("code", -1) ?: -1
-                return null
+                return KeyOutcome.Fail(o?.optInt("code", -1) ?: -1)
             }
-            return GatewayKey(
+            return KeyOutcome.Ok(GatewayKey(
                 apiKey = key,
                 refreshToken = d.optString("refresh_token").trim(),
                 expiresAtMs = keyExpiryMs(d.opt("api_key_expires_at")),
-            )
+            ))
         }
     }
 
@@ -293,20 +334,21 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
 
     /** 新 key 写回账号池：accessToken 换 mgw_ key，JWT 与 refresh_token 落 extra。 */
     private fun persistKey(account: Account, key: GatewayKey) {
-        val extra = JSONObject(account.extra.toString())
-        if (extra.optString("jwt").isEmpty() && !account.accessToken.startsWith("mgw_")) {
-            extra.put("jwt", account.accessToken)
-        }
-        if (key.refreshToken.isNotEmpty()) extra.put("mgw_refresh_token", key.refreshToken)
-        val updated = account.copy(
-            accessToken = key.apiKey,
-            refreshToken = key.refreshToken.ifEmpty { account.refreshToken },
-            expiresAtMs = key.expiresAtMs,
-            issuedAtMs = TimeSource.millis(),
-            extra = extra,
-        )
         runCatching {
-            com.ribbon.gateway.ui.adapter.UiBridge.pool.put(updated)
+            com.ribbon.gateway.ui.adapter.UiBridge.pool.update(id, account.uid) { cur ->
+                val extra = JSONObject(cur.extra.toString())
+                if (extra.optString("jwt").isEmpty() && !cur.accessToken.startsWith("mgw_")) {
+                    extra.put("jwt", cur.accessToken)
+                }
+                if (key.refreshToken.isNotEmpty()) extra.put("mgw_refresh_token", key.refreshToken)
+                cur.copy(
+                    accessToken = key.apiKey,
+                    refreshToken = key.refreshToken.ifEmpty { cur.refreshToken },
+                    expiresAtMs = key.expiresAtMs,
+                    issuedAtMs = TimeSource.millis(),
+                    extra = extra,
+                )
+            }
         }.onFailure { RLog.w("Magicrew", "key 写回失败：" + it.message) }
     }
 
@@ -314,17 +356,25 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val rt = account.extra.optString("mgw_refresh_token").trim()
         val issued = try {
-            if (rt.isNotEmpty()) refreshKey(rt) ?: issueKey(account) else issueKey(account)
+            if (rt.isNotEmpty()) {
+                when (val r = refreshKey(rt)) {
+                    is KeyOutcome.Ok -> r.key
+                    is KeyOutcome.Fail -> {
+                        when (val r2 = issueKey(account)) {
+                            is KeyOutcome.Ok -> r2.key
+                            is KeyOutcome.Fail -> throw RefreshFailure.Other(
+                                "网关 key 续期失败（code=${r2.code}）")
+                        }
+                    }
+            } else {
+                when (val r = issueKey(account)) {
+                    is KeyOutcome.Ok -> r.key
+                    is KeyOutcome.Fail -> throw RefreshFailure.Other(
+                        "网关 key 续期失败（code=${r.code}）")
+                }
+            }
         } catch (e: java.io.IOException) {
             throw RefreshFailure.Network(e.message ?: "网络错误")
-        }
-        if (issued == null) {
-            val code = lastKeyErrorCode
-            // 401/403 与凭据类业务码是终态；5xx 等其余失败可重试，不标死账号
-            if (code == 401 || code == 403 || code == 2155 || code == 2179) {
-                throw RefreshFailure.TokenExpired("网关 key 续期被拒，请重新登录")
-            }
-            throw RefreshFailure.Other("网关 key 续期失败（code=$code）")
         }
         val extra = JSONObject(account.extra.toString())
         if (extra.optString("jwt").isEmpty() && !account.accessToken.startsWith("mgw_")) {

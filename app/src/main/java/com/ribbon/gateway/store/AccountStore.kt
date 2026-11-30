@@ -314,11 +314,12 @@ class AccountStore(
         return accounts.size
     }
 
-    /** 同步续期整渠道，阻塞到全部续完返回成功数；调用方须不在主线程。 */
+    /** 同步续期整渠道，阻塞到全部续完返回成功数；调用方须不在主线程。逐号间隔 300ms。 */
     fun renewChannelNowBlocking(provider: String): Int {
         val accounts = renewTargets(provider)
         if (accounts.isEmpty()) return 0
         var ok = 0
+        var attempted = 0
         for (acc in accounts) {
             val r = runCatching {
                 kotlinx.coroutines.runBlocking { renewOne(acc) }
@@ -327,6 +328,9 @@ class AccountStore(
                 ok++
                 armAutoRenew(r, queryCredits = false)
             }
+            attempted++
+            // 逐号间隔防上游限流；末位不等
+            if (attempted < accounts.size) runCatching { Thread.sleep(RENEW_INTERVAL_MS) }
         }
         return ok
     }
@@ -335,12 +339,28 @@ class AccountStore(
     private fun renewTargets(provider: String): List<Account> =
         pool.byProvider(provider).filter { renewEligible(it) }
 
+    /** 每账号续期互斥锁：手动批量与自动调度同号不并发换票。 */
+    private val renewLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
     /**
      * 单账号续期（手动与自动的唯一实现）：成功写回池子并返回；
      * 失败抛 [com.ribbon.gateway.channel.RefreshFailure] 供调用方定重试策略。
      * 成功与失败都落续期日志（AutoTaskPrefs.recordRenew）。
      */
     suspend fun renewOne(acc: Account): Account? {
+        val lock = renewLocks.computeIfAbsent(acc.provider + "/" + acc.uid) {
+            kotlinx.coroutines.sync.Mutex()
+        }
+        lock.lock()
+        try {
+            return renewOneLocked(acc)
+        } finally {
+            lock.unlock()
+        }
+    }
+
+    /** 续期本体；调用方已持有该账号互斥锁。 */
+    private suspend fun renewOneLocked(acc: Account): Account? {
         if (!renewEligible(acc)) return null
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
             as? com.ribbon.gateway.channel.CredentialChannel ?: return null
@@ -521,11 +541,22 @@ class AccountStore(
     private fun policyOf(provider: String): com.ribbon.gateway.channel.RefreshCapability? =
         com.ribbon.gateway.channel.ChannelRegistry.byId(provider)?.refreshPolicy()
 
-    /** 闹钟唤醒补续期：开了「后台唤醒续期」的渠道里，进入到期窗口的账号逐个续。返回成功数。 */
+    /** 闹钟唤醒补续期：开了「后台唤醒续期」的渠道里，进入到期窗口的账号逐个续。返回成功数。逐号间隔 300ms。 */
     fun renewWakeDueBlocking(): Int {
         val ctx = appContext ?: return 0
         val now = TimeSource.millis()
         var ok = 0
+        var attempted = 0
+        val dueCount = pool.all().count { acc ->
+            canRenew(acc) &&
+                com.ribbon.gateway.data.KeepAlivePrefs.channelWakeRenewOn(ctx, acc.provider) &&
+                com.ribbon.gateway.core.shouldRefreshNow(
+                    acc.expiresAtMs, now,
+                    issuedAtMs = acc.issuedAtMs,
+                    refreshExpiresAtMs = acc.refreshExpiresAtMs,
+                    policy = policyOf(acc.provider),
+                )
+        }
         for (acc in pool.all()) {
             if (!canRenew(acc)) continue
             if (!com.ribbon.gateway.data.KeepAlivePrefs.channelWakeRenewOn(ctx, acc.provider)) continue
@@ -546,6 +577,9 @@ class AccountStore(
                 ok++
                 armAutoRenew(r, queryCredits = false)
             }
+            attempted++
+            // 逐号间隔防上游限流；末位不等
+            if (attempted < dueCount) runCatching { Thread.sleep(RENEW_INTERVAL_MS) }
         }
         return ok
     }
@@ -596,6 +630,7 @@ class AccountStore(
     /**
      * 批量签到的同步实现，调用方须不在主线程。只跑声明了每日签到能力的渠道。
      * skipCheckedInToday = true 时跳过今天已签过的账号（自动任务用，避免每轮重复领取）。
+     * 单轮时间预算 8 分钟：到点截断，剩余账号留到下一轮（它们的缓存状态未变，下轮会再进来）。
      */
     fun checkinAllBlocking(
         provider: String? = null,
@@ -603,6 +638,7 @@ class AccountStore(
         shouldContinue: () -> Boolean = { true },
         onProgress: (Int, Int) -> Unit = { _, _ -> },
     ): CheckinSummary {
+        val budgetDeadline = TimeSource.millis() + CHECKIN_ROUND_BUDGET_MS
         val today = com.ribbon.gateway.data.DayKey.today()
         val accounts = (if (provider != null) pool.byProvider(provider) else pool.all())
             .filter { acc ->
@@ -630,6 +666,11 @@ class AccountStore(
 
         for (acc in accounts) {
             if (!shouldContinue()) break
+            // 单轮时间预算到点截断，剩余账号下一轮再跑
+            if (TimeSource.millis() >= budgetDeadline) {
+                RLog.w("Checkin", "本轮签到到达时间预算，剩余 ${accounts.size - done} 个号留到下一轮")
+                break
+            }
             val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
                 as? com.ribbon.gateway.channel.CredentialChannel
             if (ch == null) {
@@ -729,6 +770,9 @@ class AccountStore(
 
         /** 批量签到逐账号间隔，避免连打触发上游限流。 */
         private const val CHECKIN_INTERVAL_MS = 1200L
+
+        /** 批量签到单轮时间预算：8 分钟，到点截断剩余账号下轮继续。 */
+        private const val CHECKIN_ROUND_BUDGET_MS = 8 * 60 * 1000L
 
         // ── 选号策略 ────────────────────────────────────────────────
         const val STRATEGY_STICKY_UNTIL_UNAVAILABLE = "sticky_until_unavailable"

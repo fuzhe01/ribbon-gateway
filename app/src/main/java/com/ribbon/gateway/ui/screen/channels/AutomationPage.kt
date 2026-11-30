@@ -19,8 +19,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +39,10 @@ import kotlinx.coroutines.launch
 /**
  * 活动任务页。按渠道渲染对应内容。
  */
+
+/** 任务写操作的作用域：进程级，离页不中断进行中的领取/批量完成。 */
+private fun automationScope(context: android.content.Context): kotlinx.coroutines.CoroutineScope =
+    (context.applicationContext as com.ribbon.gateway.RibbonApp).appScope
 @Composable
 fun AutomationPage(
     channelId: String,
@@ -121,7 +125,8 @@ fun AutomationPage(
  */
 @Composable
 private fun BuddyAutomation(acc: Account?) {
-    val scope = rememberCoroutineScope()
+    // 写操作挂进程级作用域：离页不中断
+    val scope = automationScope(LocalContext.current)
     val ch = remember { ChannelRegistry.byId("buddy") as? WorkBuddyChannel }
     var status by remember { mutableStateOf<WorkBuddyBase.TravelStatus?>(null) }
     var locations by remember {
@@ -224,7 +229,8 @@ private fun BuddyAutomation(acc: Account?) {
  */
 @Composable
 private fun DumateAutomation(acc: Account?) {
-    val scope = rememberCoroutineScope()
+    // 写操作挂进程级作用域：离页不中断
+    val scope = automationScope(LocalContext.current)
     val ch = remember { ChannelRegistry.byId("dumate") as? DumateChannel }
     var tasks by remember { mutableStateOf<List<DumateChannel.ActivityTask>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -323,7 +329,8 @@ private fun DumateAutomation(acc: Account?) {
  */
 @Composable
 private fun RaccoonAutomation(acc: Account?) {
-    val scope = rememberCoroutineScope()
+    // 写操作挂进程级作用域：离页不中断
+    val scope = automationScope(LocalContext.current)
     val ch = remember { ChannelRegistry.byId("raccoon") as? RaccoonChannel }
     var tasks by remember { mutableStateOf<List<RaccoonChannel.LoginTask>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -434,7 +441,8 @@ private fun taskTitle(key: String): String = when (key) {
  */
 @Composable
 private fun XfyunAutomation(acc: Account?) {
-    val scope = rememberCoroutineScope()
+    // 写操作挂进程级作用域：离页不中断
+    val scope = automationScope(LocalContext.current)
     val ch = remember { ChannelRegistry.byId("xfyun") as? XfyunChannel }
     var tasks by remember { mutableStateOf<List<XfyunChannel.RewardTask>>(emptyList()) }
     var points by remember { mutableStateOf(0) }
@@ -524,7 +532,8 @@ private fun XfyunAutomation(acc: Account?) {
  */
 @Composable
 private fun LoomyAutomation(acc: Account?) {
-    val scope = rememberCoroutineScope()
+    // 写操作挂进程级作用域：离页不中断
+    val scope = automationScope(LocalContext.current)
     val ch = remember { ChannelRegistry.byId("loomy") as? LoomyChannel }
     var codeInput by remember { mutableStateOf("") }
     var inviteInput by remember { mutableStateOf("") }
@@ -782,7 +791,8 @@ private fun LoomyAutomation(acc: Account?) {
  */
 @Composable
 private fun AutoClawAutomation(channelId: String, acc: Account?) {
-    val scope = rememberCoroutineScope()
+    // 写操作挂进程级作用域：离页不中断
+    val scope = automationScope(LocalContext.current)
     val cn = remember { ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel }
     var tasks by remember {
         mutableStateOf<List<AutoClawCNChannel.TaskItem>>(emptyList())

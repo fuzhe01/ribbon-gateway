@@ -334,6 +334,8 @@ fun DeviceCodeLoginPanel(
     // onStart 是 suspend 函数，onClick 是普通 lambda，必须在协程里调
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    // 同一 session 同时只有一个 poll 在跑：轮询循环与「完成登录」按钮共用它互斥
+    val pollMutex = remember { kotlinx.coroutines.sync.Mutex() }
 
     // 进面板自动生成设备码，不用用户再点一次
     LaunchedEffect(Unit) {
@@ -364,7 +366,13 @@ fun DeviceCodeLoginPanel(
                 statusBad = true
                 return@LaunchedEffect
             }
-            val result = runCatching { s.poll() }
+            val result = if (pollMutex.tryLock()) {
+                try { runCatching { s.poll() } } finally { pollMutex.unlock() }
+            } else {
+                // 「完成登录」按钮正在查：本轮跳过，不并发打同一 session
+                kotlinx.coroutines.delay(500)
+                continue
+            }
             val account = result.getOrNull()
             if (account != null) {
                 status = "登录成功"
@@ -466,13 +474,23 @@ fun DeviceCodeLoginPanel(
             if (s != null) {
                 Button(onClick = {
                     scope.launch {
-                        val a = runCatching { s.poll() }.getOrNull()
+                        if (!pollMutex.tryLock()) {
+                            // 轮询循环正在查，等它出结果即可
+                            status = "正在查询授权结果…"
+                            statusBad = false
+                            return@launch
+                        }
+                        val r = try { runCatching { s.poll() } } finally { pollMutex.unlock() }
+                        val a = r.getOrNull()
                         if (a != null) {
                             status = "登录成功"
                             statusBad = false
                             onResult(a)
                         } else {
-                            status = "还没拿到授权结果，请在授权页完成登录后再点"
+                            // 终态错误（拒绝/过期）与「还没好」分开显示
+                            val err = r.exceptionOrNull()
+                            status = err?.message?.takeIf { it.isNotBlank() }
+                                ?: "还没拿到授权结果，请在授权页完成登录后再点"
                             statusBad = true
                         }
                     }

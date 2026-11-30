@@ -15,6 +15,21 @@ class AccountPool(private val file: File) {
     /** 内存快照。key = "provider/uid"。 */
     private val accounts = ConcurrentHashMap<String, Account>()
 
+    /** 快照重建锁；保证 accounts 变更与不可变快照一致。 */
+    private val snapshotLock = Any()
+
+    /** 不可变排序快照；读路径不排序、不清理、不分配列表。 */
+    @Volatile
+    private var allSnapshot: List<Account> = emptyList()
+
+    @Volatile
+    private var providerSnapshot: Map<String, List<Account>> = emptyMap()
+
+    /** 数据版本，put/remove/update 后递增；路由索引按它失效。 */
+    @Volatile
+    var revision: Long = 0L
+        private set
+
     /** 写盘串行锁：保护 tmp 写入 + rename 整段。 */
     private val saveLock = Any()
 
@@ -25,6 +40,22 @@ class AccountPool(private val file: File) {
 
     init {
         load()
+        rebuildSnapshots()
+    }
+
+    /** 重建排序快照；顺带把过期冷却条目从内存清掉（不触发落盘）。 */
+    private fun rebuildSnapshots() {
+        synchronized(snapshotLock) {
+            val now = TimeSource.millis()
+            val sorted = accounts.values.map { acc ->
+                val pruned = acc.pruneExpiredCooldown(now)
+                if (pruned !== acc) accounts[keyOf(acc.provider, acc.uid)] = pruned
+                pruned
+            }.sortedWith(compareBy({ it.provider }, { it.uid }))
+            allSnapshot = sorted
+            providerSnapshot = sorted.groupBy { it.provider }
+            revision++
+        }
     }
 
     /** 加载磁盘账号。文件损坏时备份为 .corrupt-<时间戳> 再从空池开始。 */
@@ -106,6 +137,7 @@ class AccountPool(private val file: File) {
     /** 添加或更新账号。 */
     fun put(account: Account) {
         accounts[keyOf(account.provider, account.uid)] = account
+        rebuildSnapshots()
         save()
     }
 
@@ -119,13 +151,17 @@ class AccountPool(private val file: File) {
             if (cur == null) null
             else transform(cur).also { changed = it !== cur }
         }
-        if (updated != null && changed) save()
+        if (updated != null && changed) {
+            rebuildSnapshots()
+            save()
+        }
         return updated
     }
 
     /** 删除账号。 */
     fun remove(provider: String, uid: String) {
         accounts.remove(keyOf(provider, uid))
+        rebuildSnapshots()
         save()
     }
 

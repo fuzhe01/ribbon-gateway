@@ -351,13 +351,30 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return issueApiKey(stripped)
     }
 
+    /** 每账号 AK 签发互斥锁：同号并发只签发一次。 */
+    private val akLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
     /**
      * 签发项目 AK：Cookie → 个人 AK → 复用/新建项目 → 开云 → 取项目 AK。
      * 结果写回账号池；已有有效 AK 直接返回。失败抛异常。
      */
     suspend fun issueApiKey(account: Account): Account = withContext(Dispatchers.IO) {
-        val existing = account.extra.optString("meoo_project_ak")
-        if (existing.isNotEmpty()) return@withContext account
+        if (account.extra.optString("meoo_project_ak").isNotEmpty()) {
+            return@withContext account
+        }
+        val lock = akLocks.computeIfAbsent(account.uid) { Any() }
+        synchronized(lock) {
+            // 双重检查：等锁期间并发请求可能已签发
+            val latest = com.ribbon.gateway.ui.adapter.UiBridge.pool.get(id, account.uid) ?: account
+            if (latest.extra.optString("meoo_project_ak").isNotEmpty()) {
+                return@synchronized latest
+            }
+            issueApiKeyLocked(latest)
+        }
+    }
+
+    /** 签发本体；调用方已持有该账号互斥锁。 */
+    private fun issueApiKeyLocked(account: Account): Account {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) throw IllegalStateException("账号没有 Cookie，请先登录")
 

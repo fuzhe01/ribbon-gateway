@@ -136,7 +136,7 @@ object OAuthLoopback {
      * 挑一个回调端口。
      *
      * 先试 [preferred]；不可用就取系统临时端口，低于 [MIN_CALLBACK_PORT] 时
-     * 在 `[MIN_CALLBACK_PORT, 65536)` 里随机重试（对照 `listenOnCallbackPort`）。
+     * 在 `[MIN_CALLBACK_PORT, 65536)` 里随机重试。全部失败抛异常（不能返回已知被占端口）。
      */
     fun pickCallbackPort(preferred: Int): Int {
         if (preferred in MIN_CALLBACK_PORT..65535 && portFree(preferred)) return preferred
@@ -148,7 +148,7 @@ object OAuthLoopback {
             val candidate = MIN_CALLBACK_PORT + SecureRandomHolder.next(65536 - MIN_CALLBACK_PORT)
             if (portFree(candidate)) return candidate
         }
-        return preferred
+        throw IllegalStateException("本机没有可用的回调端口，请关闭其他登录页后重试")
     }
 
     /** 随机 hex。登录时给 state / machineId / ticketId 用。 */

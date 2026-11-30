@@ -34,6 +34,15 @@ class RefreshScheduler(
         /** 抖动上限：0–59 秒随机，错开多账号同时续期。 */
         const val JITTER_MAX_MS = 60_000L
 
+        /** 单世代内最大连续重试次数；到顶停手，等下一轮 arm。 */
+        const val MAX_RETRY = 8
+
+        /** 重试退避封顶：30 分钟。 */
+        private const val RETRY_CAP_MS = 30 * 60_000L
+
+        /** 每次重试额外加 0–30 秒抖动，避免同相位重试。 */
+        private const val RETRY_JITTER_MS = 30_000L
+
         /**
          * 计算账号的续期触发时刻。与续期设置页展示同一套规则：
          * - FIXED：到期前按寿命一成提前（下限 30 分钟、上限 6 小时）；寿命未知按下限 30 分钟
@@ -80,6 +89,9 @@ class RefreshScheduler(
 
         /** 世代号，每次 [arm] / [stop] 递增；在途任务发现变化即放弃后续动作。 */
         var generation: Long = 0L
+
+        /** 本世代内已连续重试次数；arm/stop 清零。 */
+        var retryCount: Int = 0
     }
 
     private val slots = java.util.concurrent.ConcurrentHashMap<String, Slot>()
@@ -95,6 +107,7 @@ class RefreshScheduler(
     ) {
         val slot = slots.getOrPut(accountUid) { Slot() }
         slot.generation++
+        slot.retryCount = 0
         slot.job?.cancel()
 
         if (expiresAtMs <= 0L) {
@@ -114,12 +127,13 @@ class RefreshScheduler(
         }
     }
 
-    /** 取消账号的续期安排；在途任务因世代号变化放弃重试。 */
+    /** 取消账号的续期安排；在途任务因世代号变化放弃重试，slot 顺手移出。 */
     fun stop(accountUid: String) {
         val slot = slots[accountUid] ?: return
         slot.generation++
         slot.job?.cancel()
         slot.job = null
+        slots.remove(accountUid, slot)
     }
 
     fun stopAll() {
@@ -131,16 +145,22 @@ class RefreshScheduler(
     suspend fun refreshNow(accountUid: String) {
         val slot = slots.getOrPut(accountUid) { Slot() }
         slot.generation++
+        slot.retryCount = 0
         slot.job?.cancel()
         runOnce(accountUid, slot, slot.generation)
     }
 
-    /** 首次续期延迟：触发时刻已到就立即执行，否则加 0–59 秒抖动错开多账号。 */
+    /** 首次续期延迟：加 0–59 秒抖动错开多账号；已到点的也加抖动，避免启动即齐发。 */
     private fun firstDelayMs(triggerAt: Long, nowMs: Long): Long {
-        if (triggerAt <= nowMs) return 0L
-        // 抖动只影响秒级：把触发时刻的秒数随机化，不动分钟以上
         val jitterMs = Random.nextLong(0L, JITTER_MAX_MS)
+        if (triggerAt <= nowMs) return jitterMs
         return (triggerAt - nowMs + jitterMs).coerceAtLeast(0L)
+    }
+
+    /** 重试退避：基础间隔按次数指数翻倍，30 分钟封顶，再加 0–30 秒抖动。 */
+    private fun retryDelayMs(baseMs: Long, retryCount: Int): Long {
+        val scaled = baseMs * (1L shl (retryCount - 1).coerceIn(0, 10))
+        return minOf(scaled, RETRY_CAP_MS) + Random.nextLong(0L, RETRY_JITTER_MS)
     }
 
     private suspend fun runOnce(accountUid: String, slot: Slot, gen: Long) {
@@ -153,12 +173,20 @@ class RefreshScheduler(
             if (gen != slot.generation) return
             // 彻底失效不重试，交给用户重新登录；网络类快速重试；其他慢速重试
             if (e is RefreshFailure.TokenExpired) return
-            scheduleRetry(accountUid, slot, gen,
-                if (e is RefreshFailure.Network) RETRY_NETWORK_MS else RETRY_OTHER_MS)
+            if (slot.retryCount >= MAX_RETRY) {
+                RLog.w("Refresh", "账号 $accountUid 已连续重试 $MAX_RETRY 次，停等下一轮调度")
+                return
+            }
+            slot.retryCount++
+            val base = if (e is RefreshFailure.Network) RETRY_NETWORK_MS else RETRY_OTHER_MS
+            scheduleRetry(accountUid, slot, gen, retryDelayMs(base, slot.retryCount))
             return
         }
         if (!renewed && gen == slot.generation) {
-            scheduleRetry(accountUid, slot, gen, RETRY_OTHER_MS)
+            if (slot.retryCount >= MAX_RETRY) return
+            slot.retryCount++
+            scheduleRetry(accountUid, slot, gen,
+                retryDelayMs(RETRY_OTHER_MS, slot.retryCount))
         }
     }
 
