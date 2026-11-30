@@ -380,10 +380,12 @@ class GatewayServer(
                         val now = com.ribbon.gateway.core.TimeSource.millis()
                         val readyIn = router.nextReadyDelayMs(
                             ordered, resolution.model, resolution.group, now)
+                        // 所有号永久不可用且没有到期事件：直接收口，不空等
+                        if (readyIn == null && ordered.none { it.isAvailable }) break
                         val left = if (budgetMs > 0L) deadlineAt - now
                         else 5_000L - waitedAfterNullMs
                         if (left <= 0L) break
-                        val sleepMs = minOf(readyIn, left)
+                        val sleepMs = minOf(readyIn ?: 250L, left)
                         if (sleepMs <= 0L) break
                         runCatching { Thread.sleep(sleepMs) }
                         if (budgetMs <= 0L) waitedAfterNullMs += sleepMs
@@ -392,7 +394,7 @@ class GatewayServer(
                     }
                     attempts++
                     waitedAfterNullMs = 0L
-                    var account: Account = pickedAccount
+                    var account: Account = pickedAccount ?: break
 
                     // 并发限流占槽位；占不到先在预算内等待重试，再换下一个候选账号。
                     // 等待上限 = min(排队超时, 总时限剩余 - 排队预留)。

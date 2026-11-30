@@ -159,7 +159,8 @@ private fun WbAppScaffold(
             }
 
             GlassBottomBar(
-                pageBackdrop = backdrop,
+                // 性能模式（关闭动效）采静态壁纸层：只录一次，不再每帧重录整页
+                pageBackdrop = if (reduceMotion) wallpaperBackdrop else backdrop,
                 items = tabs.map { it.icon to it.label },
                 selectedIndex = pagerState.currentPage,
                 pageOffset = pageOffset,

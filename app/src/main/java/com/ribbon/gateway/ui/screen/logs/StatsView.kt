@@ -118,12 +118,14 @@ internal fun StatsView(
         //
         // 「今天」区间粒度下沉到小时：日汇总在今天只有 1-2 条记录，画出来是孤柱。
         // 7/15/30 天仍用日汇总，柱子数正好等于天数（逐项递增）。
+        // 小时桶只在区间或数据变化时构建，避免每次重组重建 24 个桶
+        val hourQuads = remember(range, days) {
+            if (range <= 1) com.ribbon.gateway.data.DailyLogStore.todayHourQuads() else null
+        }
         TrendCard(
             tokens = tokens,
             days = days,
-            hours = if (range <= 1) {
-                com.ribbon.gateway.data.DailyLogStore.todayHourQuads()
-            } else null,
+            hours = hourQuads,
             rangeLabel = rangeLabel(range),
         )
 

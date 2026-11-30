@@ -580,7 +580,7 @@ internal fun ChTextField(
 }
 
 @Composable
-internal fun rememberNow(intervalMs: Long = 1_000L, active: Boolean = true): Long {
+internal fun rememberNow(intervalMs: Long = 15_000L, active: Boolean = true): Long {
     val now by produceState(
         initialValue = System.currentTimeMillis(),
         intervalMs,

@@ -22,6 +22,10 @@ object DailyLogStore {
     /** 内存变更版本，用于判断异步落盘期间是否有新计数。 */
     private var changeVersion = 0L
 
+    /** 最后成功写入的快照版本，防止旧快照覆盖新快照。 */
+    @Volatile
+    private var lastWrittenVersion = 0L
+
     private val persistScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     private val persistRequested = java.util.concurrent.atomic.AtomicBoolean(false)
     private val persistExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
@@ -175,6 +179,8 @@ object DailyLogStore {
         val f = snap.file ?: return
         var success = false
         synchronized(ioLock) {
+            // 手动 flush 可能已写入更新版本，旧快照直接丢弃
+            if (snap.version < lastWrittenVersion) return
             runCatching {
                 val o = JSONObject()
                 snap.days.forEach { (k, v) -> o.put(k, v.toJson()) }
@@ -222,6 +228,7 @@ object DailyLogStore {
             }
         }
         if (success) {
+            lastWrittenVersion = snap.version
             synchronized(lock) {
                 lastSaveAtMs = TimeSource.millis()
                 if (changeVersion == snap.version) dirty = false
@@ -338,6 +345,10 @@ object DailyLogStore {
     /** 最近 n 天的汇总，今天在前，按日历天切分。 */
     fun rangeStats(n: Int): DayStats {
         synchronized(lock) {
+            // 今日口径热路径：直接取当天，不做 keys 分配与 merge 折叠
+            if (n == 1) {
+                return days[dayKey(TimeSource.millis())] ?: DayStats(day = "最近 1 天")
+            }
             val keys = (0 until n).map { dayKey(TimeSource.millis() - it * 86_400_000L) }
             return keys.mapNotNull { days[it] }
                 .fold(DayStats(day = "最近 $n 天")) { acc, d -> acc.merge(d) }

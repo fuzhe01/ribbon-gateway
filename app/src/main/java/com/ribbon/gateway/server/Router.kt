@@ -43,7 +43,7 @@ class Router(
                             next.getOrPut(m.lowercase()) { ArrayList() }.add(acc)
                         }
                     }
-                    index = next
+                    index = next.mapValues { it.value.toList() }
                     modelIndex = index
                     modelIndexRevision = rev
                 } else {
@@ -62,14 +62,14 @@ class Router(
         group: com.ribbon.gateway.store.RoutingGroup? = null,
     ): List<Account> = orderBy(candidates, strategy, groupKey, group)
 
-    /** 距离最近一个账号可重试的等待毫秒；冷却、限流、风控与熔断统一取最早到期。 */
+    /** 最近可重试等待毫秒；没有任何到期事件时返回 null，调用方可区分永久不可用。 */
     fun nextReadyDelayMs(
         candidates: List<Account>,
         requestedModel: String = "",
         group: com.ribbon.gateway.store.RoutingGroup? = null,
         nowMs: Long = com.ribbon.gateway.core.TimeSource.millis(),
         capMs: Long = 5_000L,
-    ): Long {
+    ): Long? {
         var earliest = Long.MAX_VALUE
         fun offer(at: Long) {
             if (at > nowMs && at < earliest) earliest = at
@@ -83,7 +83,7 @@ class Router(
                 else -> emptyList()
             }
             if (models.isEmpty()) {
-                acc.modelCooldown.values.forEach(::offer)
+                acc.modelCooldown.values.forEach { offer(it) }
             } else {
                 for ((name, until) in acc.modelCooldown) {
                     if (models.any { it.equals(name, ignoreCase = true) }) offer(until)
@@ -92,8 +92,8 @@ class Router(
             val remain = breakers.breakerFor(acc.provider, acc.uid).remainMs(nowMs)
             if (remain > 0) offer(nowMs + remain)
         }
-        val delay = if (earliest == Long.MAX_VALUE) 250L else earliest - nowMs
-        return delay.coerceIn(50L, capMs)
+        if (earliest == Long.MAX_VALUE) return null
+        return (earliest - nowMs).coerceIn(50L, capMs)
     }
 
     /** 仅当当前映射仍是 expectedCurrent 时恢复为 previous，避免覆盖并发会话的新选择。 */
@@ -205,6 +205,8 @@ class Router(
     ): Account? {
         if (candidates.isEmpty()) return null
 
+        // 组成员按 provider 预分组，账号只查本渠道的少量成员
+        val membersByProvider = group?.members?.groupBy { it.provider }
         // ① 过滤：可用且不在风控/限流中；熔断放行在选定那一刻才消费（半开试探槽只有一个）
         var alive = candidates.filter { it.isAvailable }
         // 组内 weight=0 的成员不参与分配；账号还有其他非零成员模型时保留

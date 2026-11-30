@@ -80,6 +80,17 @@ import com.ribbon.gateway.ui.screen.logs.currentPortLabel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** 控制台账号聚合一趟遍历的结果：积分进度与账号健康各计数共用一次扫描。 */
+private data class ConsoleAgg(
+    val pointCount: Int,
+    val queriedCount: Int,
+    val totalCredits: Double,
+    val usable: Int,
+    val risk: Int,
+    val dead: Int,
+    val cooldown: Int,
+)
+
 class ConsolePage(
     private val onOpenChannels: () -> Unit = {},
     // 「余额未获取」弹窗点某账号 → 跳该账号详情。uid 由 MainActivity 写进跨页瞬时信号，
@@ -116,7 +127,7 @@ class ConsolePage(
         val now by produceState(initialValue = System.currentTimeMillis(), visible) {
             while (true) {
                 if (visible) value = System.currentTimeMillis()
-                delay(1_500L)
+                delay(15_000L)
             }
         }
 
@@ -145,29 +156,45 @@ class ConsolePage(
         val apiKey = remember(context, now) { ApiKeyStore.get(context) }
         val noKey = remember(context, now) { ApiKeyStore.isNoKey(context) }
 
-        // 积分进度条只统计可用账号，与 totalCredits/fetchAllCredits 同一过滤口径
-        val pointAccounts = accounts.filter {
-            it.enabled && !it.authInvalid &&
-                ChannelRegistry.byId(it.provider)?.creditUnit == "积分"
+        // 账号聚合一趟算完：积分渠道数 / 已查询数 / 新鲜额度合计 / 可用数 / 风控 / 失效 / 冷却。
+        // 时间敏感字段随慢速 tick 刷新；账号实例不变时 remember 直接复用结果。
+        val agg = remember(accounts, now) {
+            var pointCount = 0
+            var queriedCount = 0
+            var creditSum = 0.0
+            var usableCount = 0
+            var riskCount = 0
+            var deadCount = 0
+            var coolCount = 0
+            for (a in accounts) {
+                val registered = ChannelRegistry.byId(a.provider)
+                if (a.enabled && !a.authInvalid && registered?.creditUnit == "积分") {
+                    pointCount++
+                    if (a.credits >= 0.0) queriedCount++
+                    if (a.creditsCheckedAtMs > 0 && now - a.creditsCheckedAtMs < 6 * 3600_000L) {
+                        creditSum += a.credits.coerceAtLeast(0.0)
+                    }
+                }
+                // 可用 = isAvailable && isCredentialUsable && 渠道已注册，与网关同口径
+                if (a.isAvailable && store.isCredentialUsable(a) && registered != null) usableCount++
+                val risk = a.riskActive(now)
+                if (risk) riskCount++
+                if (isCredentialDead(a, now)) deadCount++
+                if (!risk && now < a.rateLimitedUntilMs) coolCount++
+            }
+            ConsoleAgg(
+                pointCount = pointCount,
+                queriedCount = queriedCount,
+                totalCredits = creditSum,
+                usable = usableCount,
+                risk = riskCount,
+                dead = deadCount,
+                cooldown = coolCount,
+            )
         }
-        val done = pointAccounts.count { it.credits >= 0.0 }
-        val unqueried = pointAccounts.size - done
-        // 大数字与「N 个未获取」同一口径：只累加积分渠道的新鲜额度（6h 内查过）。
-        val totalCredits = remember(accounts, now) {
-            pointAccounts.filter {
-                it.creditsCheckedAtMs > 0 && now - it.creditsCheckedAtMs < 6 * 3600_000L
-            }.sumOf { it.credits.coerceAtLeast(0.0) }
-        }
+        val unqueried = agg.pointCount - agg.queriedCount
         // totalCredits 只在点刷新时从上游拉；显示查询时间供用户判断新鲜度
         val creditsCheckedAt = remember(now) { store.lastCreditsCheckedAtMs() }
-        // 与 GatewayServer /health、/status 及 ChannelCards 同一口径：
-        // 可用 = isAvailable && isCredentialUsable && 渠道已注册。
-        // 少算 isCredentialUsable 会把续期被隔离的号顶掉真实名额，显示的数字比实际能用的多。
-        val usable = accounts.count {
-            it.isAvailable &&
-                store.isCredentialUsable(it) &&
-                ChannelRegistry.byId(it.provider) != null
-        }
         // 「从没探测过」的判定：失败分类在 Account.lastErrorKind，
         // 没有任何错误分类且从没查到过额度 = 还没探测过。
         val allUnknown = accounts.isNotEmpty() &&
@@ -220,9 +247,9 @@ class ConsolePage(
                     startError = startError,
                     storageDegraded = storageDegraded,
                     uptime = if (running) formatUptime(GatewayService.startedAt, now) else "",
-                    creditsTotal = totalCredits,
+                    creditsTotal = agg.totalCredits,
                     creditsCheckedAt = creditsCheckedAt,
-                    creditsDone = done,
+                    creditsDone = agg.queriedCount,
                     unqueriedCount = unqueried,
                     localEndpoint = localEndpoint,
                     lanEndpoint = lanEndpoint,
@@ -253,13 +280,13 @@ class ConsolePage(
                 OverviewCard(
                     tokens = tokens,
                     modifier = introModifier(2, reduceMotion, offsetPx),
-                    usable = usable,
+                    usable = agg.usable,
                     allUnknown = allUnknown,
                     accountCount = accounts.size,
                     today = today,
-                    riskCount = accounts.count { it.riskActive(now) },
-                    authCount = accounts.count { isCredentialDead(it, now) },
-                    cooldownCount = accounts.count { !it.riskActive(now) && now < it.rateLimitedUntilMs },
+                    riskCount = agg.risk,
+                    authCount = agg.dead,
+                    cooldownCount = agg.cooldown,
                     onOpenChannels = onOpenChannels,
                 )
 
@@ -329,7 +356,11 @@ class ConsolePage(
 
         if (missingShown) {
             // 与 unqueried 计数同一过滤口径：只列积分渠道里未查到额度的号
-            val missing = pointAccounts.filter { it.credits < 0.0 }
+            val missing = accounts.filter {
+                it.enabled && !it.authInvalid &&
+                    ChannelRegistry.byId(it.provider)?.creditUnit == "积分" &&
+                    it.credits < 0.0
+            }
             CcMissingAccountsDialog(
                 tokens = tokens,
                 accounts = missing,
@@ -912,11 +943,19 @@ private fun GuideClientCard(
                 )
             }
             if (modelsExpanded) {
-                modelKeys.sorted().forEachIndexed { index, key ->
-                    if (index > 0) {
-                        CcDivider(tokens, Modifier.padding(vertical = tokens.gapXxs))
+                // 展开区用限高 LazyColumn：几百个模型时只组合可见行，不整列表全部组合
+                val sorted = remember(modelKeys) { modelKeys.sorted() }
+                androidx.compose.foundation.lazy.LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                ) {
+                    androidx.compose.foundation.lazy.itemsIndexed(sorted) { index, key ->
+                        if (index > 0) {
+                            CcDivider(tokens, Modifier.padding(vertical = tokens.gapXxs))
+                        }
+                        GuideModelRow(tokens, key)
                     }
-                    GuideModelRow(tokens, key)
                 }
             }
         }

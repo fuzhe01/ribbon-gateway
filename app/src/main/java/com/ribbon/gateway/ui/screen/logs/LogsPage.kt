@@ -118,11 +118,19 @@ class LogsPage : WbPage {
             mutableStateOf(Collections.newSetFromMap(IdentityHashMap<RequestRecord, Boolean>()))
         }
 
+        // 快照版本 = 累计请求数与两条环形缓冲、日志条数的组合；没变就跳过重建
+        var snapVersion by remember(showRaw, filter, level) { mutableStateOf(-1L) }
         LaunchedEffect(showRaw, filter, level, showTick) {
             while (true) {
                 if (visible && !showStats) {
-                    snap = readSnapshot(ctx, store, showRaw, filter, level)
-                    todayStats = com.ribbon.gateway.data.DailyLogStore.rangeStats(1)
+                    val version = GatewayService.totalRequests * 1_000_003L +
+                        (GatewayService.records.size + GatewayService.failedRecords.size) * 31L +
+                        GatewayService.logs.size
+                    if (version != snapVersion) {
+                        snapVersion = version
+                        snap = readSnapshot(ctx, store, showRaw, filter, level)
+                        todayStats = com.ribbon.gateway.data.DailyLogStore.rangeStats(1)
+                    }
                 }
                 delay(REFRESH_MS)
             }
@@ -618,7 +626,11 @@ private fun RequestList(
                 )
             }
         } else {
-            items(items = records, key = { System.identityHashCode(it) }) { rec ->
+            // key 用时间戳+账号+模型组合：identityHashCode 在 GC 后可能撞值导致 LazyColumn 崩溃
+            items(
+                items = records,
+                key = { it.atMs.toString() + "/" + it.accountKey + "/" + it.model },
+            ) { rec ->
                 RequestRow(
                     tokens = tokens,
                     rec = rec,
