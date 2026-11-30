@@ -97,6 +97,13 @@ class CircuitBreaker(
         }
     }
 
+    /** 释放未发起上游请求的半开试探槽；已离开 HALF_OPEN 时不动，不计失败。 */
+    fun releaseProbe() {
+        if (state.get() == BreakerState.HALF_OPEN) {
+            halfOpenInflight.updateAndGet { if (it > 0) it - 1 else 0 }
+        }
+    }
+
     /** 当前连续失败次数。 */
     fun consecutiveFails(): Long = consecutiveFailures.get()
 }

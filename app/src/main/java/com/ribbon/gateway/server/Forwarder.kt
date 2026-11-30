@@ -102,25 +102,49 @@ class Forwarder {
      * 转发一次对话请求。
      *
      * 成功路径把响应写进 [out]；失败路径不写 [out]，由调用方决定重试或写错误。
+     * [firstFrameTimeoutMs] 仅限制流式上游响应与首帧等待，首帧后不再限时。
      */
     suspend fun forward(
         channel: ChatChannel,
         account: Account,
         body: JSONObject,
         out: BufferedOutputStream,
+        firstFrameTimeoutMs: Long = 0L,
     ): ForwardOutcome {
         val wantStream = body.optBoolean("stream", false)
-        when (val result = channel.chat(account, body)) {
+        val startedAt = TimeSource.millis()
+        val result = if (wantStream && firstFrameTimeoutMs > 0L) {
+            kotlinx.coroutines.withTimeoutOrNull(firstFrameTimeoutMs) {
+                channel.chat(account, body)
+            }
+        } else {
+            channel.chat(account, body)
+        }
+        if (result == null) {
+            return ForwardOutcome(false, 504, reason = "上游响应超时")
+        }
+        when (result) {
             is ChatResult.Streaming -> {
                 // 上游可能回非流式 JSON（contentType 不是 event-stream），按普通 JSON 处理
                 val isSse = result.contentType?.contains("event-stream", ignoreCase = true) == true
                 if (!isSse) {
                     val text = try {
-                        result.stream.readBytes().toString(Charsets.UTF_8)
+                        if (wantStream && firstFrameTimeoutMs > 0L) {
+                            val left = firstFrameTimeoutMs - (TimeSource.millis() - startedAt)
+                            kotlinx.coroutines.withTimeoutOrNull(left.coerceAtLeast(1L)) {
+                                result.stream.readBytes().toString(Charsets.UTF_8)
+                            }
+                        } else {
+                            result.stream.readBytes().toString(Charsets.UTF_8)
+                        }
                     } catch (e: Exception) {
                         runCatching { result.stream.close() }
                         RLog.e("Forwarder", "读取非流式响应失败", e)
                         return ForwardOutcome(false, 502, reason = "读取上游响应失败")
+                    }
+                    if (text == null) {
+                        runCatching { result.stream.close() }
+                        return ForwardOutcome(false, 504, reason = "上游首帧超时")
                     }
                     runCatching { result.stream.close() }
                     val parsed = runCatching { JSONObject(text) }.getOrNull()
@@ -156,15 +180,41 @@ class Forwarder {
                 // 逐帧转发；带 usage 的帧顺手提取 token 计数。
                 // 首帧前先判错：还没写响应头时错误可换号重试；写出后只能透传并标失败。
                 val parser = SseParser()
+                val events = parser.parse(result.stream).iterator()
+                val firstEvent = try {
+                    if (firstFrameTimeoutMs > 0L) {
+                        val left = firstFrameTimeoutMs - (TimeSource.millis() - startedAt)
+                        kotlinx.coroutines.withTimeoutOrNull(left.coerceAtLeast(1L)) {
+                            while (events.hasNext()) {
+                                val e = events.next()
+                                if (e.isDone || !e.isEmpty) return@withTimeoutOrNull e
+                            }
+                            null
+                        }
+                    } else null
+                } catch (e: Exception) {
+                    runCatching { result.stream.close() }
+                    RLog.e("Forwarder", "读取上游首帧失败", e)
+                    return ForwardOutcome(false, 502, reason = "读取上游首帧失败")
+                }
+                if (firstFrameTimeoutMs > 0L && firstEvent == null) {
+                    runCatching { result.stream.close() }
+                    return ForwardOutcome(false, 504, reason = "上游首帧超时")
+                }
                 var interrupted = false
                 var clientGone = false
                 var headWritten = false
                 var doneSeen = false
                 var failKind: com.ribbon.gateway.channel.ErrorKind? = null
                 var failReason = ""
+                var contentAfterError = false
                 var usage: Usage? = null
                 try {
-                    for (event in parser.parse(result.stream)) {
+                    val eventSequence = sequence {
+                        if (firstEvent != null) yield(firstEvent)
+                        while (events.hasNext()) yield(events.next())
+                    }
+                    for (event in eventSequence) {
                         if (event.isDone) {
                             doneSeen = true
                             if (!headWritten) {
@@ -189,6 +239,10 @@ class Forwarder {
                                 if (errPayload != null) {
                                     failKind = errPayload.first
                                     failReason = errPayload.second
+                                    contentAfterError = false
+                                } else if (failKind != null && frame.has("choices")) {
+                                    // 错误帧之后又来了正常内容，正常 [DONE] 结束则不算账号故障
+                                    contentAfterError = true
                                 }
                             }
                             // 写客户端与读上游分开捕获：写失败 = 客户端断开（中止）
@@ -233,6 +287,11 @@ class Forwarder {
                         out.write("data: [DONE]\n\n".toByteArray(Charsets.UTF_8))
                         out.flush()
                     }
+                }
+                // 中途错误但后续有正常内容并正常结束：视为恢复，不写账号健康
+                if (doneSeen && contentAfterError) {
+                    failKind = null
+                    failReason = ""
                 }
                 val ok = !interrupted && failKind == null
                 return ForwardOutcome(

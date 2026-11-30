@@ -98,11 +98,13 @@ class GatewayServer(
         val addr = bindAddress()
         runtime.markStarting(listenPort)
         // 每次启动重建线程池：stop 时被 shutdownNow 的池不能复用
-        // 有界线程池：64 worker + 200 排队；满载时 accept 线程直接处理（不丢连接）
+        // 有界线程池：64 worker + 200 排队；满载立即 503 关闭，不占 accept 线程
         val workers = java.util.concurrent.ThreadPoolExecutor(
             64, 64, 60L, java.util.concurrent.TimeUnit.SECONDS,
             java.util.concurrent.LinkedBlockingQueue(200),
-        ) { r, _ -> r.run() }
+        ) { r, _ ->
+            if (r is ConnectionTask) r.reject()
+        }
         executor = workers
         Thread({
             // bind 失败短退避重试：重启时旧 socket 可能还没释放
@@ -146,7 +148,7 @@ class GatewayServer(
                 com.ribbon.gateway.GatewayService.notifyStateChanged()
                 while (running) {
                     val socket = ss.accept()
-                    workers.execute { handle(socket) }
+                    workers.execute(ConnectionTask(socket))
                 }
             } catch (e: Exception) {
                 // accept 异常（非主动 stop）：收口成「已停止 + 错误」，让 UI 能显示并重试
@@ -176,6 +178,21 @@ class GatewayServer(
     }
 
     fun isRunning(): Boolean = running
+
+    /** 连接任务；线程池拒绝时直接回 503，不把 handle 放到 accept 线程跑。 */
+    private inner class ConnectionTask(private val socket: Socket) : Runnable {
+        override fun run() = handle(socket)
+
+        fun reject() {
+            socket.use { s ->
+                runCatching {
+                    s.soTimeout = 3_000
+                    val out = BufferedOutputStream(s.getOutputStream())
+                    writeJson(out, 503, errorJson("server_busy", "网关繁忙，请稍后重试"))
+                }
+            }
+        }
+    }
 
     private fun handle(socket: Socket) {
         socket.soTimeout = 30_000
@@ -345,7 +362,6 @@ class GatewayServer(
                 var candidateCursor = 0
                 var stickyChanged = false
                 var stickyExpectedOnRollback = prevSticky
-                var waitedAfterNullMs = 0L
 
                 while (attempts < attemptLimit) {
                     if (com.ribbon.gateway.core.TimeSource.millis() >= deadlineAt) {
@@ -376,24 +392,20 @@ class GatewayServer(
                     }
                     if (pickedAccount == null) {
                         if (tried.size >= ordered.size) break
-                        // 睡到最近冷却/熔断到期；有限请求不越过总时限，无限预算单段最多等 5 秒
+                        // 睡到最近冷却/熔断到期再选；无事件且永久不可用才收口
                         val now = com.ribbon.gateway.core.TimeSource.millis()
                         val readyIn = router.nextReadyDelayMs(
                             ordered, resolution.model, resolution.group, now)
-                        // 所有号永久不可用且没有到期事件：直接收口，不空等
                         if (readyIn == null && ordered.none { it.isAvailable }) break
-                        val left = if (budgetMs > 0L) deadlineAt - now
-                        else 5_000L - waitedAfterNullMs
+                        val left = if (budgetMs > 0L) deadlineAt - now else Long.MAX_VALUE
                         if (left <= 0L) break
                         val sleepMs = minOf(readyIn ?: 250L, left)
                         if (sleepMs <= 0L) break
                         runCatching { Thread.sleep(sleepMs) }
-                        if (budgetMs <= 0L) waitedAfterNullMs += sleepMs
                         candidateCursor = 0
                         continue
                     }
                     attempts++
-                    waitedAfterNullMs = 0L
                     var account: Account = pickedAccount ?: break
 
                     // 并发限流占槽位；占不到先在预算内等待重试，再换下一个候选账号。
@@ -434,6 +446,9 @@ class GatewayServer(
                             if (!breaker.allowRequest()) continue
                             val altKey = com.ribbon.gateway.data.Gate.key(alt.provider, alt.uid)
                             if (gate.tryAcquire(altKey)) {
+                                // 原 picked 号的试探请求未发出，释放其半开槽
+                                com.ribbon.gateway.data.Breakers.default
+                                    .breakerFor(account.provider, account.uid).releaseProbe()
                                 account = alt
                                 gateKey = altKey
                                 acquired = true
@@ -452,6 +467,8 @@ class GatewayServer(
                     if (!acquired) {
                         // 所有候选都占不到槽位 → 429（稍后重试）。
                         // 不带 errorKind：本地并发闸门不算上游限流，不写账号冷却。
+                        com.ribbon.gateway.data.Breakers.default
+                            .breakerFor(account.provider, account.uid).releaseProbe()
                         lastOutcome = Forwarder.ForwardOutcome(
                             false, 429, reason = "并发已满，请稍后重试")
                         runtime.recordRequest(
@@ -485,6 +502,8 @@ class GatewayServer(
                         as? com.ribbon.gateway.channel.ChatChannel
                     if (channel == null) {
                         gate.release(gateKey)
+                        com.ribbon.gateway.data.Breakers.default
+                            .breakerFor(account.provider, account.uid).releaseProbe()
                         lastOutcome = Forwarder.ForwardOutcome(
                             false, 501, reason = "渠道「${account.provider}」不支持对话")
                         runtime.recordRequest(
@@ -518,6 +537,8 @@ class GatewayServer(
                         ?.value ?: 0L
                     if (coolUntil > nowMs) {
                         gate.release(gateKey)
+                        com.ribbon.gateway.data.Breakers.default
+                            .breakerFor(account.provider, account.uid).releaseProbe()
                         lastOutcome = Forwarder.ForwardOutcome(
                             false, 429, reason = "模型「$model」冷却中，请稍后重试")
                         runtime.recordRequest(
@@ -577,6 +598,8 @@ class GatewayServer(
                             if (!got) {
                                 // 排队超时是本地调度未完成：记一条本地失败，换下一个候选。
                                 // 不带 errorKind：本地排队不算上游限流，不写账号冷却。
+                                com.ribbon.gateway.data.Breakers.default
+                                    .breakerFor(account.provider, account.uid).releaseProbe()
                                 lastOutcome = Forwarder.ForwardOutcome(
                                     false, 429, reason = "排队超时，请稍后重试")
                                 runtime.endInFlight(flightId, InFlightOutcome.INCOMPLETE, "排队超时")
@@ -605,9 +628,16 @@ class GatewayServer(
                         }
                         runtime.updateInFlightPhase(flightId, InFlightPhase.REQUESTING)
                         // 转发到上游（Forwarder 是 suspend，在线程里用 runBlocking 桥接）。
-                        // 总时限有预算时给本次尝试加超时：超了按本地未完成收口。
+                        // 流式预算只限首帧前；非流式保留整段总时限。
                         val startedAt = com.ribbon.gateway.core.TimeSource.millis()
-                        val outcome = if (budgetMs > 0L) {
+                        val outcome = if (streaming) {
+                            val left = if (budgetMs > 0L)
+                                (deadlineAt - startedAt).coerceAtLeast(1L) else 0L
+                            runBlocking {
+                                forwarder.forward(channel, account, json, out,
+                                    firstFrameTimeoutMs = left)
+                            }
+                        } else if (budgetMs > 0L) {
                             val left = (deadlineAt - startedAt).coerceAtLeast(1L)
                             val r = runBlocking {
                                 kotlinx.coroutines.withTimeoutOrNull(left) {
