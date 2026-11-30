@@ -79,6 +79,8 @@ private fun WbAppScaffold(
     val dimens = WbTheme.dimens
     val reduceMotion = WbTheme.reduceMotion
     val backdrop = rememberLayerBackdrop()
+    // 壁纸独立层：玻璃卡片采样它；backdrop 是整页层，卡片在层内采样会自引用导致渲染栈溢出
+    val wallpaperBackdrop = rememberLayerBackdrop()
     val scope = rememberCoroutineScope()
 
     val pageSpec: AnimationSpec<Float> = if (reduceMotion) {
@@ -118,7 +120,14 @@ private fun WbAppScaffold(
     WbToastHost {
         Box(Modifier.fillMaxSize()) {
             if (wallpaper != null) {
-                wallpaper()
+                // 壁纸画进独立层，玻璃卡片采样 wallpaperBackdrop，不采样包含卡片自己的整页层
+                Box(Modifier.fillMaxSize().layerBackdrop(wallpaperBackdrop)) {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        LocalGlassBackdrop provides wallpaperBackdrop,
+                    ) {
+                        wallpaper()
+                    }
+                }
             } else {
                 Box(Modifier.fillMaxSize().background(colors.bg))
             }
@@ -132,9 +141,6 @@ private fun WbAppScaffold(
                     Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
-                ) {
-                androidx.compose.runtime.CompositionLocalProvider(
-                    LocalGlassBackdrop provides backdrop,
                 ) {
                 HorizontalPager(
                     state = pagerState,
@@ -170,7 +176,6 @@ private fun WbAppScaffold(
             )
         }
     }
-}
 }
 
 @Composable
