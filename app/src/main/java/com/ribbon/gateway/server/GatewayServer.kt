@@ -340,7 +340,18 @@ class GatewayServer(
                         groupKey = resolution.group?.id.orEmpty(),
                         group = resolution.group,
                         requestedModel = resolution.model,
-                    ) ?: break
+                    )
+                    if (account == null) {
+                        // 候选都被熔断/冷却挡住：还有尝试额度就等一会儿再选，
+                        // 半开试探与短冷却到期后能继续换号，而不是提前收口
+                        if (attempts < attemptLimit &&
+                            com.ribbon.gateway.core.TimeSource.millis() + 1500L < deadlineAt
+                        ) {
+                            runCatching { Thread.sleep(1500L) }
+                            continue
+                        }
+                        break
+                    }
                     attempts++
                     tried.add(account.provider + "/" + account.uid)
 
@@ -371,6 +382,11 @@ class GatewayServer(
                         for (alt in remaining) {
                             if (alt.uid == account.uid && alt.provider == account.provider) continue
                             if (!alt.isAvailable) continue
+                            // 换 alt 也要过冷却与熔断：目标模型冷却中或熔断打开的号不换
+                            val altModel = router.modelFor(alt, resolution)
+                            if (alt.modelCooling(altModel)) continue
+                            if (!com.ribbon.gateway.data.Breakers.default
+                                    .breakerFor(alt.provider, alt.uid).allowRequest()) continue
                             val altKey = com.ribbon.gateway.data.Gate.key(alt.provider, alt.uid)
                             if (gate.tryAcquire(altKey)) {
                                 account = alt
@@ -576,12 +592,15 @@ class GatewayServer(
                             // 成功号写回粘性：并发闸门换号后以实际发请求的号为准
                             router.writeSticky(pickSession, account.provider + "/" + account.uid)
                         } else if (!outcome.aborted && kind != null &&
-                            kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone
+                            kind != ErrorKind.ParamError && kind != ErrorKind.ModelGone &&
+                            kind != ErrorKind.Unknown && kind != ErrorKind.Queued
                         ) {
+                            // Unknown/Queued 是网络抖动或上游排队，不是账号故障，不推熔断
                             router.reportResult(account, false)
                         }
                         if (!outcome.ok && !outcome.aborted && kind != null) {
-                            writeBackHealth(account, kind, outcome.reason, model)
+                            writeBackHealth(account, kind, outcome.reason, model,
+                                outcome.retryAfterSec)
                         }
 
                         // 记请求记录：内存列表 + 每日汇总持久化，token 来自上游 usage
@@ -656,8 +675,8 @@ class GatewayServer(
                         if (outcome.ok || outcome.committed) break
                         // 总时限超时：预算用尽，不再换号
                         if (outcome.httpCode == 504) break
-                        // 参数/模型类错误换号也不会成功，直接结束
-                        if (kind == ErrorKind.ParamError || kind == ErrorKind.ModelGone) break
+                        // 参数错误是我们发错了，换号也一样错；模型下线换号可能成功，继续试
+                        if (kind == ErrorKind.ParamError) break
                     } finally {
                         gate.release(gateKey)
                         serialLock?.unlock()
@@ -844,28 +863,39 @@ class GatewayServer(
      * 失败分类写回账号健康字段。以池内最新记录为基底，防覆盖并发续期。
      * 模型级错误（403/404）只记 lastError，不标凭据失效。
      */
-    private fun writeBackHealth(account: Account, kind: ErrorKind, reason: String, model: String) {
+    private fun writeBackHealth(
+        account: Account, kind: ErrorKind, reason: String, model: String,
+        retryAfterSec: Long = 0L,
+    ) {
         val latest = pool.get(account.provider, account.uid) ?: return
         val now = com.ribbon.gateway.core.TimeSource.millis()
         val prefs = com.ribbon.gateway.data.StrategyPrefs
+        // 上游给了重置时间就按它冷却（不超过本地上限），没给用本地默认
+        val raMs = retryAfterSec * 1000L
         val updated = when (kind) {
             ErrorKind.AuthInvalid -> latest.copy(
                 authInvalid = true,
                 lastErrorKind = kind.name, lastErrorMsg = reason,
             )
             ErrorKind.RateLimited -> latest.copy(
-                rateLimitedUntilMs = (now + prefs.rateLimitCooldownMs)
+                rateLimitedUntilMs = (now + (if (raMs > 0) raMs else prefs.rateLimitCooldownMs))
                     .coerceAtMost(now + prefs.accountCooldownCapMs),
                 lastErrorKind = kind.name, lastErrorMsg = reason,
             )
             // 单模型限流只冷却该模型
             ErrorKind.ModelRateLimited -> latest.copy(
                 modelCooldown = latest.modelCooldown +
-                    (model to (now + prefs.modelCooldownMs)
+                    (model to (now + (if (raMs > 0) raMs else prefs.modelCooldownMs))
                         .coerceAtMost(now + prefs.modelCooldownCapMs)),
                 lastErrorKind = kind.name, lastErrorMsg = reason,
             )
-            // 其余（含 PolicyBlocked/ModelGone/ParamError/Quota）只记错误，不动账号状态
+            // 额度用尽：整号冷却到本地默认时长，避免每个请求都先撞它一次
+            ErrorKind.Quota -> latest.copy(
+                rateLimitedUntilMs = (now + prefs.rateLimitCooldownMs)
+                    .coerceAtMost(now + prefs.accountCooldownCapMs),
+                lastErrorKind = kind.name, lastErrorMsg = reason,
+            )
+            // 其余（含 PolicyBlocked/ModelGone/ParamError）只记错误，不动账号状态
             else -> latest.copy(lastErrorKind = kind.name, lastErrorMsg = reason)
         }
         pool.put(updated)

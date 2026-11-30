@@ -101,6 +101,12 @@ data class Account(
         get() = isUsable() && !riskActive() &&
             (rateLimitedUntilMs <= 0 || TimeSource.millis() >= rateLimitedUntilMs)
 
+    /** 指定模型是否处于冷却中；键忽略大小写，选号/换 alt/发送兜底共用此判据。 */
+    fun modelCooling(model: String, nowMs: Long = TimeSource.millis()): Boolean =
+        modelCooldown.entries.any {
+            it.key.equals(model, ignoreCase = true) && it.value > nowMs
+        }
+
     /**
      * 状态描述（界面显示），优先级：失效 > 风控 > 限流 > 停用 > 过期 > 可用。
      */

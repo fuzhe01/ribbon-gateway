@@ -31,6 +31,8 @@ class Forwarder {
         val committed: Boolean = false,
         /** 客户端断开导致的中止（写客户端 IOException），不是上游故障。 */
         val aborted: Boolean = false,
+        /** 上游限流重置提示（秒）；写回冷却时取 min(该值, 本地上限)。 */
+        val retryAfterSec: Long = 0L,
     )
 
     /** 上游 usage 计数。 */
@@ -232,7 +234,10 @@ class Forwarder {
             is ChatResult.Failed -> {
                 // code=-1 表示没走到网络层（DNS/连接失败），对外映射成 502
                 val httpCode = if (result.code < 0) 502 else result.code
-                return ForwardOutcome(false, httpCode, result.kind, result.message)
+                // Retry-After 可能是秒数或 HTTP 日期，只认纯数字秒
+                val raSec = result.retryAfter?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                return ForwardOutcome(false, httpCode, result.kind, result.message,
+                    retryAfterSec = raSec)
             }
         }
     }

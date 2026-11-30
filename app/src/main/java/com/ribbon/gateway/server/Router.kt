@@ -155,11 +155,7 @@ class Router(
                     else -> acc.knownModels
                 }
                 if (targets.isEmpty()) return true
-                return targets.any { m ->
-                    acc.modelCooldown.entries.none {
-                        it.key.equals(m, ignoreCase = true) && it.value > nowMs
-                    }
-                }
+                return targets.any { m -> !acc.modelCooling(m, nowMs) }
             }
             val live = alive.filter { hasLiveModel(it) }
             if (live.isNotEmpty()) alive = live
@@ -214,7 +210,7 @@ class Router(
         val usable = group.members.filter { m ->
             m.provider == account.provider &&
                 account.knownModels.any { it.equals(m.model, ignoreCase = true) } &&
-                (account.modelCooldown[m.model] ?: 0L) <= now
+                !account.modelCooling(m.model, now)
         }
         // 全部成员都在冷却时退回优先级最小者，让上游返回真实错误而不是本地空转
         val member = usable.minByOrNull { it.priority }
