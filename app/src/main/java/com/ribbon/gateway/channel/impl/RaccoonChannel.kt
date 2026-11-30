@@ -704,7 +704,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             val code = resp.code
             resp.close()
             if (code !in 200..299) {
-                // 403 是接入层拒绝：退避 10 分钟，期间不再打这个端点
+                // 403 是接入层拒绝：退避 1 分钟，期间不再打这个端点
                 if (code == 403) {
                     pointsBackoffUntil = System.currentTimeMillis() + 60_000L
                 }

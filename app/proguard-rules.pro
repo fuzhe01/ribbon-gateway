@@ -13,8 +13,7 @@
 -dontwarn kotlinx.coroutines.**
 -keepclassmembers class kotlinx.coroutines.** { volatile <fields>; }
 
-# ── 渠道实现：全部按 id 反射/查表调用，类名不能混淆 ──────────────────
-# 渠道注册走 ChannelRegistry，按字符串 id 查找；混淆后 id 与类名对不上。
+# ── 渠道实现保留（防 R8 误删） ──────────────────────────────────────
 -keep class com.ribbon.gateway.channel.impl.** { *; }
 
 # ── 数据类：字段名参与 JSON 序列化 ──────────────────────────────────

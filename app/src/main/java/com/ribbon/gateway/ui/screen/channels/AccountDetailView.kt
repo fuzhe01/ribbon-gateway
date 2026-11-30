@@ -308,7 +308,7 @@ internal fun AccountDetailScreen(
                 message = "确定删除「" + acc.nickname + "」？",
                 confirmText = "删除",
                 onConfirm = {
-                    store.remove(acc.uid)
+                    store.remove(acc.provider, acc.uid)
                     dialog = null
                     onChanged()
                     onBack()
@@ -319,7 +319,7 @@ internal fun AccountDetailScreen(
             DetailAction.EditPriority -> PriorityDialog(
                 current = acc.priority,
                 onConfirm = { value ->
-                    store.setPriority(acc.uid, value)
+                    store.setPriority(acc.provider, acc.uid, value)
                     dialog = null
                     onChanged()
                 },
@@ -364,33 +364,50 @@ private fun CreateApiKeyDialog(
     onDismiss: () -> Unit,
 ) {
     var busy by remember { mutableStateOf(false) }
+    var issued by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("将用当前登录态签发 API Key，签发后对话不再依赖 Cookie") }
+    var job by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scope = rememberCoroutineScope()
+    // 关闭即放弃：终止进行中的签发任务
+    val close: () -> Unit = {
+        job?.cancel()
+        onDismiss()
+    }
     ChDialog(
         title = "创建密钥",
         message = status,
-        onDismiss = { if (!busy) onDismiss() },
-        confirmText = if (busy) "签发中…" else "开始签发",
+        onDismiss = close,
+        confirmText = when {
+            busy -> "签发中…"
+            issued -> "完成"
+            else -> "开始签发"
+        },
         onConfirm = {
-            if (!busy) {
-                busy = true
-                status = "正在签发…"
-                scope.launch {
-                    val r = withContext(Dispatchers.IO) {
-                        runCatching {
-                            com.ribbon.gateway.channel.impl.MeooChannel.issueApiKey(account)
+            when {
+                issued -> onDone()
+                !busy -> {
+                    busy = true
+                    status = "正在签发…"
+                    job = scope.launch {
+                        val r = withContext(Dispatchers.IO) {
+                            runCatching {
+                                com.ribbon.gateway.channel.impl.MeooChannel.issueApiKey(account)
+                            }
                         }
-                    }
-                    busy = false
-                    r.onSuccess {
-                        status = "已签发 API Key"
-                        onDone()
-                    }.onFailure {
-                        status = "签发失败：" + (it.message ?: "未知错误")
+                        busy = false
+                        r.onSuccess {
+                            issued = true
+                            status = "已签发 API Key，在账号详情可查看与复制"
+                        }.onFailure {
+                            if (it is kotlinx.coroutines.CancellationException) return@onFailure
+                            status = "签发失败：" + (it.message ?: "未知错误")
+                        }
                     }
                 }
             }
         },
+        discardText = if (busy) "取消签发" else "取消",
+        onDiscard = close,
     )
 }
 

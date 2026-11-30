@@ -479,7 +479,7 @@ open class WorkBuddyBase(
         ids.toList()
     }
 
-    /** 模型接口 GET：code=0 取 data，失败返回 null。 */
+    /** 模型接口 GET：code=0 取 data，失败返回 null 并记错误。 */
     private fun modelData(account: Account, url: String): JSONObject? {
         val h = headers(account).toMutableMap()
         h["Accept"] = "application/json"
@@ -488,18 +488,32 @@ open class WorkBuddyBase(
             Http.client.newCall(req).execute().use { resp ->
                 val text = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    RLog.w("WorkBuddy", "模型列表 HTTP ${resp.code} ${text.take(120)}")
+                    val msg = "HTTP ${resp.code} ${text.take(120)}"
+                    RLog.w("WorkBuddy", "模型列表 $msg")
+                    com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                        id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS, msg)
                     return null
                 }
-                val root = runCatching { JSONObject(text) }.getOrNull() ?: return null
+                val root = runCatching { JSONObject(text) }.getOrNull()
+                if (root == null) {
+                    com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                        id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS, "响应不是 JSON")
+                    return null
+                }
                 if (root.optInt("code", -1) != 0) {
-                    RLog.w("WorkBuddy", "模型列表业务码 ${root.opt("code")}")
+                    val msg = "业务码 ${root.opt("code")}"
+                    RLog.w("WorkBuddy", "模型列表 $msg")
+                    com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                        id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS, msg)
                     return null
                 }
                 root.optJSONObject("data")
             }
         } catch (e: Exception) {
             RLog.w("WorkBuddy", "模型列表请求失败: ${e.message}")
+            com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
+                e.message ?: "网络错误")
             null
         }
     }

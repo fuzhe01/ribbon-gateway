@@ -59,6 +59,16 @@
                 android:value="Local HTTP gateway keepalive" />
         </service>
 
+        <!-- 网关前台服务：运行期间常驻通知，与悬浮保活开关解耦 -->
+        <service
+            android:name=".GatewayFgsService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local HTTP gateway foreground notification" />
+        </service>
+
         <!-- 保活闹钟接收器：定时把网关拉起来 -->
         <receiver
             android:name=".ReviveReceiver"

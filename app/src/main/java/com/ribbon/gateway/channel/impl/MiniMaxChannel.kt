@@ -122,6 +122,9 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     /** mavis 网关的 agent id（对应请求头 X-Mavis-Agent-Id）。 */
     private const val MAVIS_AGENT_ID = "main"
 
+    /** mavis 网关要求的占位 api key（对应请求头 x-api-key）。 */
+    private const val MAVIS_API_KEY = "sk-xxx"
+
     private const val DEFAULT_MAX_TOKENS = 8192
 
     /** 对话默认模型。 */
@@ -176,6 +179,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         "X-Mavis-Agent-Id" to MAVIS_AGENT_ID,
         "X-Mavis-Timezone-Offset" to tzOffsetSeconds(),
         "X-Mavis-Session-Id" to sessionId,
+        "x-api-key" to MAVIS_API_KEY,
     )
 
     /** 对话请求头。 */

@@ -163,7 +163,7 @@ private fun KaSwitchGroup(
         StRowGap()
         WbRow(
             title = "前台服务通知",
-            hint = "系统要求，网关运行时常驻，无法关闭",
+            hint = "网关运行时常驻通知「网关运行中」，不依赖隐形保活开关",
             trailing = {
                 WbBadge(
                     text = if (snap.gatewayRunning) "常驻中" else "未运行",

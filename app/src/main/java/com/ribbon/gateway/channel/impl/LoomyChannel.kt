@@ -218,6 +218,12 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             if (o.optString("code") != OK_CODE) return@withContext null
             val data = o.optJSONObject("data") ?: return@withContext null
 
+            // 三个余额字段全缺判失败，不落 0（0 的语义是已用光）
+            if (!data.has("balance") && !data.has("dailyBalance") &&
+                !data.has("availableBalance")
+            ) {
+                return@withContext null
+            }
             val permanent = data.optDouble("balance", 0.0)
             val daily = data.optDouble("dailyBalance", 0.0)
             val available = data.optDouble("availableBalance", permanent + daily)

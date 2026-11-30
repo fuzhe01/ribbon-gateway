@@ -333,7 +333,7 @@ class GatewayServer(
                         (it.provider + "/" + it.uid) !in tried
                     }
                     if (remaining.isEmpty()) break
-                    var account = router.pick(
+                    val picked = router.pick(
                         candidates = remaining,
                         sessionKey = pickSession,
                         strategy = effectiveStrategy,
@@ -341,7 +341,7 @@ class GatewayServer(
                         group = resolution.group,
                         requestedModel = resolution.model,
                     )
-                    if (account == null) {
+                    if (picked == null) {
                         // 候选都被熔断/冷却挡住：还有尝试额度就等一会儿再选，
                         // 半开试探与短冷却到期后能继续换号，而不是提前收口
                         if (attempts < attemptLimit &&
@@ -352,6 +352,7 @@ class GatewayServer(
                         }
                         break
                     }
+                    var account = picked
                     attempts++
                     tried.add(account.provider + "/" + account.uid)
 
@@ -488,6 +489,11 @@ class GatewayServer(
                             )
                         )
                         runtime.addLog("模型冷却跳过 " + account.provider + "/" + model)
+                        com.ribbon.gateway.data.DailyLogStore.record(
+                            provider = account.provider, model = model,
+                            ok = false, elapsedMs = 0L, reason = "模型冷却中",
+                            warn = true,
+                        )
                         continue
                     }
                     val flightId = runtime.beginInFlight(
@@ -702,6 +708,11 @@ class GatewayServer(
                         )
                     )
                     runtime.addLog("熔断跳过 " + modelRaw)
+                    com.ribbon.gateway.data.DailyLogStore.record(
+                        provider = resolution.provider.orEmpty(), model = modelRaw,
+                        ok = false, elapsedMs = 0L, reason = "所有账号均不可用",
+                        warn = true,
+                    )
                     writeJson(out, 503, errorJson("no_available_account",
                         "所有账号均不可用（熔断或限流中）"))
                     return
@@ -852,53 +863,54 @@ class GatewayServer(
         return buf.toByteArray()
     }
 
-    /** 成功请求后清掉账号的上次错误标记。以池内最新记录为基底。 */
+    /** 成功请求后清掉账号的上次错误标记。原子读改写。 */
     private fun clearAccountError(account: Account) {
-        val latest = pool.get(account.provider, account.uid) ?: return
-        if (latest.lastErrorMsg.isEmpty() && latest.lastErrorKind.isEmpty()) return
-        pool.put(latest.copy(lastErrorMsg = "", lastErrorKind = ""))
+        pool.update(account.provider, account.uid) { latest ->
+            if (latest.lastErrorMsg.isEmpty() && latest.lastErrorKind.isEmpty()) latest
+            else latest.copy(lastErrorMsg = "", lastErrorKind = "")
+        }
     }
 
     /**
-     * 失败分类写回账号健康字段。以池内最新记录为基底，防覆盖并发续期。
+     * 失败分类写回账号健康字段。原子读改写，防覆盖并发续期。
      * 模型级错误（403/404）只记 lastError，不标凭据失效。
      */
     private fun writeBackHealth(
         account: Account, kind: ErrorKind, reason: String, model: String,
         retryAfterSec: Long = 0L,
     ) {
-        val latest = pool.get(account.provider, account.uid) ?: return
         val now = com.ribbon.gateway.core.TimeSource.millis()
         val prefs = com.ribbon.gateway.data.StrategyPrefs
         // 上游给了重置时间就按它冷却（不超过本地上限），没给用本地默认
         val raMs = retryAfterSec * 1000L
-        val updated = when (kind) {
-            ErrorKind.AuthInvalid -> latest.copy(
-                authInvalid = true,
-                lastErrorKind = kind.name, lastErrorMsg = reason,
-            )
-            ErrorKind.RateLimited -> latest.copy(
-                rateLimitedUntilMs = (now + (if (raMs > 0) raMs else prefs.rateLimitCooldownMs))
-                    .coerceAtMost(now + prefs.accountCooldownCapMs),
-                lastErrorKind = kind.name, lastErrorMsg = reason,
-            )
-            // 单模型限流只冷却该模型
-            ErrorKind.ModelRateLimited -> latest.copy(
-                modelCooldown = latest.modelCooldown +
-                    (model to (now + (if (raMs > 0) raMs else prefs.modelCooldownMs))
-                        .coerceAtMost(now + prefs.modelCooldownCapMs)),
-                lastErrorKind = kind.name, lastErrorMsg = reason,
-            )
-            // 额度用尽：整号冷却到本地默认时长，避免每个请求都先撞它一次
-            ErrorKind.Quota -> latest.copy(
-                rateLimitedUntilMs = (now + prefs.rateLimitCooldownMs)
-                    .coerceAtMost(now + prefs.accountCooldownCapMs),
-                lastErrorKind = kind.name, lastErrorMsg = reason,
-            )
-            // 其余（含 PolicyBlocked/ModelGone/ParamError）只记错误，不动账号状态
-            else -> latest.copy(lastErrorKind = kind.name, lastErrorMsg = reason)
+        pool.update(account.provider, account.uid) { latest ->
+            when (kind) {
+                ErrorKind.AuthInvalid -> latest.copy(
+                    authInvalid = true,
+                    lastErrorKind = kind.name, lastErrorMsg = reason,
+                )
+                ErrorKind.RateLimited -> latest.copy(
+                    rateLimitedUntilMs = (now + (if (raMs > 0) raMs else prefs.rateLimitCooldownMs))
+                        .coerceAtMost(now + prefs.accountCooldownCapMs),
+                    lastErrorKind = kind.name, lastErrorMsg = reason,
+                )
+                // 单模型限流只冷却该模型
+                ErrorKind.ModelRateLimited -> latest.copy(
+                    modelCooldown = latest.modelCooldown +
+                        (model to (now + (if (raMs > 0) raMs else prefs.modelCooldownMs))
+                            .coerceAtMost(now + prefs.modelCooldownCapMs)),
+                    lastErrorKind = kind.name, lastErrorMsg = reason,
+                )
+                // 额度用尽：整号冷却到本地默认时长，避免每个请求都先撞它一次
+                ErrorKind.Quota -> latest.copy(
+                    rateLimitedUntilMs = (now + prefs.rateLimitCooldownMs)
+                        .coerceAtMost(now + prefs.accountCooldownCapMs),
+                    lastErrorKind = kind.name, lastErrorMsg = reason,
+                )
+                // 其余（含 PolicyBlocked/ModelGone/ParamError）只记错误，不动账号状态
+                else -> latest.copy(lastErrorKind = kind.name, lastErrorMsg = reason)
+            }
         }
-        pool.put(updated)
     }
 
     private fun authorized(headers: Map<String, String>): Boolean {

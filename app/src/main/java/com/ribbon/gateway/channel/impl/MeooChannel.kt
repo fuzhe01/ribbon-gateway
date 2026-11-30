@@ -147,15 +147,86 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return data != null && data.optString("redirectUrl").isNotEmpty()
     }
 
-    /** 上游请求体上限约 1MB，超出返 413。超限时从最早的消息开始丢，保留首条 system 与最近几轮。 */
+    /** 上游请求体上限约 1MB，超出返 413。超限时从最早的消息开始丢，保留首条 system 与最近几轮，并保 tool 配对。 */
     private fun trimToFit(body: JSONObject) {
         val limit = 900 * 1024
         if (body.toString().toByteArray(Charsets.UTF_8).size <= limit) return
         val arr = body.optJSONArray("messages") ?: return
         while (arr.length() > 2 && body.toString().toByteArray(Charsets.UTF_8).size > limit) {
-            // 保留 [0]（通常是 system）与最后一条（当前问题），从 [1] 开始丢
+            val removed = arr.optJSONObject(1)
             arr.remove(1)
+            // 丢掉带 tool_calls 的 assistant 时，同步丢掉它对应的 tool 结果
+            val ids = toolCallIds(removed)
+            if (ids.isNotEmpty()) {
+                var i = 1
+                while (i < arr.length()) {
+                    val m = arr.optJSONObject(i)
+                    if (m != null && m.optString("role") == "tool" &&
+                        ids.contains(m.optString("tool_call_id"))
+                    ) {
+                        arr.remove(i)
+                    } else {
+                        i++
+                    }
+                }
+            }
         }
+        // 清理孤儿 tool 消息（其 assistant 已被丢）
+        val declared = HashSet<String>()
+        for (i in 0 until arr.length()) {
+            declared.addAll(toolCallIds(arr.optJSONObject(i)))
+        }
+        var i = 0
+        while (i < arr.length()) {
+            val m = arr.optJSONObject(i)
+            if (m != null && m.optString("role") == "tool" &&
+                !declared.contains(m.optString("tool_call_id"))
+            ) {
+                arr.remove(i)
+            } else {
+                i++
+            }
+        }
+        // 清理失去应答的 tool_calls 引用，空 assistant 一并丢弃
+        val answered = HashSet<String>()
+        for (k in 0 until arr.length()) {
+            val m = arr.optJSONObject(k) ?: continue
+            if (m.optString("role") == "tool") answered.add(m.optString("tool_call_id"))
+        }
+        var k = 0
+        while (k < arr.length()) {
+            val m = arr.optJSONObject(k)
+            if (m == null || m.optString("role") != "assistant") {
+                k++; continue
+            }
+            val tc = m.optJSONArray("tool_calls")
+            if (tc != null) {
+                val live = JSONArray()
+                for (j in 0 until tc.length()) {
+                    val c = tc.optJSONObject(j) ?: continue
+                    if (answered.contains(c.optString("id"))) live.put(c)
+                }
+                if (live.length() > 0) m.put("tool_calls", live) else m.remove("tool_calls")
+            }
+            val hasContent = m.optString("content").isNotEmpty()
+            if (!hasContent && m.optJSONArray("tool_calls") == null) {
+                arr.remove(k)
+            } else {
+                k++
+            }
+        }
+    }
+
+    /** 取一条消息里 assistant.tool_calls 的 id 集合。 */
+    private fun toolCallIds(m: JSONObject?): Set<String> {
+        if (m == null || m.optString("role") != "assistant") return emptySet()
+        val tc = m.optJSONArray("tool_calls") ?: return emptySet()
+        val out = HashSet<String>()
+        for (i in 0 until tc.length()) {
+            val id = tc.optJSONObject(i)?.optString("id").orEmpty()
+            if (id.isNotEmpty()) out.add(id)
+        }
+        return out
     }
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult =

@@ -16,6 +16,12 @@ import org.json.JSONObject
  */
 object AccountTransfer {
 
+    /** 导入文件压缩态上限。 */
+    private const val MAX_IMPORT_BYTES = 20L * 1024 * 1024
+
+    /** zip 解压后总量上限（防 zip bomb）。 */
+    private const val MAX_INFLATED_BYTES = 100L * 1024 * 1024
+
     /** 导入结果。 */
     data class ImportResult(
         val total: Int,
@@ -26,10 +32,52 @@ object AccountTransfer {
         val error: String = "",
     )
 
+    /** 限长读入整个流，超过上限抛 IOException。 */
+    private fun readBounded(input: java.io.InputStream, limit: Long, what: String): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > limit) {
+                throw java.io.IOException("$what 超过 ${limit / 1024 / 1024}MB，已拒绝导入")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** 限长读一个 zip 条目，全部条目共享解压预算。 */
+    private fun readEntryBounded(zis: java.util.zip.ZipInputStream, budget: LongArray): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(8192)
+        while (true) {
+            val n = zis.read(buf)
+            if (n < 0) break
+            budget[0] += n
+            if (budget[0] > MAX_INFLATED_BYTES) {
+                throw java.io.IOException("账号包解压后超过 ${MAX_INFLATED_BYTES / 1024 / 1024}MB，已拒绝导入")
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    /** 导入 token 清洗：trim 后含控制字符判坏票。 */
+    private fun cleanImportToken(raw: String): String? {
+        val t = raw.trim()
+        if (t.any { it.code < 0x20 || it.code == 0x7f }) return null
+        return t
+    }
+
     /** 从 SAF URI 导入。支持 JSON 文件、zip 账号包（manifest + accounts 目录每号一文件）与裸数组。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
         val bytes = runCatching {
-            ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ctx.contentResolver.openInputStream(uri)?.use {
+                readBounded(it, MAX_IMPORT_BYTES, "账号包")
+            }
         }.getOrElse { e ->
             return ImportResult(0, 0, 0, 0, emptyMap(), "读取文件失败：${e.message}")
         } ?: return ImportResult(0, 0, 0, 0, emptyMap(), "文件为空")
@@ -39,12 +87,13 @@ object AccountTransfer {
         val arr = if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
             val collected = JSONArray()
             var plainWrapper: JSONObject? = null
-            val ok = runCatching {
+            val budget = longArrayOf(0L)
+            val zipResult = runCatching {
                 java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes)).use { zis ->
                     var entry = zis.nextEntry
                     while (entry != null) {
                         if (!entry.isDirectory && entry.name.endsWith(".json", ignoreCase = true)) {
-                            val text = zis.readBytes().toString(Charsets.UTF_8).removePrefix("\uFEFF").trim()
+                            val text = readEntryBounded(zis, budget).toString(Charsets.UTF_8).removePrefix("\uFEFF").trim()
                             val o = runCatching { JSONObject(text) }.getOrNull()
                             if (o != null) {
                                 when {
@@ -62,8 +111,10 @@ object AccountTransfer {
                         entry = zis.nextEntry
                     }
                 }
-            }.isSuccess
-            if (!ok) return ImportResult(0, 0, 0, 0, emptyMap(), "zip 解包失败")
+            }.exceptionOrNull()
+            if (zipResult != null) {
+                return ImportResult(0, 0, 0, 0, emptyMap(), zipResult.message ?: "zip 解包失败")
+            }
             plainWrapper?.optJSONArray("accounts")?.let { inner ->
                 for (i in 0 until inner.length()) inner.optJSONObject(i)?.let { collected.put(it) }
             }
@@ -105,11 +156,19 @@ object AccountTransfer {
 
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: run { failed++; continue }
-            val acc = runCatching { Account.fromJson(o) }.getOrNull()
-            if (acc == null || acc.uid.isEmpty() || acc.provider.isEmpty()) {
+            val parsed = runCatching { Account.fromJson(o) }.getOrNull()
+            if (parsed == null || parsed.uid.isEmpty() || parsed.provider.isEmpty()) {
                 failed++
                 continue
             }
+            // 坏票（含控制字符）不入池
+            val at = cleanImportToken(parsed.accessToken)
+            val rt = cleanImportToken(parsed.refreshToken)
+            if (at == null || rt == null) {
+                failed++
+                continue
+            }
+            val acc = parsed.copy(accessToken = at, refreshToken = rt)
             val existing = pool.get(acc.provider, acc.uid)
             if (existing != null) {
                 // 覆盖凭据，保留本机的开关与优先级
@@ -143,20 +202,6 @@ object AccountTransfer {
     }
 
     /**
-     * 导出到 SAF URI。
-     *
-     * @return 写入的账号数。-1 表示失败。
-     */
-    /**
-     * 导出为 zip 包。
-     *
-     * 包内结构：
-     * · `manifest.json` —— 包信息与各渠道计数
-     * · `<渠道id>/<uid>.json` —— 每渠道一个目录，每号一个文件
-     *
-     * 导入端认这个结构，也认裸 JSON。
-     */
-    /**
      * 导出用的账号 JSON：只写凭据，不写运行期状态。
      *
      * 不含：enabled、priority、label、credits、credit_detail、checkin_info、
@@ -176,6 +221,14 @@ object AccountTransfer {
         if (acc.extra.length() > 0) put("extra", acc.extra)
     }
 
+    /**
+     * 导出为 zip 包到 SAF URI。
+     *
+     * 包内结构：`manifest.json`（包信息与各渠道计数）+ `<渠道id>/<uid>.json`（每号一文件）。
+     * 先在私有缓存完整生成 zip，备份目标原件后再覆盖拷入；拷贝失败回滚原件。
+     *
+     * @return 写入的账号数。-1 表示失败。
+     */
     fun export(
         ctx: Context,
         store: AccountStore,
@@ -183,41 +236,85 @@ object AccountTransfer {
         provider: String? = null,
         includeDisabled: Boolean = false,
     ): Int {
-        return runCatching {
-            val accounts = store.snapshot().filter { acc ->
-                (provider == null || acc.provider == provider) &&
-                    (includeDisabled || acc.enabled)
-            }
-            val byProvider = accounts.groupBy { it.provider }
-            // "wt" 截断写：覆盖同名旧文件时不残留旧内容尾巴。
-            val stream = ctx.contentResolver.openOutputStream(uri, "wt")
-                ?: error("无法打开目标文件写入流")
-            java.util.zip.ZipOutputStream(stream).use { zos ->
-                val manifest = JSONObject()
-                    .put("version", 1)
-                    .put("exported_at", System.currentTimeMillis())
-                    .put("total", accounts.size)
-                val counts = JSONObject()
-                for ((prov, list) in byProvider) {
-                    counts.put(prov, list.size)
-                    for (acc in list) {
-                        // 文件名用 uid，去掉路径分隔符与非法字符
-                        val safe = acc.uid.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-                        zos.putNextEntry(java.util.zip.ZipEntry("$prov/$safe.json"))
-                        zos.write(exportJson(acc).toString(2).toByteArray(Charsets.UTF_8))
-                        zos.closeEntry()
+        val accounts = store.snapshot().filter { acc ->
+            (provider == null || acc.provider == provider) &&
+                (includeDisabled || acc.enabled)
+        }
+        if (accounts.isEmpty()) return 0
+        val byProvider = accounts.groupBy { it.provider }
+        val workDir = java.io.File(ctx.cacheDir, "account-export").apply { mkdirs() }
+        val staged = java.io.File(workDir, "export-${java.util.UUID.randomUUID()}.zip")
+        val backup = java.io.File(workDir, "backup-${java.util.UUID.randomUUID()}.zip")
+        var hadOriginal = false
+        try {
+            // 完整生成临时 zip，成功前不碰目标文件
+            java.io.FileOutputStream(staged).use { raw ->
+                java.util.zip.ZipOutputStream(raw).use { zos ->
+                    val manifest = JSONObject()
+                        .put("version", 1)
+                        .put("exported_at", System.currentTimeMillis())
+                        .put("total", accounts.size)
+                    val counts = JSONObject()
+                    for ((prov, list) in byProvider) {
+                        counts.put(prov, list.size)
+                        for (acc in list) {
+                            // 文件名用 uid，去掉路径分隔符与非法字符
+                            val safe = acc.uid.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                            zos.putNextEntry(java.util.zip.ZipEntry("$prov/$safe.json"))
+                            zos.write(exportJson(acc).toString(2).toByteArray(Charsets.UTF_8))
+                            zos.closeEntry()
+                        }
                     }
+                    manifest.put("channels", counts)
+                    zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
+                    zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
+                    zos.closeEntry()
+                    zos.finish()
                 }
-                manifest.put("channels", counts)
-                zos.putNextEntry(java.util.zip.ZipEntry("manifest.json"))
-                zos.write(manifest.toString(2).toByteArray(Charsets.UTF_8))
-                zos.closeEntry()
-                zos.finish()
+                raw.fd.sync()
             }
-            accounts.size
-        }.getOrElse { e ->
+            // 备份目标原件；备份不成则不覆盖
+            try {
+                val input = ctx.contentResolver.openInputStream(uri)
+                    ?: throw java.io.IOException("无法读取原导出文件，已停止覆盖")
+                input.use { source ->
+                    java.io.FileOutputStream(backup).use { output ->
+                        source.copyTo(output)
+                        output.fd.sync()
+                    }
+                    hadOriginal = true
+                }
+            } catch (readError: Exception) {
+                throw java.io.IOException("无法备份原导出文件，已停止覆盖", readError)
+            }
+            // 拷入目标；失败时恢复原件，不留半截 zip
+            try {
+                ctx.contentResolver.openOutputStream(uri, "rwt")?.use { output ->
+                    staged.inputStream().use { it.copyTo(output) }
+                } ?: throw java.io.IOException("无法打开导出输出流")
+            } catch (writeError: Exception) {
+                if (hadOriginal) {
+                    val restored = runCatching {
+                        ctx.contentResolver.openOutputStream(uri, "rwt")?.use { output ->
+                            backup.inputStream().use { it.copyTo(output) }
+                        } != null
+                    }.getOrDefault(false)
+                    if (!restored) {
+                        throw java.io.IOException(
+                            "导出写入失败且原件恢复失败，备份保留在 ${backup.absolutePath}", writeError)
+                    }
+                    backup.delete()
+                }
+                throw java.io.IOException("导出写入失败，原文件已恢复", writeError)
+            }
+            backup.delete()
+            return accounts.size
+        } catch (e: Exception) {
             RLog.e("Transfer", "导出失败", e)
-            -1
+            return -1
+        } finally {
+            staged.delete()
+            if (!hadOriginal) backup.delete()
         }
     }
 }

@@ -30,9 +30,15 @@ object GatewayService {
     /** 状态变化监听器，UI 在 DisposableEffect 里 add/remove。 */
     val stateListeners = java.util.concurrent.CopyOnWriteArraySet<() -> Unit>()
 
-    /** 通知所有监听器状态变了。 */
+    /** 最近一次 start 的应用上下文，供状态收口时停前台服务。 */
+    @Volatile private var appCtx: Context? = null
+
+    /** 通知所有监听器状态变了；网关已不在运行/启动中时同步收掉前台服务。 */
     fun notifyStateChanged() {
         stateListeners.forEach { runCatching { it() } }
+        val ctx = appCtx ?: return
+        val stopped = runCatching { !isRunning && !isStarting }.getOrDefault(false)
+        if (stopped) GatewayFgsService.stop(ctx)
     }
 
     fun attach(runtime: GatewayRuntime, gateway: com.ribbon.gateway.server.GatewayServer) {
@@ -81,7 +87,10 @@ object GatewayService {
     // ── 动作 ────────────────────────────────────────────────────────
 
     fun start(context: Context) {
+        appCtx = context.applicationContext
         gateway?.start()
+        // 网关运行期间的前台服务保护，与悬浮保活开关无关
+        GatewayFgsService.start(context)
         // 按偏好获取保活锁（端口/绑定地址也在 start 时读最新偏好）
         applyKeepAliveLocks(context)
         notifyStateChanged()
@@ -90,6 +99,7 @@ object GatewayService {
     fun stop(context: Context) {
         gateway?.stop()
         runtime.markStopped()
+        GatewayFgsService.stop(context)
         releaseKeepAliveLocks()
         // 停止时把节流中的统计、会话映射与账号池落盘
         runCatching { com.ribbon.gateway.data.DailyLogStore.flush() }

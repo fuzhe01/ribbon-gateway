@@ -1,6 +1,5 @@
 package com.ribbon.gateway.channel.impl
 
-import java.security.KeyPair
 import com.ribbon.gateway.channel.Channel
 import com.ribbon.gateway.channel.ChatChannel
 import com.ribbon.gateway.channel.ChatResult
@@ -570,38 +569,9 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }
     }
 
-    /** 从存储的 JWK JSON 恢复 DPoP 密钥对。 */
-    private fun restoreDpop(jwkJson: String): com.ribbon.gateway.channel.auth.DPop.KeyPairJwk {
-        val jwk = JSONObject(jwkJson)
-        val d = java.util.Base64.getUrlDecoder().decode(jwk.getString("d"))
-        val x = java.util.Base64.getUrlDecoder().decode(jwk.getString("x"))
-        val y = java.util.Base64.getUrlDecoder().decode(jwk.getString("y"))
-
-        val params = java.security.AlgorithmParameters.getInstance("EC")
-        params.init(java.security.spec.ECGenParameterSpec("secp256r1"))
-        val ecSpec = params.getParameterSpec(java.security.spec.ECParameterSpec::class.java)
-
-        val privSpec = java.security.spec.ECPrivateKeySpec(
-            java.math.BigInteger(1, d), ecSpec)
-        val pubSpec = java.security.spec.ECPublicKeySpec(
-            java.security.spec.ECPoint(
-                java.math.BigInteger(1, x),
-                java.math.BigInteger(1, y),
-            ),
-            ecSpec,
-        )
-        val kf = java.security.KeyFactory.getInstance("EC")
-        // java.security.KeyPair 的构造器是 (PublicKey, PrivateKey)，公钥在前。
-        val keyPair = KeyPair(kf.generatePublic(pubSpec), kf.generatePrivate(privSpec))
-        return com.ribbon.gateway.channel.auth.DPop.KeyPairJwk(
-            keyPair = keyPair,
-            privateKeyJwk = jwkJson,
-            publicKeyJwk = JSONObject()
-                .put("kty", "EC").put("crv", "P-256")
-                .put("x", jwk.getString("x")).put("y", jwk.getString("y"))
-                .toString(),
-        )
-    }
+    /** 从存储的 JWK JSON 恢复 DPoP 密钥对（兼容只含 d 的旧数据）。 */
+    private fun restoreDpop(jwkJson: String): com.ribbon.gateway.channel.auth.DPop.KeyPairJwk =
+        com.ribbon.gateway.channel.auth.DPop.restoreKeyPair(jwkJson)
 
     /** 解析到期时间（ISO 串或秒/毫秒时间戳）为毫秒。失败按 24 小时兜底。 */
     private fun parseExpiry(raw: String): Long {

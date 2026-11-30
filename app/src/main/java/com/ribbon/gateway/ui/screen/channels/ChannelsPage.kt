@@ -479,7 +479,7 @@ private fun ChannelListScreen(
                 "\n\n它们的渠道实现已移除，删掉不影响其它账号。",
             confirmText = "删除这些账号",
             onConfirm = {
-                orphanAccounts.forEach { store.remove(it.uid) }
+                orphanAccounts.forEach { store.remove(it.provider, it.uid) }
                 orphanConfirm = false
                 accounts = store.snapshot()
             },
@@ -842,7 +842,7 @@ private fun ChannelDetailScreen(
                                 title = "删除账号",
                                 message = "确定删除「" + acc.nickname + "」？",
                                 onConfirm = {
-                                    store.remove(acc.uid)
+                                    store.remove(acc.provider, acc.uid)
                                     accounts = store.snapshot()
                                 },
                             )
@@ -1039,33 +1039,35 @@ private fun refreshCredits(
         return false
     }
     chToast(context, "正在刷新 " + targets.size + " 个账号积分…")
-    var anyStarted = false
-    val remain = java.util.concurrent.atomic.AtomicInteger(targets.size)
     val ok = java.util.concurrent.atomic.AtomicInteger(0)
     val bad = java.util.concurrent.atomic.AtomicInteger(0)
-    val finished = java.util.concurrent.atomic.AtomicBoolean(false)
-    fun finish() {
-        if (!finished.compareAndSet(false, true)) return
-        val msg = when {
-            bad.get() == 0 -> "积分已刷新 " + ok.get() + " 个"
-            ok.get() == 0 -> "积分刷新失败：" + bad.get() + " 个账号都没查到，原因见卡片"
-            else -> "积分已刷新 " + ok.get() + " 个，失败 " + bad.get() + " 个"
-        }
-        chToast(context, msg)
-        onDone()
-    }
-    targets.forEach { a ->
-        val started = runCatching {
-            store.refreshCredits(a) { info ->
-                onChanged()
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
+    // 单线程顺序刷新，同渠道连发间隔 1s 防上游限流（与 fetchAllCredits 同口径）
+    val started = runCatching {
+        Thread {
+            var lastProvider = ""
+            for (a in targets) {
+                if (a.provider == lastProvider) {
+                    runCatching { Thread.sleep(1000L) }
+                }
+                lastProvider = a.provider
+                val info = runCatching { store.refreshCreditsBlocking(a) }.getOrNull()
                 if (info != null) ok.incrementAndGet() else bad.incrementAndGet()
-                if (remain.decrementAndGet() <= 0) finish()
+                main.post { onChanged() }
             }
-        }.isSuccess
-        if (started) anyStarted = true
-        if (!started && remain.decrementAndGet() <= 0) finish()
-    }
-    return anyStarted
+            main.post {
+                val msg = when {
+                    bad.get() == 0 -> "积分已刷新 " + ok.get() + " 个"
+                    ok.get() == 0 -> "积分刷新失败：" + bad.get() + " 个账号都没查到，原因见卡片"
+                    else -> "积分已刷新 " + ok.get() + " 个，失败 " + bad.get() + " 个"
+                }
+                chToast(context, msg)
+                onDone()
+            }
+        }.start()
+    }.isSuccess
+    if (!started) onDone()
+    return started
 }
 
 private fun startCheckin(

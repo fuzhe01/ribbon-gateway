@@ -1007,18 +1007,9 @@ object OfficeAceChannel : Channel, ChatChannel, CredentialChannel,
         val gained = maxOf(0.0, num(d.opt("points")) - num(d.opt("current_value")))
         if (src == "claim" && isToday) return@withContext CheckinResult.Claimed(gained, "积分")
         if (isToday) return@withContext CheckinResult.AlreadyClaimed
-        // 回退查订阅且生效时间不是今天：本次没领到，不能报成功
-        if (src != "claim") {
-            return@withContext CheckinResult.Failed("领取后未查到今日签到记录，请到积分页核对")
-        }
-        val dayKey = todayBeijing()
-        if (claimedTodayUids[account.uid] == dayKey) return@withContext CheckinResult.AlreadyClaimed
-        claimedTodayUids[account.uid] = dayKey
-        CheckinResult.Claimed(gained, "积分")
+        // 无今日发放记录：本次没领到，不能报成功
+        CheckinResult.Failed("领取后未查到今日签到记录，请到积分页核对")
     }
-
-    /** 本进程今日已成功签到的账号（防重复领取）。 */
-    private val claimedTodayUids = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** 只读签到状态：GET subscription 的 bonus_skus 判今日是否已领，不 POST claim。 */
     override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =

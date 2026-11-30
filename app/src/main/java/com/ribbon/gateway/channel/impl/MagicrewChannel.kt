@@ -319,7 +319,12 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
             throw RefreshFailure.Network(e.message ?: "网络错误")
         }
         if (issued == null) {
-            throw RefreshFailure.TokenExpired("网关 key 续期被拒，请重新登录")
+            val code = lastKeyErrorCode
+            // 401/403 与凭据类业务码是终态；5xx 等其余失败可重试，不标死账号
+            if (code == 401 || code == 403 || code == 2155 || code == 2179) {
+                throw RefreshFailure.TokenExpired("网关 key 续期被拒，请重新登录")
+            }
+            throw RefreshFailure.Other("网关 key 续期失败（code=$code）")
         }
         val extra = JSONObject(account.extra.toString())
         if (extra.optString("jwt").isEmpty() && !account.accessToken.startsWith("mgw_")) {

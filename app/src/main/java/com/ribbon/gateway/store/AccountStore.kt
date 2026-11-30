@@ -54,16 +54,14 @@ class AccountStore(
     /** 账号总数。 */
     fun size(): Int = pool.size()
 
-    /** 删除账号。 */
-    fun remove(uid: String) {
-        val acc = pool.all().firstOrNull { it.uid == uid } ?: return
-        pool.remove(acc.provider, uid)
+    /** 删除账号。按渠道+uid 定位，跨渠道同 uid 不串号。 */
+    fun remove(provider: String, uid: String) {
+        pool.remove(provider, uid)
     }
 
     /** 设置账号优先级。数字越小越优先选号。 */
-    fun setPriority(uid: String, value: Int) {
-        val acc = pool.all().firstOrNull { it.uid == uid } ?: return
-        pool.put(acc.copy(priority = value.coerceIn(0, 999)))
+    fun setPriority(provider: String, uid: String, value: Int) {
+        pool.update(provider, uid) { it.copy(priority = value.coerceIn(0, 999)) }
     }
 
     /** 持久化：转发到账号池落盘。 */
@@ -84,24 +82,28 @@ class AccountStore(
     /** 刷新单个账号额度：内部起线程，结果经 [onDone] 回调（null = 失败）。silent = 失败不进渠道错误列表。 */
     fun refreshCredits(acc: Account, silent: Boolean = false, onDone: (Credits?) -> Unit) {
         Thread {
-            val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
-                as? com.ribbon.gateway.channel.CredentialChannel
-            if (ch == null) {
-                // 渠道没有额度接口：落一条失败快照，界面不停在「查询中…」。
-                val latest = pool.get(acc.provider, acc.uid) ?: acc
-                pool.put(
-                    latest.copy(creditDetail = CreditSummary(failed = true, atMs = TimeSource.millis()))
-                )
-                mainHandler.post { onDone(null) }
-                return@Thread
-            }
-            val info = runCatching {
-                kotlinx.coroutines.runBlocking { ch.credits(acc) }
-            }.getOrNull()
-            writeCreditResult(acc, info, reportError = !silent)
-            refreshCheckinStatusIfSupported(acc)
+            val info = refreshCreditsBlocking(acc, silent)
             mainHandler.post { onDone(info) }
         }.start()
+    }
+
+    /** 同步刷新单个账号额度，调用方须不在主线程。null = 失败。 */
+    fun refreshCreditsBlocking(acc: Account, silent: Boolean = false): Credits? {
+        val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+            as? com.ribbon.gateway.channel.CredentialChannel
+        if (ch == null) {
+            // 渠道没有额度接口：落一条失败快照，界面不停在「查询中…」。
+            pool.update(acc.provider, acc.uid) {
+                it.copy(creditDetail = CreditSummary(failed = true, atMs = TimeSource.millis()))
+            }
+            return null
+        }
+        val info = runCatching {
+            kotlinx.coroutines.runBlocking { ch.credits(acc) }
+        }.getOrNull()
+        writeCreditResult(acc, info, reportError = !silent)
+        refreshCheckinStatusIfSupported(acc)
+        return info
     }
 
     /** 额度刷新顺带查一次只读签到状态；渠道没提供只读接口就跳过，不发领取请求。 */
@@ -112,15 +114,12 @@ class AccountStore(
         val status: com.ribbon.gateway.store.CheckinStatus = runCatching {
             kotlinx.coroutines.runBlocking { cred.checkinStatus(acc) }
         }.getOrNull() ?: return
-        val latest = pool.get(acc.provider, acc.uid) ?: acc
-        pool.put(latest.copy(checkinInfo = status))
+        pool.update(acc.provider, acc.uid) { it.copy(checkinInfo = status) }
     }
 
-    /** 额度查询结果写回账号：成功写标量 + 快照并清错误，失败落 failed 快照。 */
+    /** 额度查询结果写回账号：成功写标量 + 快照并清错误，失败落 failed 快照。原子读改写。 */
     private fun writeCreditResult(acc: Account, info: Credits?, reportError: Boolean = true) {
         val now = TimeSource.millis()
-        // 以池内最新记录为基底，避免覆盖查询期间的其他写入
-        val latest = pool.get(acc.provider, acc.uid) ?: acc
         if (info == null) {
             if (reportError) {
                 com.ribbon.gateway.channel.ChannelErrors.reportFor(
@@ -130,18 +129,20 @@ class AccountStore(
                 )
             }
             // 失败也记尝试时间：节流据此跳过，避免每次进页都重打上游
-            pool.put(latest.copy(
-                creditsCheckedAtMs = now,
-                creditDetail = CreditSummary(failed = true, atMs = now),
-            ))
+            pool.update(acc.provider, acc.uid) {
+                it.copy(
+                    creditsCheckedAtMs = now,
+                    creditDetail = CreditSummary(failed = true, atMs = now),
+                )
+            }
             return
         }
         com.ribbon.gateway.channel.ChannelErrors.clearFor(
             acc.provider, acc.uid,
             com.ribbon.gateway.channel.ChannelErrors.CREDITS,
         )
-        pool.put(
-            latest.copy(
+        pool.update(acc.provider, acc.uid) {
+            it.copy(
                 credits = info.total,
                 creditsCheckedAtMs = now,
                 creditDetail = CreditSummary(
@@ -160,7 +161,7 @@ class AccountStore(
                     atMs = now,
                 ),
             )
-        )
+        }
     }
 
     /** 刷新所有账号额度：内部起线程，onProgress(已完成, 总数)，onDone(完成数)。
@@ -249,15 +250,15 @@ class AccountStore(
     /** 启用/停用某渠道的所有账号。启用时补挂自动续期。 */
     fun setProviderEnabled(provider: String, enabled: Boolean) {
         pool.byProvider(provider).forEach { acc ->
-            pool.put(acc.copy(enabled = enabled))
+            pool.update(acc.provider, acc.uid) { it.copy(enabled = enabled) }
             if (enabled) armAutoRenew(acc.copy(enabled = true), queryCredits = false)
         }
     }
 
     /** 解除单个账号的封禁/风控标记。 */
     fun unblockOne(acc: Account) {
-        pool.put(
-            acc.copy(
+        pool.update(acc.provider, acc.uid) {
+            it.copy(
                 authInvalid = false,
                 riskFlagged = false,
                 riskClearAt = 0L,
@@ -265,7 +266,7 @@ class AccountStore(
                 lastErrorMsg = "",
                 lastErrorKind = "",
             )
-        )
+        }
     }
 
     /**
@@ -328,18 +329,17 @@ class AccountStore(
         val renewed = try {
             ch.refresh(acc)
         } catch (e: Exception) {
-            // 一次性票渠道续期失败（非网络）：票已作废，标失效停重试。
+            // 一次性票渠道仅 TokenExpired 才标死；Other（含 5xx）票未必已消费，交调度器重试
             if (ch.refreshPolicy().oneShot &&
-                e !is com.ribbon.gateway.channel.RefreshFailure.Network
+                e is com.ribbon.gateway.channel.RefreshFailure.TokenExpired
             ) {
-                val latest = pool.get(acc.provider, acc.uid) ?: acc
-                pool.put(
-                    latest.copy(
+                pool.update(acc.provider, acc.uid) {
+                    it.copy(
                         authInvalid = true,
                         lastErrorKind = "AuthInvalid",
                         lastErrorMsg = "续期票已作废（一次性 refresh_token），请重新登录",
                     )
-                )
+                }
             }
             com.ribbon.gateway.channel.ChannelErrors.reportFor(
                 acc.provider, acc.uid,
@@ -383,9 +383,9 @@ class AccountStore(
         val ch = com.ribbon.gateway.channel.ChannelRegistry.of(acc) ?: return emptyList()
         val models = runCatching { ch.fetchModels(acc) }.getOrDefault(emptyList())
         if (models.isEmpty()) return emptyList()
-        val latest = pool.get(acc.provider, acc.uid) ?: acc
-        if (latest.knownModels == models) return models
-        pool.put(latest.copy(knownModels = models))
+        pool.update(acc.provider, acc.uid) {
+            if (it.knownModels == models) it else it.copy(knownModels = models)
+        }
         return models
     }
 
@@ -576,7 +576,7 @@ class AccountStore(
     }
 
     /**
-     * 批量签到的同步实现，调用方须不在主线程。
+     * 批量签到的同步实现，调用方须不在主线程。只跑声明了每日签到能力的渠道。
      * skipCheckedInToday = true 时跳过今天已签过的账号（自动任务用，避免每轮重复领取）。
      */
     fun checkinAllBlocking(
@@ -589,6 +589,10 @@ class AccountStore(
         val accounts = (if (provider != null) pool.byProvider(provider) else pool.all())
             .filter { acc ->
                 if (!acc.enabled || acc.authInvalid) return@filter false
+                val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+                if (ch == null ||
+                    !com.ribbon.gateway.channel.capabilitiesOf(ch).supportsCheckin
+                ) return@filter false
                 if (skipCheckedInToday) {
                     val ci = acc.checkinInfo
                     // stale = 上次结果未确认，不能当已签跳过，否则漏号
@@ -623,25 +627,13 @@ class AccountStore(
                 com.ribbon.gateway.channel.CheckinResult.Failed(
                     e.message ?: e.javaClass.simpleName)
             }
-            // 同号连打会触发上游限流，逐个之间留间隔
-            Thread.sleep(CHECKIN_INTERVAL_MS)
-            // 以池内最新记录为基底，避免覆盖签到期间的其他写入
-            val latest = pool.get(acc.provider, acc.uid) ?: acc
-
-            val newStatus: CheckinStatus = when (result) {
+            when (result) {
                 is com.ribbon.gateway.channel.CheckinResult.Claimed -> {
                     claimed++
                     gained += result.credit
-                    CheckinStatus(active = true, todayCheckedIn = true, atMs = now)
                 }
-                com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> {
-                    already++
-                    CheckinStatus(active = true, todayCheckedIn = true, atMs = now)
-                }
-                is com.ribbon.gateway.channel.CheckinResult.NotEligible -> {
-                    inactive++
-                    CheckinStatus(active = false, todayCheckedIn = false, atMs = now)
-                }
+                com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> already++
+                is com.ribbon.gateway.channel.CheckinResult.NotEligible -> inactive++
                 is com.ribbon.gateway.channel.CheckinResult.Failed -> {
                     failed++
                     com.ribbon.gateway.channel.ChannelErrors.reportFor(
@@ -649,26 +641,8 @@ class AccountStore(
                         com.ribbon.gateway.channel.ChannelErrors.CHECKIN,
                         result.message,
                     )
-                    // 失败保留上次签到状态，只标 stale（界面显示「已签 · 待确认」）
-                    CheckinStatus(
-                        active = latest.checkinInfo?.active ?: true,
-                        todayCheckedIn = latest.checkinInfo?.todayCheckedIn ?: false,
-                        streakDays = latest.checkinInfo?.streakDays ?: 0,
-                        weekCheckinDays = latest.checkinInfo?.weekCheckinDays ?: -1,
-                        weekProgressTitle = latest.checkinInfo?.weekProgressTitle ?: "",
-                        atMs = now,
-                        stale = true,
-                    )
                 }
-                null -> {
-                    failed++
-                    CheckinStatus(
-                        active = latest.checkinInfo?.active ?: true,
-                        todayCheckedIn = latest.checkinInfo?.todayCheckedIn ?: false,
-                        atMs = now,
-                        stale = true,
-                    )
-                }
+                null -> failed++
             }
             if (result !is com.ribbon.gateway.channel.CheckinResult.Failed) {
                 com.ribbon.gateway.channel.ChannelErrors.clearFor(
@@ -676,9 +650,44 @@ class AccountStore(
                     com.ribbon.gateway.channel.ChannelErrors.CHECKIN,
                 )
             }
-            pool.put(latest.copy(checkinInfo = newStatus))
+            // 原子写回：失败保留池内最新状态只标 stale（界面显示「已签 · 待确认」）
+            pool.update(acc.provider, acc.uid) { cur ->
+                val prev = cur.checkinInfo
+                val status = when (result) {
+                    is com.ribbon.gateway.channel.CheckinResult.Claimed ->
+                        CheckinStatus(active = true, todayCheckedIn = true, atMs = now)
+                    com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed ->
+                        CheckinStatus(active = true, todayCheckedIn = true, atMs = now)
+                    is com.ribbon.gateway.channel.CheckinResult.NotEligible ->
+                        CheckinStatus(active = false, todayCheckedIn = false, atMs = now)
+                    is com.ribbon.gateway.channel.CheckinResult.Failed -> CheckinStatus(
+                        active = prev?.active ?: true,
+                        todayCheckedIn = prev?.todayCheckedIn ?: false,
+                        streakDays = prev?.streakDays ?: 0,
+                        weekCheckinDays = prev?.weekCheckinDays ?: -1,
+                        weekProgressTitle = prev?.weekProgressTitle ?: "",
+                        atMs = now,
+                        stale = true,
+                    )
+                    null -> CheckinStatus(
+                        active = prev?.active ?: true,
+                        todayCheckedIn = prev?.todayCheckedIn ?: false,
+                        atMs = now,
+                        stale = true,
+                    )
+                }
+                cur.copy(checkinInfo = status)
+            }
             done++
             onProgress(done, accounts.size)
+            // 逐账号间隔防上游限流；末位不等；被中断即收口并恢复中断标志
+            if (done < accounts.size) {
+                val slept = runCatching { Thread.sleep(CHECKIN_INTERVAL_MS) }
+                if (slept.isFailure) {
+                    Thread.currentThread().interrupt()
+                    break
+                }
+            }
         }
 
         return CheckinSummary(

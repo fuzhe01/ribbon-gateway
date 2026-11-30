@@ -183,51 +183,56 @@ data class Account(
             return s.toLongOrNull() ?: s.toDoubleOrNull()?.toLong() ?: def
         }
 
-        fun fromJson(o: JSONObject): Account = Account(
-            uid = o.optString("uid"),
+        fun fromJson(o: JSONObject): Account {
+            val uid = o.optString("uid")
             // 渠道 id 别名归一
-            provider = when (val p = o.optString("provider")) {
+            val provider = when (val p = o.optString("provider")) {
                 "autoclaw" -> "autoclaw-cn"
                 "qoder" -> "qodercn"
                 else -> p
-            },
-            nickname = o.optString("nickname"),
-            // 旧包 cookie 型账号可能只存 refresh_token；本项目 isUsable 以 accessToken 非空为准，
-            // 空 access 时回填 refresh 使号可用（Meoo 等 cookie 渠道两份同值）。
-            accessToken = o.optString("access_token").ifEmpty { o.optString("refresh_token") },
-            refreshToken = o.optString("refresh_token"),
-            expiresAtMs = o.optLongCompat("expires_at", 0L),
-            issuedAtMs = o.optLongCompat("issued_at", 0L),
-            knownModels = o.optJSONArray("known_models")?.let { arr ->
-                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotEmpty) }
-            } ?: emptyList(),
-            enabled = o.optBoolean("enabled", true),
-            authInvalid = o.optBoolean("auth_invalid", false),
-            credits = o.optDouble("credits", -1.0),
-            creditsCheckedAtMs = o.optLongCompat("credits_checked_at", 0L),
-            priority = o.optInt("priority", 100),
-            label = o.optString("label"),
-            lastErrorMsg = o.optString("last_error_msg"),
-            lastErrorKind = o.optString("last_error_kind"),
-            creditDetail = o.optJSONObject("credit_detail")?.let { CreditSummary.fromJson(it) },
-            refreshExpiresAtMs = o.optLongCompat("refresh_expires_at", 0L),
-            riskFlagged = o.optBoolean("risk_active", o.optBoolean("policy_blocked", false)),
-            riskClearAt = o.optLongCompat("risk_clear_at", o.optLongCompat("risk_until", 0L)),
-            rateLimitedUntilMs = o.optLongCompat("rate_limited_until", 0L),
-            checkinInfo = o.optJSONObject("checkin_info")?.let { CheckinStatus.fromJson(it) },
-            modelCooldown = parseModelCooldown(o),
-            lastKnownPageUrl = o.optString("last_known_page_url"),
-            enterpriseId = o.optString("enterprise_id"),
-            extra = (o.optJSONObject("extra") ?: JSONObject()).apply {
-                // 顶层 machine_id/device_id/login_reward_at 收进 extra 供渠道续期与一次性任务用
-                val mid = o.optString("machine_id")
-                val did = o.optString("device_id")
-                if (mid.isNotEmpty() && !has("machine_id")) put("machine_id", mid)
-                if (did.isNotEmpty() && !has("device_id")) put("device_id", did)
-                val reward = o.optLongCompat("login_reward_at", 0L)
-                if (reward > 0 && !has("login_reward_at")) put("login_reward_at", reward)
-            },
-        )
+            }
+            return Account(
+                uid = uid,
+                provider = provider,
+                // 空昵称兜底：provider + uid 末 6 位
+                nickname = o.optString("nickname").trim().ifEmpty { "$provider " + uid.takeLast(6) },
+                // 旧包 cookie 型账号可能只存 refresh_token；本项目 isUsable 以 accessToken 非空为准，
+                // 空 access 时回填 refresh 使号可用（Meoo 等 cookie 渠道两份同值）。
+                accessToken = o.optString("access_token").ifEmpty { o.optString("refresh_token") },
+                refreshToken = o.optString("refresh_token"),
+                expiresAtMs = o.optLongCompat("expires_at", 0L),
+                issuedAtMs = o.optLongCompat("issued_at", 0L),
+                knownModels = o.optJSONArray("known_models")?.let { arr ->
+                    (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotEmpty) }
+                } ?: emptyList(),
+                enabled = o.optBoolean("enabled", true),
+                authInvalid = o.optBoolean("auth_invalid", false),
+                credits = o.optDouble("credits", -1.0),
+                creditsCheckedAtMs = o.optLongCompat("credits_checked_at", 0L),
+                priority = o.optInt("priority", 100),
+                label = o.optString("label"),
+                lastErrorMsg = o.optString("last_error_msg"),
+                lastErrorKind = o.optString("last_error_kind"),
+                creditDetail = o.optJSONObject("credit_detail")?.let { CreditSummary.fromJson(it) },
+                refreshExpiresAtMs = o.optLongCompat("refresh_expires_at", 0L),
+                riskFlagged = o.optBoolean("risk_active", o.optBoolean("policy_blocked", false)),
+                riskClearAt = o.optLongCompat("risk_clear_at", o.optLongCompat("risk_until", 0L)),
+                rateLimitedUntilMs = o.optLongCompat("rate_limited_until", 0L),
+                checkinInfo = o.optJSONObject("checkin_info")?.let { CheckinStatus.fromJson(it) },
+                modelCooldown = parseModelCooldown(o),
+                lastKnownPageUrl = o.optString("last_known_page_url"),
+                enterpriseId = o.optString("enterprise_id"),
+                extra = (o.optJSONObject("extra") ?: JSONObject()).apply {
+                    // 顶层 machine_id/device_id/login_reward_at 收进 extra 供渠道续期与一次性任务用
+                    val mid = o.optString("machine_id")
+                    val did = o.optString("device_id")
+                    if (mid.isNotEmpty() && !has("machine_id")) put("machine_id", mid)
+                    if (did.isNotEmpty() && !has("device_id")) put("device_id", did)
+                    val reward = o.optLongCompat("login_reward_at", 0L)
+                    if (reward > 0 && !has("login_reward_at")) put("login_reward_at", reward)
+                },
+            )
+        }
 
         /** 模型冷却表：新格式 JSON 对象；旧格式 "model=ts,model=ts" 逗号串。 */
         private fun parseModelCooldown(o: JSONObject): Map<String, Long> {

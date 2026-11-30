@@ -41,10 +41,10 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
     override val capabilities = ChannelCapabilities(
         checkin = CheckinCapability(daily = true),
-        // token 寿命 14 天（TokenExpireDuration=1209600 秒）；refresh_token 一次性
+        // token 寿命 14 天（TokenExpireDuration=1209600 秒）；refresh_token 可复用
         refresh = com.ribbon.gateway.channel.RefreshCapability(
             supported = true,
-            oneShot = true,
+            oneShot = false,
             lifespanMs = 14L * 24 * 60 * 60 * 1000,
             renewAtPercent = 50,
         ),
@@ -619,7 +619,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * 请求 {ClientID, RefreshToken, ClientSecret:"-", UserID:""}；
      * 响应 Result.{Token, RefreshToken, TokenExpireAt, TokenExpireDuration, UserJwt}。
      * 时间字段三形态：TokenExpireAt>1e12 为毫秒、>0 为秒、TokenExpireDuration 为剩余秒数。
-     * refresh_token 一次性，请求发出后才标记消耗。
+     * refresh_token 随响应轮换，未返回新值时沿用旧值。
      */
     override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
         val rt = account.refreshToken

@@ -7,12 +7,19 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.math.BigInteger
+import java.security.AlgorithmParameters
+import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.interfaces.ECPrivateKey
 import java.security.interfaces.ECPublicKey
 import java.security.spec.ECGenParameterSpec
+import java.security.spec.ECParameterSpec
+import java.security.spec.ECPoint
+import java.security.spec.ECPrivateKeySpec
+import java.security.spec.ECPublicKeySpec
 import java.util.Base64
 
 /**
@@ -149,15 +156,93 @@ object DPop {
             .toString()
     }
 
-    /** 导出 EC 私钥为 JWK。 */
+    /** 导出 EC 私钥为 JWK（含 x/y/d，续期恢复与 DPoP 头都用得到）。 */
     private fun ecPrivateToJwk(kp: KeyPair): String {
         val priv = kp.private as ECPrivateKey
+        val pub = kp.public as ECPublicKey
         val d = trimTo32(priv.s.toByteArray())
+        val x = trimTo32(pub.w.affineX.toByteArray())
+        val y = trimTo32(pub.w.affineY.toByteArray())
         return JSONObject()
             .put("kty", "EC")
             .put("crv", "P-256")
+            .put("x", b64url(x))
+            .put("y", b64url(y))
             .put("d", b64url(d))
             .toString()
+    }
+
+    /** 从落盘 JWK 恢复密钥对；只含 d 的旧数据由 d 推导公钥点。 */
+    fun restoreKeyPair(jwkJson: String): KeyPairJwk {
+        val jwk = JSONObject(jwkJson)
+        val d = BigInteger(1, Base64.getUrlDecoder().decode(jwk.getString("d")))
+        val params = AlgorithmParameters.getInstance("EC")
+            .apply { init(ECGenParameterSpec(CURVE)) }
+            .getParameterSpec(ECParameterSpec::class.java)
+        val kf = KeyFactory.getInstance("EC")
+        val priv = kf.generatePrivate(ECPrivateKeySpec(d, params))
+        val point = if (jwk.has("x") && jwk.has("y")) {
+            ECPoint(
+                BigInteger(1, Base64.getUrlDecoder().decode(jwk.getString("x"))),
+                BigInteger(1, Base64.getUrlDecoder().decode(jwk.getString("y"))),
+            )
+        } else {
+            publicPointFromD(d)
+        }
+        val pub = kf.generatePublic(ECPublicKeySpec(point, params))
+        val kp = KeyPair(pub, priv)
+        return KeyPairJwk(
+            keyPair = kp,
+            privateKeyJwk = ecPrivateToJwk(kp),
+            publicKeyJwk = ecPublicToJwk(kp),
+        )
+    }
+
+    /** P-256 曲线参数：素数 p、系数 a、基点 G。 */
+    private val P256_P = BigInteger(
+        "FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", 16)
+    private val P256_A = BigInteger.valueOf(-3).mod(P256_P)
+    private val P256_GX = BigInteger(
+        "6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296", 16)
+    private val P256_GY = BigInteger(
+        "4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5", 16)
+
+    /** 由私钥 d 推导公钥点 d×G（仿射 double-and-add）。 */
+    fun publicPointFromD(d: BigInteger): ECPoint {
+        var rx: BigInteger? = null
+        var ry: BigInteger? = null
+        var qx = P256_GX
+        var qy = P256_GY
+        val k = d.mod(P256_N)
+        for (i in 0 until k.bitLength()) {
+            if (k.testBit(i)) {
+                if (rx == null) {
+                    rx = qx; ry = qy
+                } else if (rx == qx) {
+                    if (ry == qy) {
+                        val lam = qx.multiply(qx).multiply(BigInteger.valueOf(3)).add(P256_A)
+                            .multiply(qy.shiftLeft(1).modInverse(P256_P)).mod(P256_P)
+                        val nx = lam.multiply(lam).subtract(qx.shiftLeft(1)).mod(P256_P)
+                        val ny = lam.multiply(qx.subtract(nx)).subtract(qy).mod(P256_P)
+                        rx = nx; ry = ny
+                    } else {
+                        rx = null; ry = null
+                    }
+                } else {
+                    val lam = qy.subtract(ry!!)
+                        .multiply(qx.subtract(rx).modInverse(P256_P)).mod(P256_P)
+                    val nx = lam.multiply(lam).subtract(rx).subtract(qx).mod(P256_P)
+                    val ny = lam.multiply(rx.subtract(nx)).subtract(ry).mod(P256_P)
+                    rx = nx; ry = ny
+                }
+            }
+            val lam = qx.multiply(qx).multiply(BigInteger.valueOf(3)).add(P256_A)
+                .multiply(qy.shiftLeft(1).modInverse(P256_P)).mod(P256_P)
+            val nx = lam.multiply(lam).subtract(qx.shiftLeft(1)).mod(P256_P)
+            val ny = lam.multiply(qx.subtract(nx)).subtract(qy).mod(P256_P)
+            qx = nx; qy = ny
+        }
+        return ECPoint(rx!!, ry!!)
     }
 
     /** 把 BigInteger 的字节数组裁成 32 字节（去前导 0 或补 0）。 */

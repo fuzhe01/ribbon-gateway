@@ -27,7 +27,7 @@ class AccountPool(private val file: File) {
         load()
     }
 
-    /** 加载磁盘账号。文件不存在或损坏时从空池开始。 */
+    /** 加载磁盘账号。文件损坏时备份为 .corrupt-<时间戳> 再从空池开始。 */
     private fun load() {
         if (!file.exists()) return
         runCatching {
@@ -38,8 +38,13 @@ class AccountPool(private val file: File) {
                 accounts[keyOf(a.provider, a.uid)] = a
             }
         }.onFailure {
-            // 文件损坏不能静默吞 —— 至少留一条日志
-            com.ribbon.gateway.core.RLog.w("Pool", "账号文件加载失败: ${it.message}")
+            // 损坏原件留档供恢复，空池启动；下次写盘成功前保持降级标记
+            accounts.clear()
+            val bak = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
+            runCatching { file.renameTo(bak) }
+            isDegraded = true
+            com.ribbon.gateway.core.RLog.w(
+                "Pool", "账号文件损坏，已备份为 ${bak.name}，从空池启动: ${it.message}")
         }
     }
 
@@ -102,6 +107,20 @@ class AccountPool(private val file: File) {
     fun put(account: Account) {
         accounts[keyOf(account.provider, account.uid)] = account
         save()
+    }
+
+    /**
+     * 原子读-改-写：transform 在 map 的 compute 内执行，并发修改不互相覆盖。
+     * 账号不存在返回 null（不复活已删账号）；transform 返回原对象时不落盘。
+     */
+    fun update(provider: String, uid: String, transform: (Account) -> Account): Account? {
+        var changed = false
+        val updated = accounts.compute(keyOf(provider, uid)) { _, cur ->
+            if (cur == null) null
+            else transform(cur).also { changed = it !== cur }
+        }
+        if (updated != null && changed) save()
+        return updated
     }
 
     /** 删除账号。 */

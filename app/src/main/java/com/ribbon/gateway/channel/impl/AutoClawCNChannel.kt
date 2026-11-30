@@ -292,6 +292,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             refreshToken = data.optString("refresh_token", account.refreshToken),
             expiresAtMs = expiresMs,
             issuedAtMs = TimeSource.millis(),
+            authInvalid = false,
         )
     }
 

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.data.DayStats
 import com.ribbon.gateway.ui.core.components.WbCard
 import kotlin.math.max
+import kotlin.math.roundToInt
 
 /** 日志页「统计」视图：卡内只放文字和分隔线，不套带描边的方块。 */
 @Composable
@@ -161,21 +162,25 @@ private fun RangeBar(tokens: LogTokens, range: Int, onRange: (Int) -> Unit) {
         ),
         label = "rangeSlide",
     )
+    val pillShape = remember(tokens.radiusPill) {
+        com.ribbon.gateway.ui.core.WbShapes.continuous(tokens.radiusPill)
+    }
     BoxWithConstraints(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = tokens.pageMargin, vertical = tokens.gapSm)
-            .heightIn(min = tokens.touchMin),
+            .heightIn(min = tokens.touchMin)
+            .clip(pillShape),
     ) {
         val slotW = maxWidth / choices.size
         val pillH = tokens.touchMin
-        // 滑动高亮块：液态玻璃材质，跟随 pos 在四个槽位间移动
+        // 滑动高亮块：液态玻璃材质；offset 在 placement 期读 pos，动画不触发重组
         com.ribbon.gateway.ui.core.components.GlassSurface(
             backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
-            shape = com.ribbon.gateway.ui.core.WbShapes.continuous(tokens.radiusPill),
+            shape = pillShape,
             radius = tokens.radiusPill,
             modifier = Modifier
-                .offset(x = slotW * pos)
+                .offset { androidx.compose.ui.unit.IntOffset((slotW.toPx() * pos).roundToInt(), 0) }
                 .width(slotW)
                 .height(pillH),
             darken = 0.62f,
@@ -491,17 +496,42 @@ private fun TrendCard(
         val seq: List<Int>, val label: String,
     ) {
         val failed: Int get() = (total - ok - warn).coerceAtLeast(0)
+
+        // 相邻同色事件合并成段；无序列时按 成功→警告→失败 兜底
+        val runs: List<Pair<Int, Int>> = run {
+            if (seq.isEmpty()) {
+                buildList {
+                    if (ok > 0) add(0 to ok)
+                    if (warn > 0) add(1 to warn)
+                    if (failed > 0) add(2 to failed)
+                }
+            } else {
+                val out = ArrayList<Pair<Int, Int>>()
+                var cur = seq[0]
+                var cnt = 1
+                for (k in 1 until seq.size) {
+                    if (seq[k] == cur) cnt++ else {
+                        out.add(cur to cnt); cur = seq[k]; cnt = 1
+                    }
+                }
+                out.add(cur to cnt)
+                out
+            }
+        }
+        val seqTotal: Int = runs.sumOf { it.second }.coerceAtLeast(1)
     }
 
-    val buckets: List<Bucket> = if (hours != null) {
-        hours.map { s ->
-            val h = java.util.Calendar.getInstance().apply { timeInMillis = s.startMs }
-                .get(java.util.Calendar.HOUR_OF_DAY)
-            Bucket(s.total, s.ok, s.warn, s.seq, String.format(java.util.Locale.US, "%02d:00", h))
+    val buckets: List<Bucket> = remember(hours, days) {
+        if (hours != null) {
+            hours.map { s ->
+                val h = java.util.Calendar.getInstance().apply { timeInMillis = s.startMs }
+                    .get(java.util.Calendar.HOUR_OF_DAY)
+                Bucket(s.total, s.ok, s.warn, s.seq, String.format(java.util.Locale.US, "%02d:00", h))
+            }
+        } else {
+            // recentDays 今天在前，趋势图左旧右新
+            days.reversed().map { Bucket(it.requests, it.ok, it.warn, it.seq, it.day.takeLast(5)) }
         }
-    } else {
-        // recentDays 今天在前，趋势图左旧右新
-        days.reversed().map { Bucket(it.requests, it.ok, it.warn, it.seq, it.day.takeLast(5)) }
     }
 
     val maxTotal = buckets.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
@@ -563,24 +593,9 @@ private fun TrendCard(
                     1 -> warnCol
                     else -> badCol
                 }
-                // 事件序列：按发生顺序从柱底往上堆，相邻同色合并成段
-                val runs = ArrayList<Pair<Int, Int>>()
-                if (b.seq.isNotEmpty()) {
-                    var cur = b.seq[0]
-                    var cnt = 1
-                    for (k in 1 until b.seq.size) {
-                        if (b.seq[k] == cur) cnt++ else {
-                            runs.add(cur to cnt); cur = b.seq[k]; cnt = 1
-                        }
-                    }
-                    runs.add(cur to cnt)
-                } else {
-                    // 旧数据无序列：按 成功→警告→失败 兜底
-                    if (b.ok > 0) runs.add(0 to b.ok)
-                    if (b.warn > 0) runs.add(1 to b.warn)
-                    if (b.failed > 0) runs.add(2 to b.failed)
-                }
-                val seqTotal = runs.sumOf { it.second }.coerceAtLeast(1)
+                // 事件序列段：按发生顺序从柱底往上堆
+                val runs = b.runs
+                val seqTotal = b.seqTotal
                 var y = plotH
                 var lastCol = okCol
                 for ((code, cnt) in runs) {
