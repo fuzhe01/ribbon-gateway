@@ -119,17 +119,13 @@ private fun WbAppScaffold(
 
     WbToastHost {
         Box(Modifier.fillMaxSize()) {
-            if (wallpaper != null) {
-                // 壁纸画进独立层，玻璃卡片采样 wallpaperBackdrop，不采样包含卡片自己的整页层
-                Box(Modifier.fillMaxSize().layerBackdrop(wallpaperBackdrop)) {
-                    androidx.compose.runtime.CompositionLocalProvider(
-                        LocalGlassBackdrop provides wallpaperBackdrop,
-                    ) {
-                        wallpaper()
-                    }
+            // 壁纸画进独立层，玻璃卡片采样 wallpaperBackdrop，不采样包含卡片自己的整页层
+            Box(Modifier.fillMaxSize().layerBackdrop(wallpaperBackdrop)) {
+                if (wallpaper != null) {
+                    wallpaper()
+                } else {
+                    Box(Modifier.fillMaxSize().background(colors.bg))
                 }
-            } else {
-                Box(Modifier.fillMaxSize().background(colors.bg))
             }
 
             Box(
@@ -141,6 +137,9 @@ private fun WbAppScaffold(
                     Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
+                ) {
+                androidx.compose.runtime.CompositionLocalProvider(
+                    LocalGlassBackdrop provides wallpaperBackdrop,
                 ) {
                 HorizontalPager(
                     state = pagerState,
@@ -154,6 +153,7 @@ private fun WbAppScaffold(
                             active = pagerState.currentPage == index,
                         )
                     }
+                }
                 }
                 }
             }
