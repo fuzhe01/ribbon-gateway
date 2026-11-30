@@ -1,0 +1,24 @@
+# GitLab 免费额度构建：复用 Gradle 缓存，产物直接作为 APK 附件下载
+image: mingc/android-build-box:latest
+
+variables:
+  GRADLE_USER_HOME: .gradle
+  GRADLE_OPTS: -Dorg.gradle.daemon=false -Dorg.gradle.jvmargs=-Xmx4g
+
+cache:
+  key: gradle
+  paths:
+    - .gradle/wrapper
+    - .gradle/caches
+
+build_apk:
+  stage: build
+  script:
+    - chmod +x gradlew
+    - ./gradlew assembleDebug --parallel --build-cache
+  artifacts:
+    when: always
+    paths:
+      - app/build/outputs/apk/debug/app-debug.apk
+      - build.log
+    expire_in: 7 days
