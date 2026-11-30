@@ -31,11 +31,17 @@ data class CheckinStatus(
     /** 是否应该显示周进度。 */
     val hasWeekProgress: Boolean get() = weekCheckinDays >= 0
 
+    /** 仅快照属于本机今天时才认「已签」，跨天后旧快照不能直接复用。 */
+    val checkedInToday: Boolean
+        get() = todayCheckedIn && atMs > 0L &&
+            com.ribbon.gateway.data.DayKey.of(atMs) ==
+            com.ribbon.gateway.data.DayKey.of(com.ribbon.gateway.core.TimeSource.millis())
+
     /** 界面状态文案：已签 / 已签 · 待确认 / 状态未知 / 未开通 / 未签。 */
     fun displayText(): String = when {
-        stale && todayCheckedIn -> "已签 · 待确认"
+        stale && checkedInToday -> "已签 · 待确认"
         stale -> "状态未知"
-        todayCheckedIn -> if (streakDays > 0) "已签 " + streakDays + " 天" else "已签"
+        checkedInToday -> if (streakDays > 0) "已签 " + streakDays + " 天" else "已签"
         !active -> "未开通"
         else -> "未签"
     }

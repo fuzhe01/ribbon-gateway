@@ -1099,11 +1099,11 @@ private fun startCheckin(
         return false
     }
     val known = enabledOnes.mapNotNull { it.checkinInfo }
-    val pending = known.count { !it.todayCheckedIn && it.active }
+    val pending = known.count { !it.checkedInToday && it.active }
     if (known.isNotEmpty() && pending == 0) {
         chToast(
             context,
-            "今天都已经签过了 " + known.count { it.todayCheckedIn } + " 个账号，明天再来",
+            "今天都已经签过了 " + known.count { it.checkedInToday } + " 个账号，明天再来",
         )
         return false
     }
@@ -1177,8 +1177,8 @@ internal fun checkinButtonLabel(store: AccountStore, provider: String): String {
     }
     val known = mine.mapNotNull { it.checkinInfo }
     if (known.isEmpty()) return "签到"
-    val pending = known.count { !it.todayCheckedIn && it.active }
-    val done = known.count { it.todayCheckedIn }
+    val pending = known.count { !it.checkedInToday && it.active }
+    val done = known.count { it.checkedInToday }
     return when {
         pending > 0 -> "签到"
         done > 0 -> "已签"
@@ -1201,7 +1201,7 @@ internal fun checkinEntryVisible(channel: Channel?, accounts: List<Account>): Bo
     val now = System.currentTimeMillis()
     return accounts.any {
         it.provider == channel.id && it.enabled && !isCredentialDead(it, now) &&
-            (it.checkinInfo?.active == true || it.checkinInfo?.todayCheckedIn == true)
+            (it.checkinInfo?.active == true || it.checkinInfo?.checkedInToday == true)
     }
 }
 

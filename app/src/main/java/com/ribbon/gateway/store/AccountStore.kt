@@ -110,11 +110,13 @@ class AccountStore(
         return info
     }
 
-    /** 额度刷新顺带查一次只读签到状态；6 小时内查过且非 stale 就跳过，不发领取请求。 */
+    /** 额度刷新顺带查一次只读签到状态；同日 6 小时内查过且非 stale 就跳过。 */
     private fun refreshCheckinStatusIfSupported(acc: Account) {
         val ci = acc.checkinInfo
+        val now = TimeSource.millis()
         if (ci != null && !ci.stale &&
-            TimeSource.millis() - ci.atMs < CHECKIN_STATUS_FRESH_MS
+            com.ribbon.gateway.data.DayKey.of(ci.atMs) == com.ribbon.gateway.data.DayKey.of(now) &&
+            now - ci.atMs < CHECKIN_STATUS_FRESH_MS
         ) return
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) ?: return
         if (!ch.supportsCheckin) return
