@@ -19,6 +19,7 @@ import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Headers
 import okhttp3.MediaType.Companion.toMediaType
@@ -354,7 +355,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /** 每账号 AK 签发互斥锁：同号并发只签发一次。 */
-    private val akLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+    private val akLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
     /**
      * 签发项目 AK：Cookie → 个人 AK → 复用/新建项目 → 开云 → 取项目 AK。
@@ -364,19 +365,19 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         if (account.extra.optString("meoo_project_ak").isNotEmpty()) {
             return@withContext account
         }
-        val lock = akLocks.computeIfAbsent(account.uid) { Any() }
-        synchronized(lock) {
+        val lock = akLocks.computeIfAbsent(account.uid) { kotlinx.coroutines.sync.Mutex() }
+        lock.withLock {
             // 双重检查：等锁期间并发请求可能已签发
             val latest = com.ribbon.gateway.ui.adapter.UiBridge.pool.get(id, account.uid) ?: account
             if (latest.extra.optString("meoo_project_ak").isNotEmpty()) {
-                return@synchronized latest
+                return@withLock latest
             }
             issueApiKeyLocked(latest)
         }
     }
 
     /** 签发本体；调用方已持有该账号互斥锁。 */
-    private fun issueApiKeyLocked(account: Account): Account {
+    private suspend fun issueApiKeyLocked(account: Account): Account {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) throw IllegalStateException("账号没有 Cookie，请先登录")
 

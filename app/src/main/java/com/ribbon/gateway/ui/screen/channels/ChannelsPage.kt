@@ -306,6 +306,10 @@ private fun ChannelListScreen(
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
+    // 按渠道总积分降序排，积分最多的排最前；同分按注册序稳定
+    val sortedChannels = remember(channels, channelStats) {
+        channels.sortedByDescending { channelStats[it.id]?.creditSum ?: -1.0 }
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier

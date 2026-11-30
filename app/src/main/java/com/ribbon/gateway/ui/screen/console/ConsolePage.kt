@@ -76,6 +76,7 @@ import com.ribbon.gateway.ui.core.components.WbCardMaterial
 import com.ribbon.gateway.ui.screen.logs.InFlightFlowView
 import com.ribbon.gateway.ui.screen.logs.buildInFlightRows
 import com.ribbon.gateway.ui.screen.logs.currentPortLabel
+import androidx.compose.foundation.lazy.itemsIndexed
 // 均耗时格式化与日志页共用同一个函数（LogTokens.kt），避免控制台再写一套格式。
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -950,7 +951,7 @@ private fun GuideClientCard(
                         .fillMaxWidth()
                         .heightIn(max = 360.dp),
                 ) {
-                    androidx.compose.foundation.lazy.itemsIndexed(sorted) { index, key ->
+                    itemsIndexed(sorted) { index, key ->
                         if (index > 0) {
                             CcDivider(tokens, Modifier.padding(vertical = tokens.gapXxs))
                         }
