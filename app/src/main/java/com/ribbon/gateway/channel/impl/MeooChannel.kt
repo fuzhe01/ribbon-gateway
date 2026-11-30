@@ -486,7 +486,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         com.ribbon.gateway.ui.adapter.UiBridge.pool.update(
             updated.provider, updated.uid
         ) { cur -> cur.copy(extra = updated.extra) }
-        updated
+        return updated
     }
 
     /** AK 缺失时重新签发；已有有效 AK 返回 null。 */
