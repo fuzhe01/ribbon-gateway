@@ -13,3 +13,7 @@ build/
 !app/debug.keystore
 *.jks
 release-signing.properties
+
+/accounts-latest.json
+/accounts-renewed-*.zip
+/renewed-accounts/

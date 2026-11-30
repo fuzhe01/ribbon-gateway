@@ -94,42 +94,9 @@ class AccountPool(private val file: File) {
                     tmp.delete()
                 }
                 isDegraded = false
-                mirrorToWorkspace(text)
             }.onFailure {
                 isDegraded = true
                 com.ribbon.gateway.core.RLog.e("Pool", "账号文件保存失败: ${it.message}")
-            }
-        }
-    }
-
-    /** 镜像最新账号到外部存储工作区；无权限时静默跳过，只在状态变化时记一条日志。 */
-    private var mirrorFailed = false
-    private fun mirrorToWorkspace(text: String) {
-        if (!android.os.Environment.isExternalStorageManager()) {
-            if (!mirrorFailed) {
-                mirrorFailed = true
-                com.ribbon.gateway.core.RLog.w("Pool", "工作区镜像未启用：请在保活页授予全部文件访问")
-            }
-            return
-        }
-        runCatching {
-            val dir = android.os.Environment.getExternalStorageDirectory()
-            val out = File(dir, "AI工作区/ribbon-gateway/accounts-latest.json")
-            out.parentFile?.mkdirs()
-            val tmp = File(out.parentFile, out.name + ".tmp")
-            tmp.writeText(text, Charsets.UTF_8)
-            if (!tmp.renameTo(out)) {
-                tmp.copyTo(out, overwrite = true)
-                tmp.delete()
-            }
-            if (mirrorFailed) {
-                mirrorFailed = false
-                com.ribbon.gateway.core.RLog.i("Pool", "工作区镜像已恢复")
-            }
-        }.onFailure {
-            if (!mirrorFailed) {
-                mirrorFailed = true
-                com.ribbon.gateway.core.RLog.w("Pool", "工作区镜像写入失败: ${it.message}")
             }
         }
     }
