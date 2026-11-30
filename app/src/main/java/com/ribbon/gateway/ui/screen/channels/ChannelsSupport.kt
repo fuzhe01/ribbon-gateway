@@ -738,9 +738,9 @@ internal class CreateZipDocumentContract : ActivityResultContract<String, Uri?>(
     override fun createIntent(context: Context, input: String): Intent =
         Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
-            // 通用二进制类型：部分文件管理器不认 application/json 会创建失败；
-            // 文件名自带 .json 后缀，落盘后仍是 JSON 文件。
-            type = "application/octet-stream"
+            // MIME 用 zip：文件选择器按类型决定默认后缀，
+            // 给通用二进制会被自动补成 .bin。文件名仍带 .zip 后缀。
+            type = "application/zip"
             putExtra(Intent.EXTRA_TITLE, input)
         }
 
