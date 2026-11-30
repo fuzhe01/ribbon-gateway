@@ -8,6 +8,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -75,6 +76,16 @@ internal fun GlassSurface(
                 innerShadow = { InnerShadow(radius = 3f, alpha = 0.18f) },
                 onDrawSurface = {
                     drawRect(Color(0f, 0f, 0f, (1f - brightness).coerceIn(0f, 1f)))
+                },
+                // 表面覆盖一层很淡的玻璃光泽，让文字有夹在玻璃层之间的层次
+                onDrawFront = {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color(1f, 1f, 1f, 0.06f),
+                            0.42f to Color(1f, 1f, 1f, 0.01f),
+                            1f to Color(0f, 0f, 0f, 0.10f),
+                        )
+                    )
                 },
             ),
         ) { content() }
