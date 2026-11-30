@@ -388,9 +388,14 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return out
     }
 
+    /**
+     * 文本块。
+     * Trae 的 content 数组只接受 {"text": "..."}，带 type 字段会被拒
+     * （上游报 code=1210 messages.content.type 参数非法，取值范围 ['text']）。
+     */
     private fun textParts(text: String): JSONArray? =
         if (text.isEmpty()) null
-        else JSONArray().put(JSONObject().put("type", "text").put("text", text))
+        else JSONArray().put(JSONObject().put("text", text))
 
     /** 取 content 的纯文本（字符串或 text 块数组）。 */
     private fun contentToText(raw: Any?): String {

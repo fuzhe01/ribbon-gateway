@@ -185,10 +185,21 @@ class Router(
     /** 该账号本次请求要用的上游 model：组命中时取对应成员的 model，否则用解析结果。 */
     fun modelFor(account: Account, resolution: Resolution): String {
         val group = resolution.group ?: return resolution.model
-        val member = group.members.firstOrNull { m ->
+        val now = com.ribbon.gateway.core.TimeSource.millis()
+        // 该账号在组内可用的成员：模型存在且未处于模型冷却中
+        val usable = group.members.filter { m ->
             m.provider == account.provider &&
-                account.knownModels.any { it.equals(m.model, ignoreCase = true) }
+                account.knownModels.any { it.equals(m.model, ignoreCase = true) } &&
+                (account.modelCooldown[m.model] ?: 0L) <= now
         }
+        // 全部成员都在冷却时退回优先级最小者，让上游返回真实错误而不是本地空转
+        val member = usable.minByOrNull { it.priority }
+            ?: group.members
+                .filter { m ->
+                    m.provider == account.provider &&
+                        account.knownModels.any { it.equals(m.model, ignoreCase = true) }
+                }
+                .minByOrNull { it.priority }
         return member?.model ?: resolution.model
     }
 
