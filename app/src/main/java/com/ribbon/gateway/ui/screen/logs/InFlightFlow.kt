@@ -636,7 +636,8 @@ private fun compactAccount(uid: String): String {
 fun buildInFlightRows(store: AccountStore): Pair<List<FlowRow>, Int> {
     val flights = GatewayService.inFlightSnapshot()
     if (flights.isEmpty()) return emptyList<FlowRow>() to 0
-    val nickOf = store.snapshot().associate { it.uid to it.nickname }
+    // 昵称 map 用 provider/uid 复合键：不同渠道可能共享同一 uid
+    val nickOf = store.snapshot().associate { it.provider + "/" + it.uid to it.nickname }
     val rows = flights
         .sortedByDescending { it.startedAtMs }
         .take(FlowMetrics.MAX_NODES_PER_COL)
@@ -649,7 +650,7 @@ fun buildInFlightRows(store: AccountStore): Pair<List<FlowRow>, Int> {
                 providerId = it.providerId,
                 providerName = name,
                 model = it.model,
-                accountLabel = nickOf[uid] ?: "",
+                accountLabel = nickOf[it.providerId + "/" + uid] ?: "",
                 streaming = it.streaming,
                 accountKey = uid,
                 groupName = gname,

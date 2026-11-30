@@ -113,19 +113,6 @@ data class Account(
         return if (live.size == modelCooldown.size) this else copy(modelCooldown = live)
     }
 
-    /**
-     * 状态描述（界面显示），优先级：失效 > 风控 > 限流 > 停用 > 过期 > 可用。
-     */
-    val status: String
-        get() = when {
-            authInvalid -> "凭据失效"
-            riskActive() -> "风控中"
-            rateLimitedUntilMs > 0 && TimeSource.millis() < rateLimitedUntilMs -> "限流中"
-            !enabled -> "已停用"
-            !isUsable() -> "已过期"
-            else -> "可用"
-        }
-
     /** 现在是否处于风控中：标记为真且清除时间未到（未设清除时间则一直有效）。 */
     fun riskActive(nowMs: Long = TimeSource.millis()): Boolean =
         riskFlagged && (riskClearAt <= 0 || nowMs < riskClearAt)

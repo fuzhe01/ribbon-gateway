@@ -324,10 +324,11 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                         checked = alarmOn,
                         label = "自动续期",
                         onCheckedChange = { on ->
+                            val prev = alarmOn
                             alarmOn = on
                             KeepAlivePrefs.setChannelRevive(appContext, channelId, on)
                             // 开：把本渠道账号挂上调度器；关：摘掉本渠道的定时器
-                            runCatching {
+                            val applied = runCatching {
                                 val s = AccountStore.get(appContext)
                                 if (on) {
                                     s.snapshot().filter { it.provider == channelId }
@@ -335,13 +336,20 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                                 } else {
                                     s.disarmChannel(channelId)
                                 }
+                            }.isSuccess
+                            if (!applied) {
+                                // 排程失败回滚偏好与 checked，不说成功
+                                alarmOn = prev
+                                KeepAlivePrefs.setChannelRevive(appContext, channelId, prev)
+                                chToast(appContext, "自动续期排程失败，已恢复原状")
+                            } else {
+                                chToast(
+                                    appContext,
+                                    if (on) "已开启本渠道自动续期"
+                                    else "已关闭本渠道自动续期",
+                                )
                             }
                             refreshTick++
-                            chToast(
-                                appContext,
-                                if (on) "已开启本渠道自动续期"
-                                else "已关闭本渠道自动续期",
-                            )
                         },
                     )
                 }

@@ -359,15 +359,22 @@ object MagicrewChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCap
                     is KeyOutcome.Fail -> {
                         when (val r2 = issueKey(account)) {
                             is KeyOutcome.Ok -> r2.key
-                            is KeyOutcome.Fail -> throw RefreshFailure.Other(
-                                "网关 key 续期失败（code=${r2.code}）")
+                            is KeyOutcome.Fail -> if (r2.code in setOf(401, 403, 2155, 2179)) {
+                                throw RefreshFailure.TokenExpired("凭据已失效（code=${r2.code}）")
+                            } else {
+                                throw RefreshFailure.Other("网关 key 续期失败（code=${r2.code}）")
+                            }
                         }
                     }
+                }
             } else {
                 when (val r = issueKey(account)) {
                     is KeyOutcome.Ok -> r.key
-                    is KeyOutcome.Fail -> throw RefreshFailure.Other(
-                        "网关 key 续期失败（code=${r.code}）")
+                    is KeyOutcome.Fail -> if (r.code in setOf(401, 403, 2155, 2179)) {
+                        throw RefreshFailure.TokenExpired("凭据已失效（code=${r.code}）")
+                    } else {
+                        throw RefreshFailure.Other("网关 key 续期失败（code=${r.code}）")
+                    }
                 }
             }
         } catch (e: java.io.IOException) {

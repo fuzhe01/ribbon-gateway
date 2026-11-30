@@ -47,6 +47,7 @@ import com.ribbon.gateway.channel.CreditPackage
 @Composable
 internal fun AccountDetailScreen(
     store: AccountStore,
+    provider: String,
     uid: String,
     revision: Int,
     onBack: () -> Unit,
@@ -56,16 +57,27 @@ internal fun AccountDetailScreen(
     val now = rememberNow(intervalMs = 15_000L)
 
     var accounts by remember(revision) { mutableStateOf(store.snapshot()) }
-    val acc = accounts.firstOrNull { it.uid == uid }
-    var modelCount by remember(uid) { mutableStateOf<Int?>(null) }
+    // 按现有 15 秒 tick 重取账号，后台续期与健康写回及时反映到详情页
+    LaunchedEffect(now) {
+        accounts = store.snapshot()
+    }
+    // provider+uid 复合定位；provider 为空时退回仅按 uid 匹配（兼容只给 uid 的入口）
+    val acc = accounts.firstOrNull {
+        it.uid == uid && (provider.isEmpty() || it.provider == provider)
+    }
+    var modelCount by remember(provider, uid) { mutableStateOf<Int?>(null) }
     var dialog by remember { mutableStateOf<DetailAction?>(null) }
 
-    LaunchedEffect(uid) {
-        val target = store.snapshot().firstOrNull { it.uid == uid } ?: return@LaunchedEffect
+    LaunchedEffect(provider, uid) {
+        val target = store.snapshot().firstOrNull {
+            it.uid == uid && (provider.isEmpty() || it.provider == provider)
+        } ?: return@LaunchedEffect
         val result = withContext(Dispatchers.IO) {
             store.fetchAndCacheModels(target)
         }
-        if (result.isNotEmpty() && store.snapshot().any { it.uid == uid }) {
+        if (result.isNotEmpty() && store.snapshot().any {
+            it.uid == uid && (provider.isEmpty() || it.provider == provider)
+        }) {
             modelCount = result.size
         }
     }

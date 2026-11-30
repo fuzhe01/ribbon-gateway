@@ -79,6 +79,7 @@ data class GroupMember(
         put("priority", priority)
         put("weight", weight)
         put("max_output_tokens", maxOutputTokens)
+        put("context_tokens", contextTokens)
     }
 
     companion object {
@@ -88,6 +89,7 @@ data class GroupMember(
             priority = o.optInt("priority", 100),
             weight = o.optInt("weight", 1),
             maxOutputTokens = o.optInt("max_output_tokens", 0),
+            contextTokens = o.optInt("context_tokens", 0),
         )
     }
 }
@@ -113,8 +115,9 @@ class RoutingGroupStore(private val file: File) {
         }
     }
 
-    private fun save() {
-        runCatching {
+    /** 原子写（tmp + rename，rename 失败回退 copy）；返回是否真实写成功。 */
+    private fun save(): Boolean {
+        return runCatching {
             val arr = JSONArray()
             groups.values.forEach { arr.put(it.toJson()) }
             val tmp = File(file.parentFile, "${file.name}.tmp")
@@ -123,15 +126,30 @@ class RoutingGroupStore(private val file: File) {
                 tmp.copyTo(file, overwrite = true)
                 tmp.delete()
             }
+            true
         }.onFailure {
             com.ribbon.gateway.core.RLog.e("Groups", "路由组保存失败: ${it.message}")
-        }
+        }.getOrDefault(false)
     }
 
     fun all(): List<RoutingGroup> = groups.values.sortedBy { it.id }
     fun find(id: String): RoutingGroup? = groups[id]?.takeIf { it.enabled }
-    fun put(group: RoutingGroup) { groups[group.id] = group; save() }
-    fun remove(id: String) { groups.remove(id); save() }
+
+    /** 写成功返回 true；失败回滚内存并返回 false。 */
+    fun put(group: RoutingGroup): Boolean {
+        val prev = groups.put(group.id, group)
+        if (save()) return true
+        if (prev == null) groups.remove(group.id) else groups[group.id] = prev
+        return false
+    }
+
+    /** 删除成功返回 true；写盘失败回滚内存。组不存在无需写盘，返回 true。 */
+    fun remove(id: String): Boolean {
+        val prev = groups.remove(id) ?: return true
+        if (save()) return true
+        groups[id] = prev
+        return false
+    }
 
     companion object {
         fun create(dir: File): RoutingGroupStore = RoutingGroupStore(File(dir, "routing_groups.json"))

@@ -414,6 +414,8 @@ class AccountStore(
                 refreshExpiresAtMs = renewed.refreshExpiresAtMs,
                 extra = renewed.extra,
                 authInvalid = false,
+                lastErrorKind = "",
+                lastErrorMsg = "",
             )
         } ?: renewed
         logRenew(acc, ok = true)

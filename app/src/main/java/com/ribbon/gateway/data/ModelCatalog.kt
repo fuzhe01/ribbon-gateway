@@ -45,15 +45,15 @@ object ModelCatalog {
     /** 开始拉取某渠道的模型表；拉取在渠道层做，结果用 [put] 写入。 */
     fun beginFetch(provider: String): FetchTicket = FetchTicket(provider)
 
-    /** 写入拉取结果。 */
+    /** 写入拉取结果：按本轮集合替换该渠道条目。 */
     fun put(ticket: FetchTicket, models: List<JSONObject>): Boolean {
         synchronized(lock) {
-            var any = false
+            val fresh = LinkedHashMap<String, Entry>()
             for (m in models) {
                 val id = m.optString("id")
                 if (id.isEmpty()) continue
                 val raw = m.optString("name", id)
-                val entry = Entry(
+                fresh[id] = Entry(
                     // 渠道没给友好名（回传原样 id）时统一走 prettyName
                     name = if (raw.isBlank() || raw == id || raw == id.substringAfterLast('/')) {
                         prettyName(id)
@@ -66,28 +66,35 @@ object ModelCatalog {
                     supportsTools = m.optBoolean("supports_tools", false),
                     supportsImages = m.optBoolean("supports_images", false),
                 )
-                entries["${ticket.provider}/$id"] = entry
-                any = true
             }
-            if (any) fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()
-            return any
+            if (fresh.isEmpty()) return false
+            syncLocked(ticket.provider, fresh)
+            return true
         }
     }
 
-    /** 只登记模型 id（无元数据的渠道用）；已有条目的元数据保留。 */
+    /** 只登记模型 id（无元数据的渠道用）；命中项保留已有元数据，成功即更新 fetchedAt。 */
     fun putIds(ticket: FetchTicket, ids: List<String>): Boolean {
         synchronized(lock) {
-            var any = false
+            val fresh = LinkedHashMap<String, Entry>()
             for (id in ids) {
                 if (id.isEmpty()) continue
-                val key = "${ticket.provider}/$id"
-                if (entries.containsKey(key)) continue
-                entries[key] = Entry(name = prettyName(id))
-                any = true
+                fresh[id] = entries["${ticket.provider}/$id"] ?: Entry(name = prettyName(id))
             }
-            if (any) fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()
-            return any
+            if (fresh.isEmpty()) return false
+            syncLocked(ticket.provider, fresh)
+            return true
         }
+    }
+
+    /** 按本轮集合替换该渠道条目：旧的多余条目移除，命中项元数据由 fresh 带入；更新 fetchedAt。 */
+    private fun syncLocked(provider: String, fresh: Map<String, Entry>) {
+        entries.keys.removeAll { key ->
+            key.startsWith("$provider/") &&
+                key.substring(provider.length + 1) !in fresh.keys
+        }
+        fresh.forEach { (id, entry) -> entries["$provider/$id"] = entry }
+        fetchedAt[provider] = com.ribbon.gateway.core.TimeSource.millis()
     }
 
     /** 渠道给的 name 就是原始 id 时，换成可读显示名。 */

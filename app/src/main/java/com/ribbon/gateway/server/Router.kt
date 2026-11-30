@@ -209,16 +209,15 @@ class Router(
         val membersByProvider = group?.members?.groupBy { it.provider }
         // ① 过滤：可用且不在风控/限流中；熔断放行在选定那一刻才消费（半开试探槽只有一个）
         var alive = candidates.filter { it.isAvailable }
-        // 组内 weight=0 的成员不参与分配；账号还有其他非零成员模型时保留
-        if (group != null && group.members.any { it.weight <= 0 }) {
+        // 均衡策略中 weight=0 的成员不参与分配；全为 0 时无可用成员
+        if (group != null && strategy == com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED) {
             val activeKeys = group.members.filter { it.weight > 0 }
                 .map { it.provider + "/" + it.model.lowercase() }.toSet()
-            val filtered = alive.filter { acc ->
+            alive = alive.filter { acc ->
                 acc.knownModels.any { m ->
                     (acc.provider + "/" + m.lowercase()) in activeKeys
                 }
             }
-            if (filtered.isNotEmpty()) alive = filtered
         }
         // 目标模型冷却中的号先剔除；全部冷却时 alive 置空，由调用方等待重试
         if (alive.isNotEmpty()) {
@@ -226,7 +225,8 @@ class Router(
             fun hasLiveModel(acc: Account): Boolean {
                 val targets = when {
                     group != null -> membersByProvider?.get(acc.provider).orEmpty().filter { m ->
-                        m.weight > 0 && acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
+                        (strategy != com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED || m.weight > 0) &&
+                            acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
                     }.map { it.model }
                     requestedModel.isNotEmpty() -> listOf(requestedModel)
                     else -> acc.knownModels
@@ -284,20 +284,17 @@ class Router(
     fun modelFor(account: Account, resolution: Resolution): String {
         val group = resolution.group ?: return resolution.model
         val now = com.ribbon.gateway.core.TimeSource.millis()
-        // 该账号在组内可用的成员：模型存在且未处于模型冷却中
-        val usable = group.members.filter { m ->
+        // 该账号在组内可用的成员：模型存在且未处于模型冷却中；均衡策略排除 weight=0
+        fun eligible(m: com.ribbon.gateway.store.GroupMember): Boolean =
             m.provider == account.provider &&
-                account.knownModels.any { it.equals(m.model, ignoreCase = true) } &&
-                !account.modelCooling(m.model, now)
+                (group.strategy != com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED || m.weight > 0) &&
+                account.knownModels.any { it.equals(m.model, ignoreCase = true) }
+        val usable = group.members.filter { m ->
+            eligible(m) && !account.modelCooling(m.model, now)
         }
         // 全部成员都在冷却时退回优先级最小者，让上游返回真实错误而不是本地空转
         val member = usable.minByOrNull { it.priority }
-            ?: group.members
-                .filter { m ->
-                    m.provider == account.provider &&
-                        account.knownModels.any { it.equals(m.model, ignoreCase = true) }
-                }
-                .minByOrNull { it.priority }
+            ?: group.members.filter { eligible(it) }.minByOrNull { it.priority }
         return member?.model ?: resolution.model
     }
 
@@ -321,6 +318,7 @@ class Router(
         fun memberOf(acc: Account): com.ribbon.gateway.store.GroupMember? =
             group?.members?.filter { m ->
                 m.provider == acc.provider &&
+                    (strategy != com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED || m.weight > 0) &&
                     acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
             }?.minByOrNull { it.priority }
         return when (strategy) {
@@ -337,21 +335,24 @@ class Router(
 
             com.ribbon.gateway.store.RoutingGroup.Strategy.BALANCED ->
                 if (group != null) {
-                    // 按成员权重加权洗牌：权重高的排前概率大
-                    val totalWeight = list.sumOf { (memberOf(it)?.weight ?: 1).coerceAtLeast(1) }
-                    var remaining = totalWeight
-                    val pool = list.toMutableList()
-                    val out = ArrayList<Account>(list.size)
+                    // 只用 weight>0 的成员加权洗牌；全为 0 时没有可用候选
+                    val weighted = list.mapNotNull { acc ->
+                        memberOf(acc)?.takeIf { it.weight > 0 }?.let { acc to it }
+                    }
+                    if (weighted.isEmpty()) return emptyList()
+                    var remaining = weighted.sumOf { it.second.weight }
+                    val pool = weighted.toMutableList()
+                    val out = ArrayList<Account>(weighted.size)
                     while (pool.isNotEmpty()) {
                         var pickIdx = 0
-                        var roll = kotlin.random.Random.nextInt(remaining.coerceAtLeast(1))
+                        var roll = kotlin.random.Random.nextInt(remaining)
                         for (i in pool.indices) {
-                            roll -= (memberOf(pool[i])?.weight ?: 1).coerceAtLeast(1)
+                            roll -= pool[i].second.weight
                             if (roll < 0) { pickIdx = i; break }
                         }
                         val chosen = pool.removeAt(pickIdx)
-                        remaining -= (memberOf(chosen)?.weight ?: 1).coerceAtLeast(1)
-                        out.add(chosen)
+                        remaining -= chosen.second.weight
+                        out.add(chosen.first)
                     }
                     out
                 } else {

@@ -734,7 +734,7 @@ private fun MemberCard(
                         append(" · P")
                         append(member.priority)
                         if (member.weight == 0) {
-                            append(" · 不参与分配")
+                            append(" · 均衡策略中不参与")
                         } else {
                             append(" · 权重 ")
                             append(member.weight)

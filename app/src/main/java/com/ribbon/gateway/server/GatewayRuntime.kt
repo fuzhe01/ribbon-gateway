@@ -46,6 +46,9 @@ class GatewayRuntime {
     private val todayTokensCounter = java.util.concurrent.atomic.AtomicLong(0L)
     private val todayRequestsCounter = java.util.concurrent.atomic.AtomicInteger(0)
 
+    /** 单调请求号分配器，供 RequestRecord.requestId。 */
+    private val requestSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
     val totalRequests: Int get() = totalRequestsCounter.get()
     /** 成功请求累计（进程生命周期内，不受记录窗口上限影响）。 */
     val successRequests: Int get() = successRequestsCounter.get()
@@ -195,6 +198,8 @@ class GatewayRuntime {
 
     /** 记录一次请求完成。 */
     fun recordRequest(rec: RequestRecord) {
+        // 单调请求号：列表 key 只用它，不随 GC/内容变化
+        val r = if (rec.requestId == 0L) rec.copy(requestId = requestSeq.incrementAndGet()) else rec
         // 跨天重置今日计数器（双检锁，只重置一次）
         val today = dayKey()
         if (todayKey != today) {
@@ -208,18 +213,18 @@ class GatewayRuntime {
         }
         totalRequestsCounter.incrementAndGet()
         // 中止/本地未完成/熔断跳过/上游限流不是故障，不计入成功与失败
-        val counted = !rec.aborted && !rec.localIncomplete && !rec.breakerSkipped && !rec.rateLimited
+        val counted = !r.aborted && !r.localIncomplete && !r.breakerSkipped && !r.rateLimited
         if (counted) {
-            if (rec.ok) successRequestsCounter.incrementAndGet()
+            if (r.ok) successRequestsCounter.incrementAndGet()
             else failedRequestsCounter.incrementAndGet()
         }
-        totalTokensCounter.addAndGet(rec.totalTokens)
-        inTokensCounter.addAndGet(rec.promptTokens)
-        outTokensCounter.addAndGet(rec.completionTokens)
-        cachedTokensCounter.addAndGet(rec.cachedTokens)
+        totalTokensCounter.addAndGet(r.totalTokens)
+        inTokensCounter.addAndGet(r.promptTokens)
+        outTokensCounter.addAndGet(r.completionTokens)
+        cachedTokensCounter.addAndGet(r.cachedTokens)
         todayRequestsCounter.incrementAndGet()
-        todayTokensCounter.addAndGet(rec.totalTokens)
-        if (rec.ok) records.addFirst(rec) else failedRecords.addFirst(rec)
+        todayTokensCounter.addAndGet(r.totalTokens)
+        if (r.ok) records.addFirst(r) else failedRecords.addFirst(r)
         // 限长：只保留最近 200 条
         while (records.size > 200) records.pollLast()
         while (failedRecords.size > 200) failedRecords.pollLast()
@@ -263,6 +268,9 @@ data class RequestRecord(
     val elapsedMs: Long,
     val atMs: Long = TimeSource.millis(),
     val error: String = "",
+
+    /** 单调请求号，由 GatewayRuntime.recordRequest 分配；0 = 未分配。 */
+    val requestId: Long = 0L,
 
     // ── 请求标识 ────────────────────────────────────────────────────
     /** 实际使用的账号 key（provider/uid）。 */

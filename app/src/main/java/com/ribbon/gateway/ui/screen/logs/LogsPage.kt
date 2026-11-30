@@ -118,14 +118,15 @@ class LogsPage : WbPage {
             mutableStateOf(Collections.newSetFromMap(IdentityHashMap<RequestRecord, Boolean>()))
         }
 
-        // 快照版本 = 累计请求数与两条环形缓冲、日志条数的组合；没变就跳过重建
+        // 快照版本 = 累计请求数 + 两条环形缓冲条数 + RLog 单调修订号；没变就跳过重建。
+        // 修订号在日志满 500 后仍递增，避免条数封顶导致列表停止刷新。
         var snapVersion by remember(showRaw, filter, level) { mutableStateOf(-1L) }
         LaunchedEffect(showRaw, filter, level, showTick) {
             while (true) {
                 if (visible && !showStats) {
                     val version = GatewayService.totalRequests * 1_000_003L +
                         (GatewayService.records.size + GatewayService.failedRecords.size) * 31L +
-                        GatewayService.logs.size
+                        com.ribbon.gateway.core.RLog.revision
                     if (version != snapVersion) {
                         snapVersion = version
                         snap = readSnapshot(ctx, store, showRaw, filter, level)
@@ -626,11 +627,8 @@ private fun RequestList(
                 )
             }
         } else {
-            // key 用时间戳+账号+模型组合：identityHashCode 在 GC 后可能撞值导致 LazyColumn 崩溃
-            items(
-                items = records,
-                key = { it.atMs.toString() + "/" + it.accountKey + "/" + it.model },
-            ) { rec ->
+            // key 用单调请求号：GatewayRuntime.recordRequest 分配，进程内唯一且稳定
+            items(items = records, key = { it.requestId }) { rec ->
                 RequestRow(
                     tokens = tokens,
                     rec = rec,

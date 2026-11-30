@@ -938,6 +938,8 @@ class GatewayServer(
         val prefs = com.ribbon.gateway.data.StrategyPrefs
         // 上游给了重置时间就按它冷却（不超过本地上限），没给用本地默认
         val raMs = retryAfterSec * 1000L
+        // Trae 模型后缀是请求侧别名，冷却键统一用上游基础模型名
+        val healthModel = if (account.provider == "trae") model.substringBefore("__") else model
         pool.update(account.provider, account.uid) { latest ->
             when (kind) {
                 ErrorKind.AuthInvalid -> latest.copy(
@@ -952,7 +954,7 @@ class GatewayServer(
                 // 单模型限流只冷却该模型
                 ErrorKind.ModelRateLimited -> latest.copy(
                     modelCooldown = latest.modelCooldown +
-                        (model to (now + (if (raMs > 0) raMs else prefs.modelCooldownMs))
+                        (healthModel to (now + (if (raMs > 0) raMs else prefs.modelCooldownMs))
                             .coerceAtMost(now + prefs.modelCooldownCapMs)),
                     lastErrorKind = kind.name, lastErrorMsg = reason,
                 )
@@ -962,7 +964,14 @@ class GatewayServer(
                         .coerceAtMost(now + prefs.accountCooldownCapMs),
                     lastErrorKind = kind.name, lastErrorMsg = reason,
                 )
-                // 其余（含 PolicyBlocked/ModelGone/ParamError）只记错误，不动账号状态
+                // 策略拦截标风控，沿用限流冷却时长，到期自动解除
+                ErrorKind.PolicyBlocked -> latest.copy(
+                    riskFlagged = true,
+                    riskClearAt = (now + prefs.rateLimitCooldownMs)
+                        .coerceAtMost(now + prefs.accountCooldownCapMs),
+                    lastErrorKind = kind.name, lastErrorMsg = reason,
+                )
+                // 其余（含 ModelGone/ParamError）只记错误，不动账号状态
                 else -> latest.copy(lastErrorKind = kind.name, lastErrorMsg = reason)
             }
         }

@@ -72,8 +72,10 @@ object DailyLogStore {
         return String.format(java.util.Locale.US, "%.1f %s", v, units[i])
     }
 
-    /** 清空小时桶与失败原因明细，保留按天汇总；落盘成功才返回 true。 */
+    /** 清空小时桶与失败原因明细，保留按天汇总。先落盘成功再清内存，失败不清。 */
     fun cleanDetail(): Boolean {
+        // 当前内存数据先成功落盘，失败直接中止（内存不动）
+        if (!flush()) return false
         synchronized(lock) {
             hourBuckets.clear()
             hourOkBuckets.clear()
@@ -85,9 +87,8 @@ object DailyLogStore {
             changeVersion++
             dirty = true
         }
-        flush()
-        val f = synchronized(lock) { file } ?: return false
-        return f.exists()
+        // 把清空后的状态落盘；失败时内存已清但汇总仍在，下轮写盘会补上
+        return flush()
     }
 
     fun attach(dir: File) {
@@ -174,13 +175,13 @@ object DailyLogStore {
         },
     )
 
-    /** 快照序列化并原子落盘；成功后才推进节流时间与清脏。 */
-    private fun writeSnapshot(snap: Snapshot) {
-        val f = snap.file ?: return
+    /** 快照序列化并原子落盘；返回是否成功。旧快照被更新版本替代视为成功。 */
+    private fun writeSnapshot(snap: Snapshot): Boolean {
+        val f = snap.file ?: return false
         var success = false
         synchronized(ioLock) {
-            // 手动 flush 可能已写入更新版本，旧快照直接丢弃
-            if (snap.version < lastWrittenVersion) return
+            // 手动 flush 可能已写入更新版本，旧快照直接丢弃（更新的已在盘上）
+            if (snap.version < lastWrittenVersion) return true
             runCatching {
                 val o = JSONObject()
                 snap.days.forEach { (k, v) -> o.put(k, v.toJson()) }
@@ -234,20 +235,29 @@ object DailyLogStore {
                 if (changeVersion == snap.version) dirty = false
             }
         }
+        return success
     }
 
-    /** 到节流时点后排一次异步落盘；写期间有新请求则再排一轮。 */
+    /** 到节流时点后排一次异步落盘；执行前清请求标记，写后仅当有更新且仍脏时再排一轮。 */
     private fun schedulePersist() {
         persistRequested.set(true)
         if (!persistScheduled.compareAndSet(false, true)) return
         try {
             persistExecutor.execute {
+                var writtenVersion: Long? = null
                 try {
+                    // 执行前清标记：本轮写入覆盖此前所有请求
+                    persistRequested.set(false)
                     val snap = synchronized(lock) { snapshotLocked() }
+                    writtenVersion = snap.version
                     writeSnapshot(snap)
                 } finally {
                     persistScheduled.set(false)
-                    if (persistRequested.getAndSet(false)) schedulePersist()
+                    // 仅在写期间有新计数且仍脏时才补排；写失败不空转自排队
+                    val again = synchronized(lock) {
+                        dirty && writtenVersion != null && changeVersion > writtenVersion
+                    }
+                    if (again || persistRequested.get()) schedulePersist()
                 }
             }
         } catch (t: Throwable) {
@@ -330,10 +340,10 @@ object DailyLogStore {
         }
     }
 
-    /** 立即把当前快照写盘；与异步写串行，进程退出/服务停止前调用。 */
-    fun flush() {
+    /** 立即把当前快照写盘；与异步写串行。返回是否真实写成功。 */
+    fun flush(): Boolean {
         val snap = synchronized(lock) { snapshotLocked() }
-        writeSnapshot(snap)
+        return writeSnapshot(snap)
     }
 
     private fun hourOf(ms: Long): Int {

@@ -130,13 +130,14 @@ object GatewayService {
             ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WIFI_LOCK, false))
     }
 
-    /** 写偏好并获取/释放 PARTIAL_WAKE_LOCK（熄屏后 CPU 保持运行）。 */
+    /** 写偏好并按运行态获取/释放 PARTIAL_WAKE_LOCK；网关未运行只存偏好，start 时再获取。 */
     @Synchronized
     fun applyWakeLockSetting(context: Context, enabled: Boolean) {
         val ctx = context.applicationContext
         com.ribbon.gateway.data.KeepAlivePrefs.setBool(
             ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WAKELOCK, enabled)
-        if (enabled) {
+        val active = isRunning || isStarting
+        if (enabled && active) {
             if (wakeLock == null) {
                 runCatching {
                     val pm = ctx.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
@@ -154,13 +155,14 @@ object GatewayService {
         }
     }
 
-    /** 写偏好并获取/释放高性能 WiFi 锁（熄屏后 WiFi 不休眠）。 */
+    /** 写偏好并按运行态获取/释放高性能 WiFi 锁；网关未运行只存偏好，start 时再获取。 */
     @Synchronized
     fun applyWifiLockSetting(context: Context, enabled: Boolean) {
         val ctx = context.applicationContext
         com.ribbon.gateway.data.KeepAlivePrefs.setBool(
             ctx, com.ribbon.gateway.data.KeepAlivePrefs.KEY_WIFI_LOCK, enabled)
-        if (enabled) {
+        val active = isRunning || isStarting
+        if (enabled && active) {
             if (wifiLock == null) {
                 runCatching {
                     val wm = ctx.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager

@@ -48,7 +48,12 @@ class MainActivity : ComponentActivity() {
                                 scope.launch { pagerState.animateScrollToPage(1) }
                             },
                             onOpenAccount = { uid ->
-                                pendingAccount = uid
+                                // 写入时解析 provider：不同渠道可能共享同一 uid，
+                                // ChannelsPage 按 provider/uid 复合键精确定位
+                                val acc = com.ribbon.gateway.store.AccountStore
+                                    .get(this@MainActivity).snapshot()
+                                    .firstOrNull { it.uid == uid }
+                                pendingAccount = (acc?.provider ?: "") + "/" + uid
                                 scope.launch { pagerState.animateScrollToPage(1) }
                             },
                         )),
@@ -64,7 +69,12 @@ class MainActivity : ComponentActivity() {
                 WbAppRoot(
                     tabs = pages,
                     pagerState = pagerState,
-                    wallpaper = { com.ribbon.gateway.ui.core.WbDefaultWallpaper() },
+                    wallpaper = {
+                        // 浅色主题用提亮版壁纸；该 lambda 在 WbTheme 内执行，能读到当前 isDark
+                        com.ribbon.gateway.ui.core.WbDefaultWallpaper(
+                            light = !com.ribbon.gateway.ui.core.WbTheme.colors.isDark,
+                        )
+                    },
                 )
             }
         }

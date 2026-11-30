@@ -78,6 +78,7 @@ class ChannelsPage(
         val store = remember { AccountStore.get(context) }
 
         var openChannel by remember { mutableStateOf<String?>(null) }
+        // 账号定位键是 provider/uid 复合键：不同渠道可能共享同一 uid
         var openAccount by remember { mutableStateOf<String?>(null) }
         var openRouting by remember { mutableStateOf(false) }
         var openRenewalLog by remember { mutableStateOf<String?>(null) }
@@ -85,9 +86,8 @@ class ChannelsPage(
         val routingPage = remember { RoutingGroupsPage() }
         val rev = revision
 
-        // 消费外部一次性注入信号：把 uid 写进内部权威 openAccount，然后立刻清空上游 pending。
-        // key=provider 读到的当前 uid：信号从 null→uid 时触发一次；消费后上游置 null，
-        // 本 Effect 以 null 重跑走 if 外，不会重复打开。同一 uid 再次注入也会重新触发。
+        // 消费外部一次性注入信号：信号是 provider/uid 复合键，直接写入内部权威 openAccount，
+        // 消费后立刻清空上游 pending。同一键再次注入也会重新触发。
         val pendingUid = pendingAccountProvider()
         LaunchedEffect(pendingUid) {
             if (!pendingUid.isNullOrEmpty()) {
@@ -127,7 +127,8 @@ class ChannelsPage(
         when {
             openAccount != null -> AccountDetailScreen(
                 store = store,
-                uid = openAccount!!,
+                provider = openAccount!!.substringBefore('/'),
+                uid = openAccount!!.substringAfter('/'),
                 revision = rev,
                 onBack = { openAccount = null },
                 onChanged = { revision++ },
@@ -151,7 +152,8 @@ class ChannelsPage(
                 revision = rev,
                 active = visible,
                 onBack = { openChannel = null },
-                onOpenAccount = { openAccount = it },
+                // 详情页所在渠道即 provider，拼成复合键再打开账号
+                onOpenAccount = { uid -> openAccount = openChannel!! + "/" + uid },
                 onOpenAutomation = { openAutomation = it },
                 onOpenLoginTasks = { openAutomation = "raccoon" },
                 onOpenLoomyRedeem = { openAutomation = "loomy" },
@@ -181,7 +183,8 @@ private const val CHECKIN_UI_TIMEOUT_MS = 90_000L
 
 @Composable
 private fun RoutingGroupsEntry(onOpen: () -> Unit, revision: Int = 0) {
-    val groups = remember(revision) { RoutingGroups.all() }
+    // 每次组合读最新摘要：从路由组页返回时不再靠 revision 才刷新
+    val groups = RoutingGroups.all()
     val enabled = groups.count { it.enabled }
     WbCard(
         onClick = onOpen,
@@ -233,6 +236,10 @@ private fun ChannelListScreen(
     val context = LocalContext.current
     val now = rememberNow(active = active)
     var accounts by remember(revision) { mutableStateOf(store.snapshot()) }
+    // 可见期间按现有时间 tick 重取后台账号状态（续期、限流、健康写回）
+    LaunchedEffect(active, now) {
+        if (active) accounts = store.snapshot()
+    }
     var importResult by remember { mutableStateOf<String?>(null) }
     var importTitle by remember { mutableStateOf("导入完成") }
     var loginChannel by remember { mutableStateOf<Channel?>(null) }

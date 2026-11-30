@@ -46,6 +46,12 @@ object RLog {
     private var out: java.io.BufferedWriter? = null
     private var bytesWritten = 0L
 
+    /** 单调修订号：缓冲满 500 后条数不再变化，界面靠它感知新日志与清空。 */
+    private val revisionCounter = java.util.concurrent.atomic.AtomicLong(0L)
+
+    /** 日志修订号，每次写入或清空递增。 */
+    val revision: Long get() = revisionCounter.get()
+
     /**
      * 初始化文件输出。
      *
@@ -96,7 +102,10 @@ object RLog {
     fun snapshot(): List<Entry> = memory.toList()
 
     /** 清空内存里的记录。文件不动 —— 用户点「清空」是清界面，不是删排障证据。 */
-    fun clearMemory() = memory.clear()
+    fun clearMemory() {
+        memory.clear()
+        revisionCounter.incrementAndGet()
+    }
 
     private fun write(level: Level, tag: String, msg: String) {
         val now = TimeSource.millis()
@@ -104,6 +113,7 @@ object RLog {
         val entry = Entry(now, level, tag, msg)
         memory.addFirst(entry)
         while (memory.size > MAX_MEMORY) memory.pollLast()
+        revisionCounter.incrementAndGet()
 
         // logcat 的 tag 与界面一致，方便在两边搜索同一串内容。
         val plain = "[$tag] $msg"

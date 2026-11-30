@@ -339,18 +339,20 @@ object WbTheme {
             val window = (view.context as? android.app.Activity)?.window
             if (window != null) {
                 runCatching {
+                    // 浅色主题状态栏/导航栏用深色图标；深色主题清除 light appearance 用浅色图标
+                    val lightMask = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                     if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                         val c = window.insetsController
-                        c?.setSystemBarsAppearance(
-                            0,
-                            android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-                                    android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+                        c?.setSystemBarsAppearance(if (darkTheme) 0 else lightMask, lightMask)
                     } else {
                         @Suppress("DEPRECATION")
+                        val flags = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                            android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                        @Suppress("DEPRECATION")
                         window.decorView.systemUiVisibility =
-                            window.decorView.systemUiVisibility and
-                                    android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and
-                                    android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                            if (darkTheme) window.decorView.systemUiVisibility and flags.inv()
+                            else window.decorView.systemUiVisibility or flags
                     }
                 }
             }

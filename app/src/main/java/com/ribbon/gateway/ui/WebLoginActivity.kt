@@ -136,9 +136,31 @@ class WebLoginActivity : android.app.Activity() {
             validator: ((String) -> Boolean)? = null,
             onCaptured: (String?) -> Unit
         ) {
+            // cookie 登录与 OAuth 共用单飞锁：已有未完成的授权页时拒绝第二个，避免回调错投
+            synchronized(resultClaimed) {
+                if (!resultClaimed.compareAndSet(false, true)) {
+                    val holder = current
+                    val holderDead = holder == null || holder.isFinishing || holder.isDestroyed
+                    if (!holderDead) {
+                        android.os.Handler(android.os.Looper.getMainLooper()).post {
+                            runCatching {
+                                android.widget.Toast.makeText(
+                                    host.applicationContext,
+                                    "已有一个登录在进行中，请先完成或关闭那个授权页",
+                                    android.widget.Toast.LENGTH_LONG).show()
+                            }
+                        }
+                        onCaptured(null)
+                        return
+                    }
+                    pendingResult = null
+                    clearEvidenceValidators()
+                    resultClaimed.set(true)
+                }
+                setPendingCaptured(onCaptured, validator)
+            }
             // cookie 域留空时按渠道表补，调用方只传渠道 id 也能落到正确域上
             val domain = cookieDomain.ifBlank { CookieCredential.cookieDomainOf(channelId) }
-            setPendingCaptured(onCaptured, validator)
             val intent = Intent(host, WebLoginActivity::class.java)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_TITLE, title)
@@ -151,7 +173,8 @@ class WebLoginActivity : android.app.Activity() {
                 intent.putExtra(EXTRA_DESKTOP_UA, true)
                 intent.putExtra(EXTRA_SKIP_ENV_INJECT, true)
             }
-            host.startActivity(intent)
+            runCatching { host.startActivity(intent) }
+                .onFailure { deliverCaptured(null) }
         }
 
         private const val EXTRA_URL_CRED_KEYS = "dsh.url_cred_keys"
@@ -161,6 +184,8 @@ class WebLoginActivity : android.app.Activity() {
             val cb = pendingCaptured
             pendingCaptured = null
             cookieValidator = null
+            // 释放单飞锁，允许下一次登录
+            resultClaimed.set(false)
             cb?.invoke(body)
         }
 

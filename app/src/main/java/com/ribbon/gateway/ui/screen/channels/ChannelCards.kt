@@ -178,7 +178,8 @@ internal fun ChannelCard(
             }
             // 熔断标识：熔断器按账号计（key = provider/uid），
             // 渠道卡聚合本渠道所有账号的 OPEN/HALF_OPEN 状态。
-            val breakerOpen = remember(channel.id, stats.total) {
+            val now = com.ribbon.gateway.core.TimeSource.millis()
+            val breakerOpen = remember(channel.id, stats.total, now) {
                 com.ribbon.gateway.data.Breakers.default.snapshot().any { (k, st, _) ->
                     st != com.ribbon.gateway.data.BreakerState.CLOSED &&
                         k.startsWith(channel.id + "/")
@@ -279,6 +280,11 @@ internal fun statusOf(acc: Account, now: Long): StatusView = when {
         ChTone.BAD,
     )
     isCredentialDead(acc, now) -> StatusView("凭据失效", ChTone.BAD)
+    // AT 过期但 RT 仍有效：等续期换新，不按正常账号展示
+    acc.expiresAtMs > 0 && now >= acc.expiresAtMs &&
+        acc.refreshToken.isNotEmpty() &&
+        (acc.refreshExpiresAtMs <= 0 || now < acc.refreshExpiresAtMs) ->
+        StatusView("已过期·待续期", ChTone.WARN)
     isCredentialExpired(acc, now) -> StatusView("凭据已过期", ChTone.WARN)
     now < acc.rateLimitedUntilMs -> StatusView(
         "冷却 " + chRemain(acc.rateLimitedUntilMs - now) + " · " + chClock(acc.rateLimitedUntilMs),

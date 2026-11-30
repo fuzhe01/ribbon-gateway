@@ -26,32 +26,30 @@ object RoutingGroups {
         all().firstOrNull { it.id == idOrName || it.name == idOrName }
 
     /**
-     * 新建或更新。
-     *
-     * @return 是否成功（store 未 attach 时返回 false）
+     * 新建或更新。返回是否落盘成功；失败时 store 已回滚内存，缓存不失效。
      */
     fun upsert(ctx: android.content.Context, group: com.ribbon.gateway.store.RoutingGroup): Boolean {
         val s = store ?: return false
-        s.put(group)
-        afterChange(ctx)
-        return true
+        val ok = s.put(group)
+        if (ok) afterChange(ctx)
+        return ok
     }
 
-    /** 删除。 */
+    /** 删除。返回是否落盘成功。 */
     fun remove(ctx: android.content.Context, id: String): Boolean {
         val s = store ?: return false
-        s.remove(id)
-        afterChange(ctx)
-        return true
+        val ok = s.remove(id)
+        if (ok) afterChange(ctx)
+        return ok
     }
 
-    /** 启用/停用。 */
+    /** 启用/停用。返回是否落盘成功。 */
     fun setEnabled(ctx: android.content.Context, id: String, enabled: Boolean): Boolean {
         val s = store ?: return false
         val cur = s.all().firstOrNull { it.id == id } ?: return false
-        s.put(cur.copy(enabled = enabled))
-        afterChange(ctx)
-        return true
+        val ok = s.put(cur.copy(enabled = enabled))
+        if (ok) afterChange(ctx)
+        return ok
     }
 
     /**
