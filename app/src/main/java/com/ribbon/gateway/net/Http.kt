@@ -14,11 +14,13 @@ object Http {
     val client: OkHttpClient = OkHttpClient.Builder()
         // 连接 15 秒：上游服务端可能冷启动，太短会误判为不可达
         .connectTimeout(15, TimeUnit.SECONDS)
-        // 读超时 60 秒：长对话生成可能慢，但不能无限等
-        .readTimeout(60, TimeUnit.SECONDS)
+        // 读超时 25 秒：流式上游首帧通常 10 秒内回；不回就换号，别单号烧满 60 秒
+        .readTimeout(25, TimeUnit.SECONDS)
         // 写超时 120 秒：500K 上下文请求体约 2MB，慢网络上传需要时间
         .writeTimeout(120, TimeUnit.SECONDS)
         // 调用超时 0 = 不限。流式响应的读超时单独控制
         .callTimeout(0, TimeUnit.MILLISECONDS)
+        // 失败重连：连接抖动时 OkHttp 内部先重试一次，减少无谓换号
+        .retryOnConnectionFailure(true)
         .build()
 }
