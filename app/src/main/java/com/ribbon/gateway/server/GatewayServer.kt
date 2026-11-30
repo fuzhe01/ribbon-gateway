@@ -339,6 +339,7 @@ class GatewayServer(
                         strategy = effectiveStrategy,
                         groupKey = resolution.group?.id.orEmpty(),
                         group = resolution.group,
+                        requestedModel = resolution.model,
                     ) ?: break
                     attempts++
                     tried.add(account.provider + "/" + account.uid)

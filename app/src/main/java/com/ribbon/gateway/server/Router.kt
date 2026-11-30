@@ -124,6 +124,7 @@ class Router(
         strategy: com.ribbon.gateway.store.RoutingGroup.Strategy? = null,
         groupKey: String = "",
         group: com.ribbon.gateway.store.RoutingGroup? = null,
+        requestedModel: String = "",
     ): Account? {
         if (candidates.isEmpty()) return null
 
@@ -139,6 +140,29 @@ class Router(
                 }
             }
             if (filtered.isNotEmpty()) alive = filtered
+        }
+        // 目标模型全部处于冷却中的号直接剔除：选中它们只会空转一次再换号。
+        // 全池都冷却时保留原列表，让上游返回真实错误而不是本地无候选。
+        if (alive.size > 1) {
+            val nowMs = com.ribbon.gateway.core.TimeSource.millis()
+            fun hasLiveModel(acc: Account): Boolean {
+                val targets = when {
+                    group != null -> group.members.filter { m ->
+                        m.provider == acc.provider && m.weight > 0 &&
+                            acc.knownModels.any { it.equals(m.model, ignoreCase = true) }
+                    }.map { it.model }
+                    requestedModel.isNotEmpty() -> listOf(requestedModel)
+                    else -> acc.knownModels
+                }
+                if (targets.isEmpty()) return true
+                return targets.any { m ->
+                    acc.modelCooldown.entries.none {
+                        it.key.equals(m, ignoreCase = true) && it.value > nowMs
+                    }
+                }
+            }
+            val live = alive.filter { hasLiveModel(it) }
+            if (live.isNotEmpty()) alive = live
         }
         if (alive.isEmpty()) return null
 
