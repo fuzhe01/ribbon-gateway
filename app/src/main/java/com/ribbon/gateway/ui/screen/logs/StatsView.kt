@@ -172,15 +172,14 @@ private fun RangeBar(tokens: LogTokens, range: Int, onRange: (Int) -> Unit) {
         // 滑动高亮块：液态玻璃材质，跟随 pos 在四个槽位间移动
         com.ribbon.gateway.ui.core.components.GlassSurface(
             backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
-            shape = RoundedCornerShape(tokens.radiusPill),
+            shape = com.ribbon.gateway.ui.core.WbShapes.continuous(tokens.radiusPill),
             radius = tokens.radiusPill,
             modifier = Modifier
                 .offset(x = slotW * pos)
                 .width(slotW)
                 .height(pillH),
             darken = 0.62f,
-            refract = 14.dp,
-            ringA = 0.7f,
+            refract = 8.dp,
         ) {}
         Row(Modifier.fillMaxWidth()) {
             for ((i, pair) in choices.withIndex()) {
