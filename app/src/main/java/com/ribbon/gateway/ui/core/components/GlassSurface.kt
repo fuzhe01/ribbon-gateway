@@ -25,7 +25,7 @@ import com.kyant.backdrop.shadow.Shadow
  * G1 暗透折射液态玻璃材质。
  *
  * 背景：通过 [backdrop] 采样下层壁纸（独立 GraphicsLayer，由 LocalGlassBackdrop 提供）。
- * 着色：整体压暗 [darken]；边缘 [edgeW] 内按圆角矩形 SDF 内距向外折射，
+ * 着色：整体保留 [brightness] 比例的亮度；边缘 [edgeW] 内按圆角矩形 SDF 内距向外折射，
  * 位移 = t² × [refract]，t = 1 − 内距/edgeW，方向为卡片中心指向像素；
  * 最外 [ringW] 叠加菲涅尔亮环 [ringA]。无模糊、无白色描边。
  *
@@ -34,6 +34,7 @@ import com.kyant.backdrop.shadow.Shadow
  * @param backdrop 壁纸背景层；null 走降级
  * @param shape 裁剪形状
  * @param radius 圆角半径，与 shape 一致
+ * @param brightness 保留亮度比例（0.78 即压暗 22%），降级填充 alpha = 1 − brightness
  */
 @Composable
 internal fun GlassSurface(
@@ -41,7 +42,7 @@ internal fun GlassSurface(
     shape: Shape,
     radius: Dp,
     modifier: Modifier = Modifier,
-    darken: Float = 0.78f,
+    brightness: Float = 0.78f,
     edgeW: Dp = 11.dp,
     refract: Dp = 19.dp,
     ringW: Dp = 0.7.dp,
@@ -79,7 +80,7 @@ internal fun GlassSurface(
                                 setFloatUniform("edgeW", ePx)
                                 setFloatUniform("refract", fPx)
                                 setFloatUniform("ringW", gPx)
-                                setFloatUniform("darken", darken)
+                                setFloatUniform("brightness", brightness)
                                 setFloatUniform("ringA", ringA)
                             }
                         }
@@ -93,8 +94,8 @@ internal fun GlassSurface(
         ) { content() }
     } else {
         // 降级：低不透明度压暗层，壁纸直接透出；1dp 低透明度内发光边
-        val fill = Color(0f, 0f, 0f, (1f - darken).coerceIn(0f, 1f))
-        val glow = Color.White.copy(alpha = 0.07f)
+        val fill = Color(0f, 0f, 0f, (1f - brightness).coerceIn(0f, 1f))
+        val glow = com.ribbon.gateway.ui.core.WbTheme.colors.cardGloss
         Box(
             modifier
                 .clip(shape)
@@ -115,7 +116,7 @@ private fun Modifier.innerGlow(shape: Shape, color: Color): Modifier =
         }
     }
 
-/** G1 着色器：圆角矩形 SDF 内距 → t² 边缘折射 + 整体压暗 + 菲涅尔亮环。 */
+/** G1 着色器：圆角矩形 SDF 内距 → t² 边缘折射 + 整体保留亮度 + 菲涅尔亮环。 */
 private const val G1_AGSL = """
 uniform shader content;
 uniform float2 resolution;
@@ -124,7 +125,7 @@ uniform float radius;
 uniform float edgeW;
 uniform float refract;
 uniform float ringW;
-uniform float darken;
+uniform float brightness;
 uniform float ringA;
 
 float sdRoundRect(float2 p, float2 halfSize, float r) {
@@ -141,7 +142,7 @@ half4 main(float2 coord) {
     float push = t * t * refract;
     float2 n = p / max(length(p), 0.0001);
     half4 c = content.eval(coord + n * push);
-    float3 rgb = c.rgb * darken;
+    float3 rgb = c.rgb * brightness;
     float k = max(0.0, 1.0 - dist / ringW) * ringA;
     rgb = rgb + (float3(1.0, 1.0, 1.0) - rgb) * k;
     return half4(rgb, 1.0);

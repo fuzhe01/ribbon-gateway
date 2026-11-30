@@ -55,11 +55,23 @@ class Forwarder {
         }
     }
 
+    /** 错误分类 → 对外 HTTP 码：载荷里没有原始状态码时按分类反推。 */
+    private fun httpCodeOf(kind: com.ribbon.gateway.channel.ErrorKind): Int = when (kind) {
+        com.ribbon.gateway.channel.ErrorKind.AuthInvalid -> 401
+        com.ribbon.gateway.channel.ErrorKind.RateLimited,
+        com.ribbon.gateway.channel.ErrorKind.ModelRateLimited,
+        com.ribbon.gateway.channel.ErrorKind.Queued -> 429
+        com.ribbon.gateway.channel.ErrorKind.Quota -> 402
+        com.ribbon.gateway.channel.ErrorKind.PolicyBlocked -> 403
+        else -> 502
+    }
+
     /**
      * 判定一帧/一段 JSON 是否错误载荷：error 对象、非空 error_code、
-     * 或无 choices 时的非 0 数字 code。返回 (kind, message)，非错误返回 null。
+     * 或无 choices 时的非 0 数字 code。返回 (kind, message, httpCode)，非错误返回 null。
+     * httpCode 优先取载荷自带的 4xx/5xx 状态码，否则按分类反推。
      */
-    private fun errorPayloadOf(o: JSONObject, raw: String): Pair<com.ribbon.gateway.channel.ErrorKind, String>? {
+    private fun errorPayloadOf(o: JSONObject, raw: String): Triple<com.ribbon.gateway.channel.ErrorKind, String, Int>? {
         val errObj = o.optJSONObject("error")
         val errorCode = o.optString("error_code").takeIf { it.isNotEmpty() && it != "null" }
         val bizCode = if (!o.has("choices") && o.has("code")) {
@@ -76,7 +88,14 @@ class Forwarder {
             ?: o.optString("message").takeIf { it.isNotEmpty() }
             ?: o.optString("msg").takeIf { it.isNotEmpty() }
             ?: "上游返回错误"
-        return kind to msg
+        val embedded = listOfNotNull(
+            bizCode,
+            (errObj?.opt("code") as? Number)?.toInt(),
+            errObj?.optString("code")?.trim()?.toIntOrNull(),
+            (o.opt("status") as? Number)?.toInt(),
+            (o.opt("status_code") as? Number)?.toInt(),
+        ).firstOrNull { it in 400..599 }
+        return Triple(kind, msg, embedded ?: httpCodeOf(kind))
     }
 
     /**
@@ -108,7 +127,7 @@ class Forwarder {
                     // 200 里夹带错误 JSON（error / error_code / 非 0 code）按失败处理，不当正文转发
                     val errPayload = parsed?.let { errorPayloadOf(it, text) }
                     if (errPayload != null) {
-                        return ForwardOutcome(false, 502, errPayload.first, errPayload.second)
+                        return ForwardOutcome(false, errPayload.third, errPayload.first, errPayload.second)
                     }
                     // 空体或非 JSON：不能当成功正文交给客户端
                     if (parsed == null) {
@@ -164,7 +183,7 @@ class Forwarder {
                                 if (errPayload != null && !headWritten) {
                                     // 错误先到且未写头：按失败返回，调用方换号
                                     return ForwardOutcome(
-                                        false, 502, errPayload.first, errPayload.second,
+                                        false, errPayload.third, errPayload.first, errPayload.second,
                                     )
                                 }
                                 if (errPayload != null) {
@@ -273,7 +292,7 @@ class Forwarder {
                 // 此时还没写客户端，可以换号重试
                 val errPayload = errorPayloadOf(frame, event.data)
                 if (errPayload != null) {
-                    return ForwardOutcome(false, 502, errPayload.first, errPayload.second)
+                    return ForwardOutcome(false, errPayload.third, errPayload.first, errPayload.second)
                 }
                 if (id.isEmpty()) id = frame.optString("id")
                 frame.optString("model").takeIf { it.isNotEmpty() }?.let { model = it }

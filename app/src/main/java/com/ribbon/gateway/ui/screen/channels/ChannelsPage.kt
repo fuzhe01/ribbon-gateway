@@ -1104,7 +1104,12 @@ private fun startCheckin(
             if (!isCurrent()) return@checkinAll
             onAccountsChanged()
             if (s.claimed > 0) {
-                store.fetchAllCredits(onProgress = { _, _ -> }) {
+                // 只刷本渠道本次新领取的号，不动其他账号
+                store.fetchAllCredits(
+                    provider = channelId,
+                    onlyKeys = s.claimedKeys.toSet(),
+                    onProgress = { _, _ -> },
+                ) {
                     if (isCurrent()) onAccountsChanged()
                 }
             }

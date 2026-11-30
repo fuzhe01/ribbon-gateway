@@ -344,7 +344,12 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
         flushToolResults()
 
-        if (systemTexts.isNotEmpty()) out.put("system", systemTexts.joinToString("\n\n"))
+        // system 用块数组形态写入，缓存标记才能打到 system 上
+        if (systemTexts.isNotEmpty()) out.put(
+            "system",
+            JSONArray().put(JSONObject().put("type", "text").put("text",
+                systemTexts.joinToString("\n\n")))
+        )
         out.put("messages", msgs)
         applyCacheControl(out, msgs)
 

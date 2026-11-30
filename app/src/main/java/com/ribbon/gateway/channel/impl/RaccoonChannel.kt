@@ -83,7 +83,8 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     private const val EP_REFRESH = "/api/web/auth/v1/refresh"
 
-    private const val EP_BALANCE = "/api/web/points/v1/balance"
+    /** 网页初始化端点：带 available_points 余额与每日积分发放弹窗。 */
+    private const val EP_SETTING_INFO = "/api/web/office/v3/setting_info"
 
     private const val EP_LOGIN_GRANT = "/api/web/desktop/v1/login/points/grant"
 
@@ -678,25 +679,14 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         JSONObject(json).optString("sub")
     }.getOrDefault("")
 
-    /**
-     * 积分余额。
-     *
-     * 端点：GET /api/web/points/v1/balance
-     * 响应：`{data:{available_points, reward_points, daily_points, topup_points, monthly_points}}`
-     *
-     * 四类积分分开计：奖励 / 每日 / 会员 / 充值。
-     * 服务端只给 total 不给分项时，也要有一个「可用积分」包，否则 UI 空列表。
-     */
-    /** 积分端点 403 退避截止时间。 */
-    @Volatile private var pointsBackoffUntil = 0L
-
+    /** 积分余额：读 setting_info 的 available_points（points/v1/balance 被接入层 403 拦截）。 */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
-        if (System.currentTimeMillis() < pointsBackoffUntil) return@withContext null
-        val url = BASE + EP_BALANCE
+        val headers = webHeaders(account).toMutableMap()
+        headers["Referer"] = "$BASE/work/home"
         try {
             val req = Request.Builder()
-                .url(url)
-                .headers(headers(account).toHeaders())
+                .url(BASE + EP_SETTING_INFO)
+                .headers(headers.toHeaders())
                 .get()
                 .build()
             val resp = Http.client.newCall(req).execute()
@@ -704,42 +694,41 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             val code = resp.code
             resp.close()
             if (code !in 200..299) {
-                // 403 是接入层拒绝：退避 1 分钟，期间不再打这个端点
-                if (code == 403) {
-                    pointsBackoffUntil = System.currentTimeMillis() + 60_000L
-                }
-                RLog.w("Raccoon", "积分查询 HTTP $code ${text.take(120)}")
+                warnCredits("HTTP $code")
                 return@withContext null
             }
             val o = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext null
             // 成功判据：数字 code:0（HTTP 200 不代表业务成功）
             if (o.optInt("code", -1) != 0) {
-                RLog.w("Raccoon", "积分业务码 ${o.opt("code")} ${o.optString("msg").take(80)}")
+                warnCredits("业务码 ${o.opt("code")}")
                 return@withContext null
             }
             val data = o.optJSONObject("data") ?: return@withContext null
+            if (!data.has("available_points")) return@withContext null
             val available = data.optDouble("available_points", -1.0)
-            if (available < 0) return@withContext null
-
-            val packages = mutableListOf<CreditPackage>()
-            listOf(
-                "奖励积分" to data.optDouble("reward_points", -1.0),
-                "每日积分" to data.optDouble("daily_points", -1.0),
-                "会员积分" to data.optDouble("monthly_points", -1.0),
-                "充值积分" to data.optDouble("topup_points", -1.0),
-            ).forEach { (name, v) ->
-                if (v >= 0 && !(name == "会员积分" && v == 0.0)) {
-                    packages.add(CreditPackage(name, v, v, 0.0, "积分"))
-                }
-            }
-            if (packages.isEmpty()) {
-                packages.add(CreditPackage("可用积分", available, available, 0.0, "积分"))
-            }
-            Credits(total = available, unit = "积分", packages = packages)
+            if (available < 0 || !available.isFinite()) return@withContext null
+            Credits(
+                total = available, unit = "积分",
+                packages = listOf(CreditPackage("可用积分", available, available, 0.0, "积分")),
+            )
         } catch (e: Exception) {
-            RLog.e("Raccoon", "查询积分失败", e)
+            warnCredits(e.javaClass.simpleName)
             null
         }
+    }
+
+    /** 积分查询失败汇总日志：60 秒窗口内最多一条，避免批量查询刷屏。 */
+    @Volatile private var creditsWarnAt = 0L
+    @Volatile private var creditsFailCount = 0
+
+    private fun warnCredits(reason: String) {
+        creditsFailCount++
+        val now = System.currentTimeMillis()
+        if (now - creditsWarnAt < 60_000L) return
+        val n = creditsFailCount
+        creditsFailCount = 0
+        creditsWarnAt = now
+        RLog.w("Raccoon", "积分查询失败 $n 次（最近原因：$reason）")
     }
 
     /**
@@ -761,7 +750,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/142.0.0.0 Safari/537.36"
             headers["Referer"] = "$BASE/work/home"
             val req = Request.Builder()
-                .url(BASE + "/api/web/office/v3/setting_info")
+                .url(BASE + EP_SETTING_INFO)
                 .headers(headers.toHeaders())
                 .get()
                 .build()

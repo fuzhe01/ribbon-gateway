@@ -81,9 +81,9 @@ class GatewayServer(
             return ""
         }
 
-        /** 清空模型缓存。路由组变更后调用。 */
+        /** 模型缓存标过期，触发重拉。路由组变更后调用。 */
         fun invalidateModelsCache() {
-            // 当前 ModelCatalog 无持久缓存，无需清理
+            com.ribbon.gateway.data.ModelCatalog.invalidate()
         }
     }
 
@@ -281,8 +281,12 @@ class GatewayServer(
                     writeJson(out, 400, errorJson("invalid_request", "缺少 model 字段"))
                     return
                 }
-                // 会话标识（用于粘性路由）
-                val sessionKey = headers["x-session-id"].orEmpty()
+                // 会话标识（用于粘性路由）：x-session-id 缺失时退回 body 的 prompt_cache_key / user
+                val sessionKey = headers["x-session-id"].orEmpty().ifEmpty {
+                    (json.opt("prompt_cache_key") as? String).orEmpty().ifEmpty {
+                        (json.opt("user") as? String).orEmpty()
+                    }
+                }
                 val streaming = json.optBoolean("stream", false)
                 // 路由选号
                 val resolution = router.resolve(modelRaw, sessionKey)
@@ -646,6 +650,7 @@ class GatewayServer(
                             ok = outcome.ok,
                             elapsedMs = elapsed,
                             reason = outcome.reason,
+                            errorKind = outcome.errorKind?.name ?: "",
                             tokens = outcome.totalTokens,
                             cachedTokens = outcome.cachedTokens,
                             counted = !outcome.aborted &&

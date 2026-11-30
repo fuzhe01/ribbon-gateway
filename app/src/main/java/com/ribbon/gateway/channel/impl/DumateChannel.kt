@@ -266,16 +266,29 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         return 0L
     }
 
-    /** 取可用的 Bearer：缓存未过期就用缓存。 */
+    /** 账号级换票锁对象：同账号并发只发一次换票请求。 */
+    private val tokenLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    /** 取可用的 Bearer：缓存未过期用缓存；换新票后原子写回账号池。 */
     private fun ensureToken(account: Account, force: Boolean): String? {
-        val now = TimeSource.millis()
         val skew = 5 * 60_000L
-        if (!force && account.accessToken.isNotEmpty() &&
-            account.expiresAtMs - skew > now
-        ) {
-            return account.accessToken
+        fun fresh(a: Account): Boolean =
+            a.accessToken.isNotEmpty() && a.expiresAtMs - skew > TimeSource.millis()
+        if (!force && fresh(account)) return account.accessToken
+        val lock = tokenLocks.computeIfAbsent(account.uid) { Any() }
+        synchronized(lock) {
+            // 双重检查：等锁期间并发请求可能已换好票
+            val pool = com.ribbon.gateway.ui.adapter.UiBridge.pool
+            val latest = pool.get(id, account.uid) ?: account
+            if (!force && fresh(latest)) return latest.accessToken
+            val (token, expiresAt) = fetchToken(latest) ?: return null
+            // 原子读-改-写：只更新 token 与有效期，同值不落盘
+            pool.update(id, account.uid) { acc ->
+                if (acc.accessToken == token && acc.expiresAtMs == expiresAt) acc
+                else acc.copy(accessToken = token, expiresAtMs = expiresAt)
+            }
+            token
         }
-        return fetchToken(account)?.first
     }
 
     // ── 对话 ────────────────────────────────────────────────────────

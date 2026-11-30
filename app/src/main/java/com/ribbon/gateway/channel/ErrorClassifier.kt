@@ -33,6 +33,10 @@ object ErrorClassifier {
         val text = body.lowercase()
         return when {
             "rate limit" in text || "too many requests" in text -> ErrorKind.RateLimited
+            // 并发/限速类 exceeded 是限流，不是额度用尽
+            "concurrency" in text && ("exceeded" in text || "limit" in text) ->
+                ErrorKind.ModelRateLimited
+            "throttl" in text || ("rate" in text && "exceeded" in text) -> ErrorKind.RateLimited
             "quota" in text || "insufficient" in text || "exceeded" in text -> ErrorKind.Quota
             "unauthorized" in text || "invalid token" in text -> ErrorKind.AuthInvalid
             "forbidden" in text || "blocked" in text -> ErrorKind.PolicyBlocked

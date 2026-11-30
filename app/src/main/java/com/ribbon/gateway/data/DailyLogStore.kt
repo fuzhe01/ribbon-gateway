@@ -200,7 +200,7 @@ object DailyLogStore {
     /** 单桶事件序列上限：超出后只累计计数不再存序列。 */
     private const val SEQ_CAP = 4096
 
-    /** 记录一次请求；失败时 reason 入失败原因桶。落盘按 5 秒节流。 */
+    /** 记录一次请求；失败时按错误分类标签入失败原因桶。落盘按 5 秒节流。 */
     fun record(
         provider: String,
         model: String,
@@ -211,6 +211,7 @@ object DailyLogStore {
         cachedTokens: Long = 0L,
         counted: Boolean = true,
         warn: Boolean = false,
+        errorKind: String = "",
     ) {
         val now = TimeSource.millis()
         val day = dayKey(now)
@@ -225,9 +226,11 @@ object DailyLogStore {
                 )
             }
             if (!ok && reason.isNotBlank()) {
+                // 有错误分类用分类标签归一；没有用原文截断，避免上游文案发散撑爆桶
+                val label = errorKind.ifBlank { reason.take(60) }
                 val key = if (cur.failReasons.size >= FAIL_REASON_CAP &&
-                    !cur.failReasons.containsKey(reason)
-                ) "其他" else reason
+                    !cur.failReasons.containsKey(label)
+                ) "其他" else label
                 cur = cur.copy(
                     failReasons = cur.failReasons + (key to ((cur.failReasons[key] ?: 0) + 1))
                 )

@@ -247,7 +247,8 @@ class Router(
             }?.minByOrNull { it.priority }
         return when (strategy) {
             com.ribbon.gateway.store.RoutingGroup.Strategy.ROUND_ROBIN -> {
-                val key = groupKey.ifEmpty { list.joinToString(",") { it.provider } }
+                // 无组共用一个全局计数器，候选集变化不分裂计数
+                val key = groupKey.ifEmpty { "global" }
                 val n = roundRobinCounters
                     .getOrPut(key) { java.util.concurrent.atomic.AtomicLong(0) }
                     .getAndIncrement()

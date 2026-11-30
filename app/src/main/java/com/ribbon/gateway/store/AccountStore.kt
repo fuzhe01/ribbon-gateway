@@ -20,7 +20,7 @@ class AccountStore(
     /** 回调统一投递到主线程，工作线程不直接碰 UI state。 */
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
 
-    /** 签到汇总。 */
+    /** 签到汇总。claimedKeys 是本次新领取账号的 "provider/uid"，供定点刷额度。 */
     data class CheckinSummary(
         val total: Int,
         val claimed: Int,
@@ -28,6 +28,7 @@ class AccountStore(
         val inactive: Int,
         val failed: Int,
         val gainedCredits: Double,
+        val claimedKeys: List<String> = emptyList(),
     )
 
     fun snapshot(): List<Account> = pool.all()
@@ -94,7 +95,10 @@ class AccountStore(
         if (ch == null) {
             // 渠道没有额度接口：落一条失败快照，界面不停在「查询中…」。
             pool.update(acc.provider, acc.uid) {
-                it.copy(creditDetail = CreditSummary(failed = true, atMs = TimeSource.millis()))
+                it.copy(
+                    creditsCheckedAtMs = TimeSource.millis(),
+                    creditDetail = CreditSummary(failed = true, atMs = TimeSource.millis()),
+                )
             }
             return null
         }
@@ -164,23 +168,37 @@ class AccountStore(
         }
     }
 
-    /** 刷新所有账号额度：内部起线程，onProgress(已完成, 总数)，onDone(完成数)。
-     *  跳过 10 分钟内查过的号；同渠道连发间隔 1s 防上游限流。 */
+    /** 刷新额度：内部起线程，onProgress(已完成, 总数)，onDone(完成数)。
+     *  自动路径跳过 10 分钟内查过的号与 30 分钟内失败过的号（失败退避）。
+     *  onlyKeys 非空时只刷这些 "provider/uid" 且不受节流限制（定点刷新）。
+     *  同渠道连发间隔 1s、跨渠道 300ms，防上游限流。 */
     fun fetchAllCredits(
+        provider: String? = null,
+        onlyKeys: Set<String> = emptySet(),
         onProgress: (Int, Int) -> Unit = { _, _ -> },
         onDone: (Int) -> Unit = {},
     ) {
         Thread {
             val now = TimeSource.millis()
-            val accounts = pool.all().filter {
-                it.enabled && !it.authInvalid &&
-                    now - it.creditsCheckedAtMs >= 10 * 60_000L
+            val accounts = pool.all().filter { acc ->
+                if (!acc.enabled || acc.authInvalid) return@filter false
+                if (provider != null && acc.provider != provider) return@filter false
+                if (onlyKeys.isNotEmpty()) {
+                    return@filter (acc.provider + "/" + acc.uid) in onlyKeys
+                }
+                if (now - acc.creditsCheckedAtMs < 10 * 60_000L) return@filter false
+                // 失败退避：失败与成功同记尝试时间，失败号 30 分钟内不自动重查
+                if (acc.creditDetail?.failed == true &&
+                    now - acc.creditsCheckedAtMs < 30 * 60_000L
+                ) return@filter false
+                true
             }
             var done = 0
             var lastProvider = ""
             for (acc in accounts) {
-                if (acc.provider == lastProvider) {
-                    runCatching { Thread.sleep(1000L) }
+                if (lastProvider.isNotEmpty()) {
+                    val gap = if (acc.provider == lastProvider) 1000L else 300L
+                    runCatching { Thread.sleep(gap) }
                 }
                 lastProvider = acc.provider
                 val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
@@ -608,6 +626,7 @@ class AccountStore(
         var failed = 0
         var gained = 0.0
         var done = 0
+        val claimedKeys = mutableListOf<String>()
 
         for (acc in accounts) {
             if (!shouldContinue()) break
@@ -631,6 +650,7 @@ class AccountStore(
                 is com.ribbon.gateway.channel.CheckinResult.Claimed -> {
                     claimed++
                     gained += result.credit
+                    claimedKeys.add(acc.provider + "/" + acc.uid)
                 }
                 com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> already++
                 is com.ribbon.gateway.channel.CheckinResult.NotEligible -> inactive++
@@ -697,6 +717,7 @@ class AccountStore(
             inactive = inactive,
             failed = failed,
             gainedCredits = gained,
+            claimedKeys = claimedKeys,
         )
     }
 

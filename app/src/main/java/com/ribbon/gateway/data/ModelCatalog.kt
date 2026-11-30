@@ -142,6 +142,13 @@ object ModelCatalog {
         }
     }
 
+    /** 全部渠道缓存标过期：旧条目仍可读，isFresh 变 false 触发重拉。 */
+    fun invalidate() {
+        synchronized(lock) {
+            fetchedAt.clear()
+        }
+    }
+
     /** 某渠道已拉到的模型列表：model → Entry，按渠道分组供界面展开。 */
     fun entriesOf(provider: String): Map<String, Entry> = synchronized(lock) {
         entries.filterKeys { it.startsWith("$provider/") }

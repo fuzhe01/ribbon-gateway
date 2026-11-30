@@ -29,6 +29,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -183,7 +184,7 @@ private fun RangeBar(tokens: LogTokens, range: Int, onRange: (Int) -> Unit) {
                 .offset { androidx.compose.ui.unit.IntOffset((slotW.toPx() * pos).roundToInt(), 0) }
                 .width(slotW)
                 .height(pillH),
-            darken = 0.62f,
+            brightness = 0.62f,
             refract = 8.dp,
         ) {}
         Row(Modifier.fillMaxWidth()) {
@@ -496,6 +497,7 @@ private fun TrendCard(
         val seq: List<Int>, val label: String,
     ) {
         val failed: Int get() = (total - ok - warn).coerceAtLeast(0)
+        val sampled: Boolean get() = seq.size >= 4096
 
         // 相邻同色事件合并成段；无序列时按 成功→警告→失败 兜底
         val runs: List<Pair<Int, Int>> = run {
@@ -535,6 +537,10 @@ private fun TrendCard(
     }
 
     val maxTotal = buckets.maxOfOrNull { it.total }?.coerceAtLeast(1) ?: 1
+    // 任一桶事件序列达到 4096 上限即按比例采样，副标题如实标注
+    val sampled = buckets.any { it.sampled }
+    val unitLabel = if (hours != null) "每小时" else "每天"
+    val suffix = if (sampled) "（采样）" else ""
     WbCard(
         modifier = Modifier.padding(horizontal = tokens.pageMargin),
         contentPadding = tokens.cardPadding,
@@ -550,7 +556,7 @@ private fun TrendCard(
                 modifier = Modifier.weight(1f),
             )
             Text(
-                text = if (hours != null) "每小时 · 成功/警告/失败" else "每天 · 成功/警告/失败",
+                text = unitLabel + " · 成功/警告/失败" + suffix,
                 style = TextStyle(fontSize = tokens.textMicro, color = tokens.textTertiary),
             )
         }
@@ -574,6 +580,7 @@ private fun TrendCard(
             val okCol = tokens.ok
             val warnCol = tokens.warn
             val badCol = tokens.bad
+            val tickColor = tokens.textSecondary.toArgb()
             buckets.forEachIndexed { i, b ->
                 val cx = axisW + slot * i + slot / 2f
                 val left = cx - barW / 2f
@@ -623,7 +630,7 @@ private fun TrendCard(
             }
             // 左侧 Y 轴刻度：0 / 中间值 / 最大值，右对齐
             val tickPaint = android.graphics.Paint().apply {
-                color = android.graphics.Color.GRAY
+                color = tickColor
                 textSize = 8.dp.toPx()
                 isAntiAlias = true
                 textAlign = android.graphics.Paint.Align.RIGHT
@@ -638,7 +645,7 @@ private fun TrendCard(
                 "0", tickX, plotH, tickPaint)
             // 底部首尾时间标签
             val paint = android.graphics.Paint().apply {
-                color = android.graphics.Color.GRAY
+                color = tickColor
                 textSize = 9.dp.toPx()
                 isAntiAlias = true
             }
