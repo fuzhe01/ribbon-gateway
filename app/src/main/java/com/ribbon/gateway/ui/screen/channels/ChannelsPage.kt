@@ -261,7 +261,17 @@ private fun ChannelListScreen(
     // pool 传入是为了让「可用 N」与网关真实可达性同口径（isAvailable && isCredentialUsable），
     // 见 ChannelCards.channelStats 的注释。注意 remember 的 key 里要带 store：
     // 账号池状态变化（如续期隔离）时要重算，否则渠道卡数字不更新。
-    val channelStats = remember(accounts, now, store) { channelStats(channels, accounts, now, store.pool) }
+    // 失效渠道数与逐渠道统计同一次计算：一趟遍历收集失效 provider，避免 channels×accounts 笛卡尔扫描。
+    val statsBundle = remember(accounts, now, store) {
+        val stats = channelStats(channels, accounts, now, store.pool)
+        val brokenProviders = HashSet<String>()
+        for (a in accounts) {
+            if (a.riskActive(now) || isCredentialDead(a, now)) brokenProviders += a.provider
+        }
+        stats to brokenProviders.size
+    }
+    val channelStats = statsBundle.first
+    val brokenChannels = statsBundle.second
 
     var exportPickOpen by remember { mutableStateOf(false) }
     var exportScope by remember { mutableIntStateOf(ExportScope.ALL) }
@@ -280,14 +290,6 @@ private fun ChannelListScreen(
             "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。"
         } else {
             "没有符合条件可导出的账号。"
-        }
-    }
-
-    val brokenChannels = remember(accounts, now) {
-        channels.count { ch ->
-            accounts.any {
-                it.provider == ch.id && (it.riskActive(now) || isCredentialDead(it, now))
-            }
         }
     }
 
@@ -364,8 +366,12 @@ private fun ChannelListScreen(
             }
         }
 
-        items(count = channels.size, key = { channels[it].id }) { index ->
-            val ch = channels[index]
+        // 按渠道总积分降序排，积分最多的排最前；同分按注册序稳定
+        val sortedChannels = remember(channels, channelStats) {
+            channels.sortedByDescending { channelStats[it.id]?.creditSum ?: -1.0 }
+        }
+        items(count = sortedChannels.size, key = { sortedChannels[it].id }) { index ->
+            val ch = sortedChannels[index]
             val stats = channelStats.getValue(ch.id)
             val renewalLog: (() -> Unit)? = if (ch.supportsRefresh) {
                 { onOpenRenewalLog(ch.id) }
