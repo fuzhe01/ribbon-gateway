@@ -44,8 +44,58 @@ import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.StLoginDialog
 import com.ribbon.gateway.channel.CreditPackage
 
+@androidx.compose.foundation.ExperimentalFoundationApi
 @Composable
 internal fun AccountDetailScreen(
+    store: AccountStore,
+    provider: String,
+    uid: String,
+    revision: Int,
+    onBack: () -> Unit,
+    onChanged: () -> Unit,
+) {
+    val accounts = remember(revision) {
+        store.snapshot().filter { provider.isEmpty() || it.provider == provider }
+    }
+    val initial = accounts.indexOfFirst {
+        it.uid == uid && (provider.isEmpty() || it.provider == provider)
+    }.coerceAtLeast(0)
+    if (accounts.isEmpty()) {
+        com.ribbon.gateway.ui.core.components.WbEmpty(
+            title = "该账号已不在账号池中",
+            actionText = "返回",
+            onAction = onBack,
+        )
+        return
+    }
+    val pager = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = initial,
+        pageCount = { accounts.size },
+    )
+    // 进入账号时显式定位，避免恢复的旧页码覆盖本次 initial
+    LaunchedEffect(provider, uid) {
+        pager.scrollToPage(initial)
+    }
+    androidx.compose.foundation.pager.HorizontalPager(
+        state = pager,
+        modifier = Modifier.fillMaxSize(),
+        beyondViewportPageCount = 0,
+        key = { index -> accounts[index].provider + "/" + accounts[index].uid },
+    ) { index ->
+        val account = accounts[index]
+        AccountWorkbench(
+            store = store,
+            provider = account.provider,
+            uid = account.uid,
+            revision = revision,
+            onBack = onBack,
+            onChanged = onChanged,
+        )
+    }
+}
+
+@Composable
+private fun AccountWorkbench(
     store: AccountStore,
     provider: String,
     uid: String,
@@ -66,9 +116,19 @@ internal fun AccountDetailScreen(
         it.uid == uid && (provider.isEmpty() || it.provider == provider)
     }
     var modelCount by remember(provider, uid) { mutableStateOf<Int?>(null) }
-    var dialog by remember { mutableStateOf<DetailAction?>(null) }
+    var modelLoading by remember(provider, uid) { mutableStateOf(false) }
+    var modelReload by remember(provider, uid) { androidx.compose.runtime.mutableIntStateOf(0) }
+    var dialog by remember(provider, uid) { mutableStateOf<DetailAction?>(null) }
+    var creditBusy by remember(provider, uid) { mutableStateOf(false) }
+    var creditState by remember(provider, uid) {
+        mutableStateOf<com.ribbon.gateway.ui.core.components.WbRefreshState?>(null)
+    }
+    var checkinBusy by remember(provider, uid) { mutableStateOf(false) }
+    var renewing by remember(provider, uid) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
 
-    LaunchedEffect(provider, uid) {
+    LaunchedEffect(provider, uid, modelReload) {
+        modelLoading = true
         val target = store.snapshot().firstOrNull {
             it.uid == uid && (provider.isEmpty() || it.provider == provider)
         } ?: return@LaunchedEffect
@@ -79,7 +139,10 @@ internal fun AccountDetailScreen(
             it.uid == uid && (provider.isEmpty() || it.provider == provider)
         }) {
             modelCount = result.size
+        } else if (result.isEmpty()) {
+            modelCount = null
         }
+        modelLoading = false
     }
 
     if (acc == null) {
@@ -118,7 +181,7 @@ internal fun AccountDetailScreen(
         accounts = store.snapshot()
         onChanged()
     }
-    var loginChannel by remember { mutableStateOf<Channel?>(null) }
+    var loginChannel by remember(provider, uid) { mutableStateOf<Channel?>(null) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -158,6 +221,10 @@ internal fun AccountDetailScreen(
                         text = statusOf(acc, now).text,
                         tone = statusOf(acc, now).tone,
                     )
+                    creditState?.let {
+                        Spacer(Modifier.width(WbTheme.dimens.xs))
+                        com.ribbon.gateway.ui.core.components.WbRefreshBadge(state = it)
+                    }
                 }
                 ChText(
                     text = ch?.displayName ?: acc.provider,
@@ -222,9 +289,34 @@ internal fun AccountDetailScreen(
             }
         }
 
-        if (modelCount != null) {
-            item(key = "models") {
-                FieldCard(title = "模型", rows = listOf("可用模型数" to modelCount.toString()))
+        item(key = "models") {
+            ChCard {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    ChText(
+                        text = "模型",
+                        style = WbTheme.type.label,
+                        color = WbTheme.colors.textPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (modelLoading) {
+                        com.ribbon.gateway.ui.core.components.WbRefreshBadge(
+                            state = com.ribbon.gateway.ui.core.components.WbRefreshState.Refreshing,
+                        )
+                    } else {
+                        ChText(
+                            text = modelCount?.let { "$it 个" } ?: "未获取",
+                            style = WbTheme.type.label,
+                            color = WbTheme.colors.textSecondary,
+                        )
+                    }
+                }
+                ChTextButton(
+                    text = if (modelCount == null) "获取模型" else "同步模型",
+                    tone = ChTone.ACCENT,
+                    busy = modelLoading,
+                    enabled = !modelLoading,
+                    onClick = { modelReload++ },
+                )
             }
         }
 
@@ -238,6 +330,153 @@ internal fun AccountDetailScreen(
                     maxLines = 1,
                 )
                 Spacer(Modifier.height(WbTheme.dimens.xs))
+                ChRow(
+                    title = "参与选号",
+                    trailing = {
+                        ChSwitch(
+                            checked = acc.enabled,
+                            label = acc.nickname + " 参与选号",
+                            onCheckedChange = { checked ->
+                                store.pool.update(acc.provider, acc.uid) { it.copy(enabled = checked) }
+                                if (checked) {
+                                    store.armAutoRenew(acc.copy(enabled = true), queryCredits = false)
+                                }
+                                refresh()
+                            },
+                        )
+                    },
+                )
+                ChDivider()
+                if (ch?.supportsCredits != false) {
+                    ChRow(
+                        title = "刷新积分",
+                        subtitle = acc.creditDetail?.atMs?.takeIf { it > 0 }
+                            ?.let { "上次 " + chDate(it) },
+                        trailing = {
+                            ChTextButton(
+                                text = "刷新",
+                                tone = ChTone.ACCENT,
+                                busy = creditBusy,
+                                enabled = !creditBusy,
+                                onClick = {
+                                    creditBusy = true
+                                    creditState = com.ribbon.gateway.ui.core.components.WbRefreshState.Refreshing
+                                    store.fetchCredits(acc) { info ->
+                                        val latest = store.snapshot().firstOrNull {
+                                            it.provider == acc.provider && it.uid == acc.uid
+                                        } ?: acc
+                                        val kind = com.ribbon.gateway.channel.ChannelErrorText
+                                            .kindOf(latest.lastErrorKind)
+                                        creditState = when {
+                                            info != null -> com.ribbon.gateway.ui.core.components.WbRefreshState.Success
+                                            isCredentialDead(latest, System.currentTimeMillis()) ->
+                                                com.ribbon.gateway.ui.core.components.WbRefreshState.Invalid
+                                            latest.rateLimitedUntilMs > System.currentTimeMillis() ||
+                                                kind == com.ribbon.gateway.channel.ErrorKind.RateLimited ||
+                                                kind == com.ribbon.gateway.channel.ErrorKind.ModelRateLimited ->
+                                                com.ribbon.gateway.ui.core.components.WbRefreshState.RateLimited
+                                            else -> com.ribbon.gateway.ui.core.components.WbRefreshState.Failed
+                                        }
+                                        creditBusy = false
+                                        refresh()
+                                        chToast(
+                                            context,
+                                            if (info != null) "积分已刷新" else "积分刷新失败，原因见账号状态",
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    ChDivider()
+                }
+                if (checkinEntryVisible(ch, listOf(acc))) {
+                    ChRow(
+                        title = "签到",
+                        subtitle = acc.checkinInfo?.displayText(),
+                        trailing = {
+                            ChTextButton(
+                                text = "签到",
+                                tone = ChTone.ACCENT,
+                                busy = checkinBusy,
+                                enabled = !checkinBusy,
+                                onClick = {
+                                    val credential = ch as? com.ribbon.gateway.channel.CredentialChannel
+                                        ?: return@ChTextButton
+                                    checkinBusy = true
+                                    scope.launch {
+                                        val result = runCatching { credential.checkin(acc) }.getOrNull()
+                                        val previous = acc.checkinInfo
+                                        val status = when (result) {
+                                            is com.ribbon.gateway.channel.CheckinResult.Claimed,
+                                            com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed ->
+                                                com.ribbon.gateway.store.CheckinStatus(
+                                                    active = true,
+                                                    todayCheckedIn = true,
+                                                    atMs = System.currentTimeMillis(),
+                                                )
+                                            is com.ribbon.gateway.channel.CheckinResult.NotEligible ->
+                                                com.ribbon.gateway.store.CheckinStatus(
+                                                    active = false,
+                                                    todayCheckedIn = false,
+                                                    atMs = System.currentTimeMillis(),
+                                                )
+                                            else -> com.ribbon.gateway.store.CheckinStatus(
+                                                active = previous?.active ?: true,
+                                                todayCheckedIn = previous?.todayCheckedIn ?: false,
+                                                atMs = System.currentTimeMillis(),
+                                                stale = true,
+                                            )
+                                        }
+                                        store.pool.update(acc.provider, acc.uid) {
+                                            it.copy(checkinInfo = status)
+                                        }
+                                        checkinBusy = false
+                                        refresh()
+                                        chToast(
+                                            context,
+                                            when (result) {
+                                                is com.ribbon.gateway.channel.CheckinResult.Claimed -> "签到成功"
+                                                com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> "今天已签到"
+                                                is com.ribbon.gateway.channel.CheckinResult.NotEligible -> result.reason
+                                                is com.ribbon.gateway.channel.CheckinResult.Failed -> result.message
+                                                else -> "签到失败，请稍后重试"
+                                            },
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    ChDivider()
+                }
+                if (ch?.supportsRefresh == true) {
+                    ChRow(
+                        title = "续期凭据",
+                        subtitle = chExpiry(acc, now),
+                        trailing = {
+                            ChTextButton(
+                                text = "续期",
+                                tone = ChTone.ACCENT,
+                                busy = renewing,
+                                enabled = !renewing,
+                                onClick = {
+                                    renewing = true
+                                    scope.launch {
+                                        val renewed = runCatching { store.renewOne(acc) }.getOrNull()
+                                        renewing = false
+                                        refresh()
+                                        chToast(
+                                            context,
+                                            if (renewed != null) "凭据已续期" else "续期未成功，请查看续期记录",
+                                        )
+                                    }
+                                },
+                            )
+                        },
+                    )
+                    ChDivider()
+                }
                 // API Key 明文全量显示，点击复制。禁止打码、禁止截断、禁止折叠隐藏。
                 run {
                     val ak = acc.extra.optString("meoo_project_ak")
@@ -319,6 +558,7 @@ internal fun AccountDetailScreen(
                 title = "删除账号",
                 message = "确定删除「" + acc.nickname + "」？",
                 confirmText = "删除",
+                danger = true,
                 onConfirm = {
                     store.remove(acc.provider, acc.uid)
                     dialog = null
@@ -389,8 +629,9 @@ private fun CreateApiKeyDialog(
         title = "创建密钥",
         message = status,
         onDismiss = close,
+        confirmBusy = busy,
         confirmText = when {
-            busy -> "签发中…"
+            busy -> "签发中"
             issued -> "完成"
             else -> "开始签发"
         },
@@ -399,7 +640,7 @@ private fun CreateApiKeyDialog(
                 issued -> onDone()
                 !busy -> {
                     busy = true
-                    status = "正在签发…"
+                    status = "正在签发"
                     job = scope.launch {
                         val r = withContext(Dispatchers.IO) {
                             runCatching {
@@ -451,16 +692,31 @@ private fun FieldCard(
                     color = WbTheme.colors.textTertiary,
                     maxLines = 1,
                 )
-                ChText(
-                    text = v,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(start = WbTheme.dimens.sm),
-                    style = WbTheme.type.label,
-                    color = WbTheme.colors.textPrimary,
-                    maxLines = 3,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                )
+                if (k == "uid") {
+                    // uid 可选择复制并完整折行，不截断末尾
+                    androidx.compose.foundation.text.selection.SelectionContainer(
+                        Modifier
+                            .weight(1f)
+                            .padding(start = WbTheme.dimens.sm),
+                    ) {
+                        ChText(
+                            text = v,
+                            style = WbTheme.type.label,
+                            color = WbTheme.colors.textPrimary,
+                        )
+                    }
+                } else {
+                    ChText(
+                        text = v,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(start = WbTheme.dimens.sm),
+                        style = WbTheme.type.label,
+                        color = WbTheme.colors.textPrimary,
+                        maxLines = 3,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (progress != null) {

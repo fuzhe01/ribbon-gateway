@@ -17,6 +17,7 @@ import com.ribbon.gateway.channel.auth.CookieCredential
 import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -256,7 +257,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 .post(up.toString().toRequestBody(JSON))
                 .build()
             val resp = try {
-                Http.chatClient.newCall(req).execute()
+                Http.chatClient.newCall(req).executeCancellable()
             } catch (e: Exception) {
                 RLog.e("Meoo", "对话请求失败", e)
                 return@withContext ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
@@ -273,9 +274,8 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     headers = resp.headers.toMap(),
                 )
             }
-            val text = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+            val text = com.ribbon.gateway.net.readTextCancellable(resp)
             val code = resp.code
-            resp.close()
             // AK 类错误：清掉失效 AK 并重新签发一次再试
             if (isAkError(code, text)) {
                 val renewed = runCatching { reissue(acc) }.getOrNull()
@@ -286,7 +286,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         .post(up.toString().toRequestBody(JSON))
                         .build()
                     val retry = try {
-                        Http.chatClient.newCall(retryReq).execute()
+                        Http.chatClient.newCall(retryReq).executeCancellable()
                     } catch (e: Exception) {
                         return@withContext ChatResult.Failed(-1, ErrorKind.Unknown, e.message ?: "网络错误")
                     }
@@ -301,9 +301,8 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         }
                         retry.close()
                     }
-                    val rt = runCatching { retry.body?.string().orEmpty() }.getOrDefault("")
+                    val rt = com.ribbon.gateway.net.readTextCancellable(retry)
                     val rc = retry.code
-                    retry.close()
                     return@withContext ChatResult.Failed(rc, classifyApi(rc, rt),
                         "HTTP $rc: ${rt.take(200)}", rt)
                 }

@@ -2121,20 +2121,9 @@ class WebLoginActivity : android.app.Activity() {
                 "www.minimaxi.com", "api.minimaxi.com", "minimaxi.com",
                 "account.minimax.cn", "agent.minimax.cn", "minimax.cn",
             ),
-            // Qoder 国内站走阿里账号，登录在 account.aliyun.com
-            "qoder.com.cn" to listOf(
-                "qoder.com.cn", "www.qoder.com.cn", "gateway.qoder.com.cn",
-                "openapi.qoder.com.cn", "account.aliyun.com", "www.aliyun.com",
-                "aliyun.com", "signin.aliyun.com",
-            ),
             // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
             "xiaohuanxiong.com" to listOf(
                 "xiaohuanxiong.com", "www.xiaohuanxiong.com", "api.xiaohuanxiong.com",
-            ),
-            // 麦吉：网页在 www.letsmagic.cn，业务在 openapi / i-magic-service
-            "letsmagic.cn" to listOf(
-                "www.letsmagic.cn", "openapi.letsmagic.cn",
-                "i-magic-service.letsmagic.cn", "letsmagic.cn",
             ),
         )
         RELATED_HOSTS[rootDomain]?.forEach { h -> hosts.add("https://$h") }

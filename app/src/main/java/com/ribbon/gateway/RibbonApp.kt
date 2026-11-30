@@ -73,11 +73,6 @@ class RibbonApp : Application() {
                 )
             }
         }.onFailure { RLog.w("App", "模型目录预热失败: ${it.message}") }
-        // 手动停止偏好在进程重启后仍生效；首次安装默认允许启动
-        if (!com.ribbon.gateway.data.NetworkPrefs.isUserStopped(this)) {
-            com.ribbon.gateway.GatewayService.start(this, manual = false)
-        }
-
         // 启动自动续期：用进程级作用域，后台/切页面时不中断
         runCatching {
             com.ribbon.gateway.store.AccountStore.get(this)

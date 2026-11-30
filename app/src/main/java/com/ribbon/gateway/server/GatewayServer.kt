@@ -288,7 +288,7 @@ class GatewayServer(
                 }
 
                 // 分发
-                route(method, routePath, body, output, headers, query)
+                route(method, routePath, body, output, headers, query, s)
             } catch (e: Exception) {
                 RLog.e("Gateway", "处理请求失败", e)
                 runCatching { writeJson(output, 500, errorJson("internal", e.message ?: "error")) }
@@ -299,6 +299,7 @@ class GatewayServer(
     private fun route(
         method: String, path: String, body: String,
         out: BufferedOutputStream, headers: Map<String, String>, query: String,
+        socket: Socket,
     ) {
         when {
             path == "/v1/chat/completions" && method == "POST" -> {
@@ -435,13 +436,15 @@ class GatewayServer(
                         if (waitMs > 0L) {
                             val waitUntil = com.ribbon.gateway.core.TimeSource.millis() + waitMs
                             while (!acquired &&
-                                com.ribbon.gateway.core.TimeSource.millis() < waitUntil
+                                com.ribbon.gateway.core.TimeSource.millis() < waitUntil &&
+                                !socket.isClosed && !socket.isInputShutdown && !socket.isOutputShutdown
                             ) {
                                 runCatching { Thread.sleep(200L) }
                                 acquired = gate.tryAcquire(gateKey)
                             }
                         }
                     }
+                    if (socket.isClosed || socket.isInputShutdown || socket.isOutputShutdown) return
                     if (!acquired) {
                         // alt 按在途负载升序，先试最空闲的号
                         val altCandidates = ordered.filter {
@@ -469,8 +472,8 @@ class GatewayServer(
                                 stickyChanged = true
                                 break
                             }
-                            // 半开试探槽已消费但没拿到并发槽：回调释放并计入失败，避免槽泄漏
-                            breaker.onFailure()
+                            // 并发槽没拿到：只释放半开试探槽，不计上游失败
+                            breaker.releaseProbe()
                         }
                     }
                     // 组命中时按选中账号取对应成员的 model
@@ -583,8 +586,15 @@ class GatewayServer(
                         requestedModel = modelRaw,
                         groupId = resolution.group?.id.orEmpty(),
                     )
-                    // finally 保证槽位与串行锁必释放
+                    // finally 保证槽位与串行锁必释放；在途条目只结束一次
                     var serialLock: java.util.concurrent.locks.ReentrantLock? = null
+                    var flightEnded = false
+                    fun endFlight(outcome: InFlightOutcome, reason: String) {
+                        if (!flightEnded) {
+                            flightEnded = true
+                            runtime.endInFlight(flightId, outcome, reason)
+                        }
+                    }
                     try {
                         // 声明串行发车的渠道，同模型排队；排队超过时限就换号或报错。
                         // 排队预算 = min(排队超时, 总时限剩余 - 排队预留)，保证上游有时间返回。
@@ -613,7 +623,7 @@ class GatewayServer(
                                     .breakerFor(account.provider, account.uid).releaseProbe()
                                 lastOutcome = Forwarder.ForwardOutcome(
                                     false, 429, reason = "排队超时，请稍后重试")
-                                runtime.endInFlight(flightId, InFlightOutcome.INCOMPLETE, "排队超时")
+                                endFlight(InFlightOutcome.INCOMPLETE, "排队超时")
                                 runtime.recordRequest(
                                     RequestRecord(
                                         provider = account.provider, model = model, ok = false,
@@ -661,8 +671,7 @@ class GatewayServer(
                             runBlocking { forwarder.forward(channel, account, json, out) }
                         }
                         val elapsed = com.ribbon.gateway.core.TimeSource.millis() - startedAt
-                        runtime.endInFlight(
-                            flightId,
+                        endFlight(
                             when {
                                 outcome.ok -> InFlightOutcome.SUCCEEDED
                                 // 客户端断开与无分类中断都是本地未完成
@@ -774,6 +783,8 @@ class GatewayServer(
                         // 参数错误是我们发错了，换号也一样错；模型下线换号可能成功，继续试
                         if (kind == ErrorKind.ParamError) break
                     } finally {
+                        // 转发异常尚未结束时按本地未完成收口；已结束则不重复写
+                        endFlight(InFlightOutcome.INCOMPLETE, "转发异常")
                         gate.release(gateKey)
                         serialLock?.unlock()
                     }

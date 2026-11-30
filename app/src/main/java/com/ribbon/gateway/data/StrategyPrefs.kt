@@ -42,12 +42,12 @@ object StrategyPrefs {
 
     val strategyId: String get() = sp(null)?.getString(K_STRATEGY, "failover") ?: "failover"
     val stickyEnabled: Boolean get() = sp(null)?.getBoolean(K_STICKY, true) ?: true
-    val modelCooldownMs: Long get() = (sp(null)?.getLong(K_MODEL_COOLDOWN_S, 300L) ?: 300L) * 1000
-    val modelCooldownCapMs: Long get() = (sp(null)?.getLong(K_MODEL_COOLDOWN_CAP_S, 3600L) ?: 3600L) * 1000
-    val accountCooldownCapMs: Long get() = (sp(null)?.getLong(K_ACCOUNT_COOLDOWN_CAP_S, 3600L) ?: 3600L) * 1000
-    val rateLimitCooldownMs: Long get() = (sp(null)?.getLong(K_RATE_LIMIT_COOLDOWN_S, 60L) ?: 60L) * 1000
-    val breakerFailureThreshold: Int get() = sp(null)?.getInt(K_BREAKER_THRESHOLD, 5) ?: 5
-    val breakerOpenMs: Long get() = (sp(null)?.getLong(K_BREAKER_OPEN_S, 60L) ?: 60L) * 1000
+    val modelCooldownMs: Long get() = (sp(null)?.getLong(K_MODEL_COOLDOWN_S, 600L) ?: 600L) * 1000
+    val modelCooldownCapMs: Long get() = (sp(null)?.getLong(K_MODEL_COOLDOWN_CAP_S, 7200L) ?: 7200L) * 1000
+    val accountCooldownCapMs: Long get() = (sp(null)?.getLong(K_ACCOUNT_COOLDOWN_CAP_S, 7200L) ?: 7200L) * 1000
+    val rateLimitCooldownMs: Long get() = (sp(null)?.getLong(K_RATE_LIMIT_COOLDOWN_S, 360L) ?: 360L) * 1000
+    val breakerFailureThreshold: Int get() = sp(null)?.getInt(K_BREAKER_THRESHOLD, 3) ?: 3
+    val breakerOpenMs: Long get() = (sp(null)?.getLong(K_BREAKER_OPEN_S, 360L) ?: 360L) * 1000
     val breakerHalfOpenSuccess: Int get() = sp(null)?.getInt(K_BREAKER_HALF_OPEN, 2) ?: 2
     val maxPerAccount: Int get() = sp(null)?.getInt(K_MAX_PER_ACCOUNT, 0) ?: 0
     val minRequestIntervalMs: Long get() = sp(null)?.getLong(K_MIN_INTERVAL_MS, 0L) ?: 0L

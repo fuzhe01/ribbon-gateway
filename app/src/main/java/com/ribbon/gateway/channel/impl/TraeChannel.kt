@@ -18,6 +18,7 @@ import com.ribbon.gateway.channel.auth.TraeLogin
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -427,10 +428,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
 
         return withContext(Dispatchers.IO) {
             try {
-                val resp = Http.chatClient.newCall(req).execute()
+                val resp = Http.chatClient.newCall(req).executeCancellable()
                 if (!resp.isSuccessful) {
-                    val text = resp.body?.string().orEmpty()
-                    resp.close()
+                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
                     return@withContext ChatResult.Failed(
                         code = resp.code,
                         kind = classifyTrae(resp.code, text),

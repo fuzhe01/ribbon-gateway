@@ -99,7 +99,6 @@ internal fun KeepAliveScreen(onBack: () -> Unit) {
 
     StSubScaffold(
         title = "后台保活",
-        desc = "锁屏、划掉任务后也让网关活着",
         onBack = onBack,
     ) {
         KaStatusCard(snap = snap)
@@ -153,7 +152,7 @@ private fun KaSwitchGroup(
         StSwitchRow(
             title = "隐形保活",
             hint = if (snap.floatingIntent && !snap.floatingRunning) {
-                "正在启动…"
+                "正在启动"
             } else {
                 "后台常驻，屏幕上不显示任何窗口"
             },

@@ -23,6 +23,7 @@ import com.ribbon.gateway.channel.auth.Pkce
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -224,7 +225,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
         return withContext(Dispatchers.IO) {
             try {
-                val resp = Http.chatClient.newCall(req).execute()
+                val resp = Http.chatClient.newCall(req).executeCancellable()
                 val contentType = resp.header("Content-Type")
                 if (resp.isSuccessful && (isSse(contentType) || contentType == null)) {
                     val stream = resp.body?.byteStream()
@@ -234,15 +235,15 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                             code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
                     }
                     return@withContext ChatResult.Streaming(
-                        stream = AnthropicSseToOpenAi(SseParser().parse(stream).iterator(), model),
+                        stream = AnthropicSseToOpenAi(
+                            SseParser().parse(stream).iterator(), model, source = stream),
                         contentType = "text/event-stream",
                         headers = resp.headers.toMap(),
                     )
                 }
-                val text = resp.body?.string().orEmpty()
+                val text = com.ribbon.gateway.net.readTextCancellable(resp)
                 val code = resp.code
                 val ok = resp.isSuccessful
-                resp.close()
                 ChatResult.Failed(
                     code = if (ok) 400 else code,
                     kind = classifyBiz(if (ok) 400 else code, text),
@@ -511,6 +512,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     private class AnthropicSseToOpenAi(
         private val events: Iterator<SseParser.Event>,
         private val model: String,
+        private val source: InputStream,
     ) : InputStream() {
 
         private val id = "chatcmpl-minimax-" + TimeSource.millis()
@@ -523,6 +525,13 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         override fun read(): Int {
             val one = ByteArray(1)
             return if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        /** 关闭转换流时同时关闭上游网络流。 */
+        override fun close() {
+            finished = true
+            runCatching { source.close() }
+            super.close()
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {

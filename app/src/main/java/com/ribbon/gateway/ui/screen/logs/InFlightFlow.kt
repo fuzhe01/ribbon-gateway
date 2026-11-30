@@ -609,8 +609,6 @@ private fun shortProviderName(full: String): String = when {
     full.startsWith("Loomy") -> "Loomy"
     full.startsWith("MiniMax") -> "MiniMax"
     full.startsWith("Raccoon") -> "Raccoon"
-    full.startsWith("Qoder") -> "Qoder"
-    full.startsWith("果办") -> "果办"
     else -> full
 }
 

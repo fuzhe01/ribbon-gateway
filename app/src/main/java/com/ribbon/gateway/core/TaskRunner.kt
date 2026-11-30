@@ -1,0 +1,362 @@
+package com.ribbon.gateway.core
+
+import android.content.Context
+import com.ribbon.gateway.data.TaskAccountResult
+import com.ribbon.gateway.data.TaskStatus
+import com.ribbon.gateway.data.TaskStore
+import com.ribbon.gateway.store.Account
+import java.io.IOException
+import java.util.UUID
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+
+/** 渠道任务动作的结果；已领取与本次新成功分开。 */
+sealed interface TaskOutcome {
+    data class Success(val message: String = "已完成") : TaskOutcome
+    data class AlreadyDone(val message: String = "已完成，本次未重复领取") : TaskOutcome
+    data class Failed(val message: String) : TaskOutcome
+    data class RateLimited(val message: String = "请求过于频繁，请稍后重试") : TaskOutcome
+    data class Invalid(val message: String = "凭据已失效，请重新登录") : TaskOutcome
+}
+
+/** 现有领取结果转任务结果；失败原因原样保留，null 明确为失败。 */
+fun checkinTaskOutcome(result: com.ribbon.gateway.channel.CheckinResult?): TaskOutcome =
+    when (result) {
+        is com.ribbon.gateway.channel.CheckinResult.Claimed -> TaskOutcome.Success(
+            if (result.credit > 0.0) {
+                "本次获得 " + result.credit.toString().removeSuffix(".0") + " " +
+                    result.unit.ifEmpty { "积分" }
+            } else "已完成",
+        )
+        is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> TaskOutcome.AlreadyDone()
+        is com.ribbon.gateway.channel.CheckinResult.NotEligible -> TaskOutcome.Failed(result.reason)
+        is com.ribbon.gateway.channel.CheckinResult.Failed -> TaskOutcome.Failed(result.message)
+        null -> TaskOutcome.Failed("渠道未返回执行结果")
+    }
+
+/** 一个批次的进度；perAccount 以 uid 为 key，只含本渠道账号。 */
+data class TaskProgress(
+    val runId: String,
+    val provider: String,
+    val kind: String,
+    val done: Int,
+    val total: Int,
+    val active: Boolean,
+    val perAccount: Map<String, TaskAccountResult>,
+)
+
+/** 多账号任务执行器；所有动作运行在同一个 appScope 上。 */
+object TaskRunner {
+    private val lock = Any()
+    private val runs = LinkedHashMap<String, Run>()
+    private val activeTypes = HashMap<String, String>()
+    private val listeners = HashMap<String, MutableSet<(TaskProgress) -> Unit>>()
+    private val providerLocks = HashMap<String, Mutex>()
+    private val crossChannelPermits = Semaphore(4)
+
+    @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
+    private var scope: CoroutineScope? = null
+
+    private class Run(
+        val id: String,
+        val provider: String,
+        val kind: String,
+        val accounts: List<Account>,
+        val action: suspend (Account) -> TaskOutcome,
+    ) {
+        val states = LinkedHashMap<String, TaskAccountResult>()
+
+        @Volatile
+        var active: Boolean = true
+
+        @Volatile
+        var cancelled: Boolean = false
+
+        var job: Job? = null
+    }
+
+    /**
+     * 对 [accounts] 中该渠道的全部账号启动一个批次。
+     * 同渠道同 kind 已有活跃批次时返回其 runId，不重复调用动作。
+     */
+    fun start(
+        context: Context,
+        provider: String,
+        kind: String,
+        accounts: List<Account>,
+        action: suspend (Account) -> TaskOutcome,
+    ): String {
+        require(provider.isNotBlank()) { "provider 为空" }
+        require(kind.isNotBlank()) { "kind 为空" }
+        val selected = accounts.filter { it.provider == provider }.distinctBy { it.uid }
+        require(selected.isNotEmpty()) { "没有该渠道账号" }
+        attach(context)
+        val run: Run
+        synchronized(lock) {
+            activeTypes[typeKey(provider, kind)]?.let { return it }
+            val id = UUID.randomUUID().toString()
+            run = Run(id, provider, kind, selected, action)
+            val now = TimeSource.millis()
+            for (account in selected) {
+                run.states[account.uid] = TaskAccountResult(
+                    runId = id,
+                    provider = provider,
+                    uid = account.uid,
+                    kind = kind,
+                    status = TaskStatus.waiting,
+                    message = "等待执行",
+                    updatedAtMs = now,
+                )
+            }
+            runs.values.removeAll {
+                !it.active && it.provider == provider && it.kind == kind && it.id != id
+            }
+            runs[id] = run
+            activeTypes[typeKey(provider, kind)] = id
+            TaskStore.saveAll(run.states.values)
+            run.job = requireScope().launch { execute(run) }
+        }
+        emit(run)
+        return run.id
+    }
+
+    /** 取消批次；等待中的账号标取消，进行中的动作收到协程取消。 */
+    fun cancel(runId: String) {
+        val job = synchronized(lock) {
+            val run = runs[runId] ?: return
+            run.cancelled = true
+            run.job
+        }
+        job?.cancel()
+    }
+
+    /** 重试一个已保留批次里可重试的账号；没有可重试账号返回 null。 */
+    fun retry(runId: String): String? {
+        val ctx = appContext ?: return null
+        val run = synchronized(lock) { runs[runId] } ?: return null
+        if (run.active) return run.id
+        val retryable = synchronized(lock) {
+            run.accounts.filter { account ->
+                run.states[account.uid]?.status in RETRYABLE
+            }
+        }
+        if (retryable.isEmpty()) return null
+        return start(ctx, run.provider, run.kind, retryable, run.action)
+    }
+
+    /** 从持久化结果选择可重试账号并新建批次；进程重启后也可用。 */
+    fun retrySaved(
+        context: Context,
+        provider: String,
+        kind: String,
+        accounts: List<Account>,
+        action: suspend (Account) -> TaskOutcome,
+    ): String? {
+        attach(context)
+        val saved = TaskStore.byType(provider, kind)
+        val retryable = accounts.filter { account ->
+            account.provider == provider && saved[account.uid]?.status in RETRYABLE
+        }.distinctBy { it.uid }
+        if (retryable.isEmpty()) return null
+        return start(context, provider, kind, retryable, action)
+    }
+
+    /** 订阅批次进度并立即收到当前快照；返回退订函数。回调不做线程切换。 */
+    fun observe(
+        context: Context,
+        runId: String,
+        onProgress: (TaskProgress) -> Unit,
+    ): () -> Unit {
+        attach(context)
+        synchronized(lock) {
+            listeners.getOrPut(runId) { mutableSetOf() }.add(onProgress)
+            val current = progressLocked(runId)
+            if (current != null) runCatching { onProgress(current) }
+        }
+        return {
+            synchronized(lock) {
+                listeners[runId]?.remove(onProgress)
+                if (listeners[runId]?.isEmpty() == true) listeners.remove(runId)
+            }
+        }
+    }
+
+    /** 该渠道同类任务当前活跃批次；没有则返回 null。 */
+    fun activeRun(context: Context, provider: String, kind: String): TaskProgress? {
+        attach(context)
+        return synchronized(lock) {
+            val id = activeTypes[typeKey(provider, kind)] ?: return@synchronized null
+            runs[id]?.takeIf { it.active }?.let { progressOf(it) }
+        }
+    }
+
+    /** 当前或已结束批次快照。 */
+    fun progress(context: Context, runId: String): TaskProgress? {
+        attach(context)
+        return synchronized(lock) { progressLocked(runId) }
+    }
+
+    /** 重启后读取每账号最后一次同类任务结果。 */
+    fun savedResults(
+        context: Context,
+        provider: String,
+        kind: String,
+    ): Map<String, TaskAccountResult> {
+        attach(context)
+        return TaskStore.byType(provider, kind)
+    }
+
+    private fun attach(context: Context) {
+        if (scope != null) return
+        synchronized(lock) {
+            if (scope != null) return
+            val app = context.applicationContext as? com.ribbon.gateway.RibbonApp
+                ?: error("RibbonApp 未初始化")
+            appContext = app
+            TaskStore.attach(app)
+            scope = app.appScope
+        }
+    }
+
+    private fun requireScope(): CoroutineScope = scope ?: error("TaskRunner 未初始化")
+
+    private suspend fun execute(run: Run) {
+        try {
+            for (account in run.accounts) {
+                if (run.cancelled) break
+                transition(run, account.uid, TaskStatus.running, "执行中")
+                val result = try {
+                    crossChannelPermits.withPermit {
+                        providerMutex(run.provider).withLock {
+                            if (run.cancelled) {
+                                TaskStatus.cancelled to "已取消"
+                            } else {
+                                outcomeOf(run.action(account))
+                            }
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    TaskStatus.cancelled to "已取消"
+                } catch (e: com.ribbon.gateway.channel.RefreshFailure.TokenExpired) {
+                    TaskStatus.invalid to realMessage(e, "凭据已失效，请重新登录")
+                } catch (e: IOException) {
+                    TaskStatus.failed to realMessage(e, "网络错误")
+                } catch (e: Throwable) {
+                    RLog.e("TaskRunner", "${run.provider}/${run.kind} 账号任务失败", e)
+                    TaskStatus.failed to realMessage(e, e.javaClass.simpleName)
+                }
+                transition(run, account.uid, result.first, result.second)
+                if (run.cancelled) break
+            }
+        } finally {
+            synchronized(lock) {
+                run.active = false
+                val left = run.states.values.filter { !it.status.terminal }.map {
+                    it.copy(
+                        status = if (run.cancelled) TaskStatus.cancelled else TaskStatus.interrupted,
+                        message = if (run.cancelled) "已取消" else "执行中断",
+                        updatedAtMs = TimeSource.millis(),
+                    )
+                }
+                for (item in left) run.states[item.uid] = item
+                if (left.isNotEmpty()) TaskStore.saveAll(left)
+                if (activeTypes[typeKey(run.provider, run.kind)] == run.id) {
+                    activeTypes.remove(typeKey(run.provider, run.kind))
+                }
+            }
+            emit(run)
+        }
+    }
+
+    private fun outcomeOf(outcome: TaskOutcome): Pair<TaskStatus, String> = when (outcome) {
+        is TaskOutcome.Success -> TaskStatus.success to outcome.message.ifEmpty { "已完成" }
+        is TaskOutcome.AlreadyDone -> TaskStatus.alreadyDone to outcome.message
+        is TaskOutcome.Failed -> TaskStatus.failed to outcome.message.ifEmpty { "渠道未返回失败原因" }
+        is TaskOutcome.RateLimited -> TaskStatus.rateLimited to outcome.message
+        is TaskOutcome.Invalid -> TaskStatus.invalid to outcome.message
+    }
+
+    private fun transition(run: Run, uid: String, status: TaskStatus, message: String) {
+        val result = synchronized(lock) {
+            val result = TaskAccountResult(
+                runId = run.id,
+                provider = run.provider,
+                uid = uid,
+                kind = run.kind,
+                status = status,
+                message = message,
+                updatedAtMs = TimeSource.millis(),
+            )
+            run.states[uid] = result
+            result
+        }
+        TaskStore.save(result)
+        emit(run)
+    }
+
+    private fun emit(run: Run) {
+        synchronized(lock) {
+            val progress = progressOf(run)
+            val targets = listeners[run.id]?.toList().orEmpty()
+            for (target in targets) {
+                runCatching { target(progress) }.onFailure {
+                    RLog.w("TaskRunner", "任务进度回调失败: ${it.message}")
+                }
+            }
+        }
+    }
+
+    private fun progressLocked(runId: String): TaskProgress? {
+        runs[runId]?.let { return progressOf(it) }
+        val saved = TaskStore.byRun(runId)
+        if (saved.isEmpty()) return null
+        val first = saved.values.first()
+        return TaskProgress(
+            runId = runId,
+            provider = first.provider,
+            kind = first.kind,
+            done = saved.values.count { it.status.terminal },
+            total = saved.size,
+            active = false,
+            perAccount = saved,
+        )
+    }
+
+    private fun progressOf(run: Run): TaskProgress {
+        val states = run.states.toMap()
+        return TaskProgress(
+            runId = run.id,
+            provider = run.provider,
+            kind = run.kind,
+            done = states.values.count { it.status.terminal },
+            total = states.size,
+            active = run.active,
+            perAccount = states,
+        )
+    }
+
+    private fun providerMutex(provider: String): Mutex = synchronized(lock) {
+        providerLocks.getOrPut(provider) { Mutex() }
+    }
+
+    private fun typeKey(provider: String, kind: String): String = "$provider/$kind"
+
+    private fun realMessage(e: Throwable, fallback: String): String =
+        e.message?.trim()?.takeIf { it.isNotEmpty() } ?: fallback
+
+    private val RETRYABLE = setOf(
+        TaskStatus.failed,
+        TaskStatus.rateLimited,
+        TaskStatus.interrupted,
+        TaskStatus.cancelled,
+    )
+}

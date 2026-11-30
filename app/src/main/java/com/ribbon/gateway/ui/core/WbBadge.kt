@@ -9,6 +9,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
 
@@ -76,18 +77,31 @@ private fun BadgeBody(
 ) {
     val dimens = WbTheme.dimens
     val shape = WbShapes.pill()
-    Text(
-        text = text,
-        style = WbTheme.type.micro,
-        color = fg,
-        maxLines = 1,
+    androidx.compose.foundation.layout.Box(
         modifier = modifier
             .wrapContentSize()
-            .clip(shape)
-            .background(bg)
-            .border(dimens.hairline, fg.copy(alpha = BadgeBorderAlpha), shape)
-            .padding(horizontal = dimens.sm, vertical = dimens.xxs),
-    )
+            .background(
+                androidx.compose.ui.graphics.Brush.radialGradient(
+                    0f to fg.copy(alpha = 0.14f),
+                    1f to Color.Transparent,
+                ),
+                shape,
+            )
+            .padding(dimens.xxs),
+    ) {
+        Text(
+            text = text,
+            style = WbTheme.type.micro,
+            color = fg,
+            maxLines = 1,
+            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            modifier = Modifier
+                .clip(shape)
+                .background(bg)
+                .border(0.5.dp, fg.copy(alpha = BadgeBorderAlpha), shape)
+                .padding(horizontal = dimens.sm, vertical = dimens.xxs),
+        )
+    }
 }
 
 private const val BadgeBgAlpha = 0.12f

@@ -256,103 +256,13 @@ internal fun StDialogFrame(
     cancelable: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    var closing by remember { mutableStateOf(false) }
-    var entered by remember { mutableStateOf(false) }
-
-    LaunchedEffect(Unit) { entered = true }
-    LaunchedEffect(closing) {
-        if (closing) {
-            delay(StMotion.EXIT_MS.toLong())
-            onDismiss()
-        }
-    }
-
-    val target = if (closing) 0f else if (entered) 1f else 0f
-    val progress by animateFloatAsState(
-        targetValue = target,
-        animationSpec = tween(if (closing) StMotion.EXIT_MS else StMotion.ENTER_MS),
-        label = "dialogProgress",
+    com.ribbon.gateway.ui.core.components.WbDialog(
+        title = title,
+        onDismiss = onDismiss,
+        cancelText = null,
+        cancelable = cancelable,
+        content = content,
     )
-    val shownScale = if (closing) {
-        1f - (1f - StMotion.EXIT_SCALE) * (1f - progress)
-    } else {
-        StMotion.ENTER_SCALE + (1f - StMotion.ENTER_SCALE) * progress
-    }
-    val close: () -> Unit = { if (cancelable && !closing) closing = true }
-
-    Dialog(
-        onDismissRequest = close,
-        properties = DialogProperties(
-            dismissOnBackPress = cancelable,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false,
-        ),
-    ) {
-        StDialogWindowEffects()
-        Box(Modifier.fillMaxSize()) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(StColor.scrim),
-            )
-            BoxWithConstraints(
-                Modifier
-                    .fillMaxSize()
-                    .windowInsetsPadding(WindowInsets.ime)
-                    .pointerInput(Unit) { detectTapGestures { } },
-                contentAlignment = Alignment.Center,
-            ) {
-                val panelWidth = maxWidth * StSpace.DIALOG_WIDTH_RATIO.toFloat()
-                StGlassPanel(
-                    backdrop = null,
-                    modifier = Modifier
-                        .width(panelWidth)
-                        .graphicsLayer {
-                            scaleX = shownScale
-                            scaleY = shownScale
-                            alpha = progress
-                        },
-                ) {
-                    Text(
-                        text = title,
-                        style = WbTheme.type.heading,
-                        color = WbTheme.colors.textPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    content()
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StDialogWindowEffects() {
-    val view = LocalView.current
-    LaunchedEffect(view) {
-        val window = findDialogWindow(view) ?: return@LaunchedEffect
-        window.setBackgroundDrawable(AndroidColor.TRANSPARENT.toDrawable())
-        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window.setDimAmount(0f)
-        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        window.setLayout(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-        )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val px = (StSpace.WINDOW_BLUR_DP * view.resources.displayMetrics.density).toInt()
-            runCatching { window.setBackgroundBlurRadius(px) }
-        }
-    }
-}
-
-private fun findDialogWindow(view: android.view.View): android.view.Window? {
-    var p: android.view.ViewParent? = view.parent
-    while (p != null) {
-        if (p is DialogWindowProvider) return p.window
-        p = if (p is android.view.View) p.parent else null
-    }
-    return null
 }
 
 @Composable
@@ -368,17 +278,7 @@ internal fun StDialogMessage(message: String) {
 
 @Composable
 internal fun StDialogBody(content: @Composable ColumnScope.() -> Unit) {
-    val windowInfo = LocalWindowInfo.current
-    val maxH = with(LocalDensity.current) {
-        windowInfo.containerSize.height.toDp()
-    } * StSpace.DIALOG_MAX_HEIGHT_RATIO
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .heightIn(max = maxH)
-            .verticalScroll(rememberScrollState()),
-        content = content,
-    )
+    Column(Modifier.fillMaxWidth(), content = content)
 }
 
 @Composable
@@ -394,161 +294,38 @@ internal fun StDialogButtons(
 ) {
     Spacer(Modifier.height(StSpace.lg))
     if (primaryText != null) {
-        val shape = RoundedCornerShape(StSpace.inputRadius)
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(StSpace.buttonHeight)
-                .clip(shape)
-                .background(
-                    when {
-                        !enabled -> WbTheme.colors.divider
-                        danger -> WbTheme.colors.bad
-                        else -> WbTheme.colors.accent
-                    },
-                )
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    enabled = enabled,
-                    onClick = { onPrimary?.invoke() },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = primaryText,
-                style = WbTheme.type.body,
-                color = if (enabled) StColor.onAccent else WbTheme.colors.textTertiary,
-                fontWeight = FontWeight.SemiBold,
-            )
-        }
+        com.ribbon.gateway.ui.core.components.WbButton(
+            text = primaryText,
+            onClick = { onPrimary?.invoke() },
+            enabled = enabled,
+            style = if (danger) {
+                com.ribbon.gateway.ui.core.components.WbButtonStyle.Danger
+            } else {
+                com.ribbon.gateway.ui.core.components.WbButtonStyle.Primary
+            },
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
     if (extraText != null && onExtra != null) {
-        Spacer(Modifier.height(StSpace.xxs))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = StSpace.touchMin)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { onExtra?.invoke() },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = extraText,
-                style = WbTheme.type.body,
-                color = WbTheme.colors.textTertiary,
-            )
-        }
+        Spacer(Modifier.height(StSpace.xs))
+        com.ribbon.gateway.ui.core.components.WbButton(
+            text = extraText,
+            onClick = onExtra,
+            style = com.ribbon.gateway.ui.core.components.WbButtonStyle.Secondary,
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
     if (discardText != null && onDiscard != null) {
-        Spacer(Modifier.height(StSpace.xxs))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = StSpace.touchMin)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = { onDiscard?.invoke() },
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = discardText,
-                style = WbTheme.type.body,
-                color = WbTheme.colors.textSecondary,
-            )
-        }
-    }
-}
-
-@Composable
-internal fun StBottomSheet(
-    onDismiss: () -> Unit,
-    title: String? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    var closing by remember { mutableStateOf(false) }
-    var entered by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { entered = true }
-    LaunchedEffect(closing) {
-        if (closing) {
-            delay(StMotion.EXIT_MS.toLong())
-            onDismiss()
-        }
-    }
-    val target = if (closing) 0f else if (entered) 1f else 0f
-    val progress by animateFloatAsState(
-        targetValue = target,
-        animationSpec = tween(if (closing) StMotion.EXIT_MS else StMotion.ENTER_MS),
-        label = "sheetProgress",
-    )
-    val close: () -> Unit = { if (!closing) closing = true }
-    val windowInfo = LocalWindowInfo.current
-    val maxH = with(LocalDensity.current) {
-        windowInfo.containerSize.height.toDp()
-    } * StSpace.DIALOG_MAX_HEIGHT_RATIO
-
-    Dialog(
-        onDismissRequest = close,
-        properties = DialogProperties(
-            dismissOnBackPress = true,
-            dismissOnClickOutside = false,
-            usePlatformDefaultWidth = false,
-        ),
-    ) {
-        StDialogWindowEffects()
-        Box(Modifier.fillMaxSize()) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(StColor.scrim),
-            )
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .graphicsLayer {
-                        alpha = progress
-                        translationY = (1f - progress) * StSpace.sheetSlide.toPx()
-                    }
-                    .navigationBarsPadding(),
-            ) {
-                StGlassPanel(
-                    backdrop = null,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(
-                        topStart = StSpace.dialogRadius,
-                        topEnd = StSpace.dialogRadius,
-                        bottomStart = StSpace.none,
-                        bottomEnd = StSpace.none,
-                    ),
-                ) {
-                    if (title != null) {
-                        Text(
-                            text = title,
-                            style = WbTheme.type.heading,
-                            color = WbTheme.colors.textPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Spacer(Modifier.height(StSpace.md))
-                    }
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = maxH)
-                            .verticalScroll(rememberScrollState()),
-                        horizontalAlignment = Alignment.Start,
-                        verticalArrangement = Arrangement.Top,
-                    ) {
-                        content()
-                    }
-                }
-            }
-        }
+        Spacer(Modifier.height(StSpace.xs))
+        com.ribbon.gateway.ui.core.components.WbButton(
+            text = discardText,
+            onClick = onDiscard,
+            style = com.ribbon.gateway.ui.core.components.WbButtonStyle.Secondary,
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
     }
 }
 

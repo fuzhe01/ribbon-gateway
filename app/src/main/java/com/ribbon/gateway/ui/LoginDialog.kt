@@ -227,7 +227,7 @@ fun StLoginDialog(
                 }
                 s == null -> BusyLoginPanel(
                     title = "登录 " + loginTitleOf(channel),
-                    status = "正在准备授权…",
+                    status = "正在准备授权",
                     onDismiss = onDismiss,
                 )
                 else -> BrowserLoginPanel(
@@ -256,9 +256,8 @@ fun StLoginDialog(
                             onDismiss()
                             return@BrowserLoginPanel
                         }
-                        // poll 型渠道没有回调 URL，关页时必须换票（WorkBuddy/Qoder
-                        // 靠 complete(null) 内部轮询）；cookie 捕获交付走 onResult，
-                        // 已换过票就不再重复触发。
+                        // poll 型渠道没有回调 URL，关页时由 complete(null) 内部轮询；
+                        // cookie 捕获交付走 onResult，已换过票就不再重复触发。
                         // 双协议渠道（Dumate/QwenOffice：complete 只吃 cookie 捕获体）
                         // 关页不触发 complete(null)，那只会失败。
                         val cookieCapture = com.ribbon.gateway.channel.auth
@@ -311,7 +310,6 @@ private fun oauthCookieValidator(channel: Channel): ((String) -> Boolean)? {
 private fun loginUrlOf(channel: Channel): String {
     val domain = when (channel.id) {
         "raccoon" -> "https://xiaohuanxiong.com/login?lang=zh"
-        "magicrew" -> "https://www.letsmagic.cn/super?from=official_website"
         "xfyun" -> "https://agent.xfyun.cn/overview/"
         "meoo" -> "https://meoo.com"
         else -> ""

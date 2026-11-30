@@ -60,7 +60,6 @@ internal fun ResiliencePage(onBack: () -> Unit) {
 
     StSubScaffold(
         title = "并发与容错",
-        desc = "并发与退避",
         onBack = onBack,
     ) {
         StSection(title = "并发闸门") {

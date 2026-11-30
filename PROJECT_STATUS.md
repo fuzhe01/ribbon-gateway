@@ -5,7 +5,7 @@
 ## 规模
 
 - **约 123 个 Kotlin 文件**
-- **14 个渠道全部注册**（见 `channel/ChannelRegistry.kt`）
+- 渠道注册见 `channel/ChannelRegistry.kt`
 - 渠道调参模块已整体删除（用户裁决），参数一律裸常量
 
 ## 构建
@@ -36,7 +36,7 @@ channel/           渠道契约（三接口分离）
 ├── ChannelCapabilities.kt 能力标识（集中）
 ├── ErrorClassifier.kt     错误分类（单一入口）
 ├── ChannelRegistry.kt     注册表
-└── impl/                  14 个渠道实现
+└── impl/                  渠道实现
     └── auth/              登录协议（轮询/PKCE/短信/cosy 编码）
 
 core/              基础设施
@@ -79,15 +79,15 @@ ui/                界面
 └── screen/                各页面
 ```
 
-## 渠道登录方式（14 个）
+## 渠道登录方式
 
 | 登录方式 | 渠道 |
 |---|---|
 | **SMS** | AutoClaw、Loomy、Raccoon |
-| **OAUTH** | CodeArts、Trae、Qoder、Dumate、MiniMax、QwenOffice、WorkBuddy、OfficeAce |
-| **COOKIE** | Xfyun（讯飞星辰）、Meoo、Magicrew |
+| **OAUTH** | CodeArts、Trae、Dumate、MiniMax、QwenOffice、WorkBuddy、WorkBuddy 国际版 |
+| **COOKIE** | Xfyun（讯飞星辰）、Meoo |
 
-**14 个渠道全部有真实登录，没有 BROWSER 兜底。**
+**在册渠道全部有真实登录，没有 BROWSER 兜底。**
 
 真源：旧项目 `ap-aggregator-open`、参考项目 `reference/xdpool`、
 GitHub magpie 渠道仓库。协议以真源为准但分辨好坏（AGENTS 0.3），
@@ -99,12 +99,12 @@ GitHub magpie 渠道仓库。协议以真源为准但分辨好坏（AGENTS 0.3�
 
 ## 0→1 重审结论（2026-11-28）
 
-三路审计（核心链路 / 14 渠道 / UI+构建）确认：
+三路审计（核心链路 / 渠道实现 / UI+构建）确认：
 - **可信地基**：net 加密/签名/SSE、数据模型、三接口契约、RLog。
 - **需大修**：GatewayServer（启停/failover/鉴权注入）、AccountPool（原子写）、
   AccountStore（uid 键/写回基底/签到查询分离）、RefreshScheduler（醒来补续）。
 - **重建中**：账号健康状态写回、后台任务执行层、每日统计持久化、策略设置消费。
-- **渠道重写**：QoderCN（cosy 协议 + PKCE 设备轮询登录）；国际版渠道全部删除。
+- **渠道清理**：国际版渠道及后续指定移除渠道不再注册。
 
-修复已全部落地：gateway / channel-p0 / store-keepalive / ui 四路 + QoderCN 重写。
+修复已全部落地：gateway / channel-p0 / store-keepalive / ui 四路。
 详见 [ISSUES.md](./ISSUES.md)。

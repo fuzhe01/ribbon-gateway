@@ -62,7 +62,6 @@ internal fun DailyLogPage(onBack: () -> Unit) {
 
     StSubScaffold(
         title = "每日日志",
-        desc = "每天落盘汇总，统计永久保留",
         onBack = onBack,
     ) {
         StSection(title = "今天") {

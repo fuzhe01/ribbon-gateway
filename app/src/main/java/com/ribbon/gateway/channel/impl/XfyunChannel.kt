@@ -20,6 +20,7 @@ import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -491,7 +492,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             val resp = try {
-                Http.chatClient.newCall(req).execute()
+                Http.chatClient.newCall(req).executeCancellable()
             } catch (e: Exception) {
                 RLog.e("Xfyun", "对话请求失败", e)
                 return@withContext ChatResult.Failed(
@@ -499,10 +500,9 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             if (!resp.isSuccessful) {
-                val err = resp.body?.string().orEmpty()
+                val err = com.ribbon.gateway.net.readTextCancellable(resp)
                 val httpCode = resp.code
                 val retryAfter = resp.header("Retry-After")
-                resp.close()
                 report(account.uid, ChannelErrors.CHAT, "HTTP $httpCode " + err.take(120))
                 return@withContext ChatResult.Failed(
                     code = httpCode,
@@ -529,8 +529,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             // 200 但不是 SSE：整段 completion 转成 chunk，否则按错误处理。
-            val text = resp.body?.string().orEmpty()
-            resp.close()
+            val text = com.ribbon.gateway.net.readTextCancellable(resp)
             val sse = sseOfCompletion(text, model)
             if (sse != null) {
                 ChannelErrors.clearFor(id, account.uid, ChannelErrors.CHAT)

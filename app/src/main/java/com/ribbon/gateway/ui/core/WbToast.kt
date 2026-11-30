@@ -123,34 +123,35 @@ private fun BoxScope.WbToastOverlay(sink: ToastSink) {
 
     AnimatedVisibility(
         visible = req != null,
-        enter = fadeIn() + slideInVertically { it / 3 },
-        exit = fadeOut() + slideOutVertically { it / 3 },
+        enter = if (WbTheme.reduceMotion) fadeIn(animationSpec = androidx.compose.animation.core.snap())
+        else fadeIn() + slideInVertically { it / 3 },
+        exit = if (WbTheme.reduceMotion) fadeOut(animationSpec = androidx.compose.animation.core.snap())
+        else fadeOut() + slideOutVertically { it / 3 },
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .padding(bottom = dimens.navFloatSpace + dimens.md)
             .padding(horizontal = dimens.pageMargin),
     ) {
-        Row(
-            modifier = Modifier
-                .widthIn(max = 420.dp)
-                .background(colors.surfaceHigh, RoundedCornerShape(dimens.radiusPill))
-                .border(
-                    dimens.hairline,
-                    colors.divider,
-                    RoundedCornerShape(dimens.radiusPill),
-                )
-                .padding(horizontal = dimens.lg, vertical = dimens.sm),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
+        com.ribbon.gateway.ui.core.components.GlassSurface(
+            backdrop = LocalGlassBackdrop.current,
+            shape = WbShapes.pill(),
+            tint = colors.card,
+            modifier = Modifier.widthIn(max = 420.dp),
         ) {
-            Text(
-                text = req?.message.orEmpty(),
-                color = colors.textPrimary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 4,
-            )
+            Row(
+                modifier = Modifier.padding(horizontal = dimens.lg, vertical = dimens.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = req?.message.orEmpty(),
+                    color = colors.textPrimary,
+                    style = WbTheme.type.label,
+                    textAlign = TextAlign.Center,
+                    maxLines = 4,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

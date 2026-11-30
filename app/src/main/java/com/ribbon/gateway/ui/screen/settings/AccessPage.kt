@@ -56,7 +56,6 @@ internal fun AccessPage(onBack: () -> Unit) {
 
     StSubScaffold(
         title = "接入设置",
-        desc = "填进客户端",
         onBack = onBack,
     ) {
         StSection(title = "接入地址") {
@@ -166,7 +165,7 @@ internal fun AccessPage(onBack: () -> Unit) {
                     confirmText = "立即重启",
                 ) {
                     GatewayService.restart(context)
-                    stToast(context, "正在重启网关…")
+                    stToast(context, "正在重启网关")
                 }
             },
         )

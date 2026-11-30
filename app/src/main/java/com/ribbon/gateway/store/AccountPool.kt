@@ -38,6 +38,10 @@ class AccountPool(private val file: File) {
     var isDegraded: Boolean = false
         private set
 
+    /** 损坏文件备份失败时禁止后续写盘，避免覆盖唯一原件。 */
+    @Volatile
+    private var writeBlocked = false
+
     init {
         load()
         rebuildSnapshots()
@@ -47,10 +51,12 @@ class AccountPool(private val file: File) {
     private fun rebuildSnapshots() {
         synchronized(snapshotLock) {
             val now = TimeSource.millis()
-            val sorted = accounts.values.map { acc ->
-                val pruned = acc.pruneExpiredCooldown(now)
-                if (pruned !== acc) accounts[keyOf(acc.provider, acc.uid)] = pruned
-                pruned
+            val sorted = accounts.keys.toList().mapNotNull { key ->
+                var latest: Account? = null
+                accounts.computeIfPresent(key) { _, cur ->
+                    cur.pruneExpiredCooldown(now).also { latest = it }
+                }
+                latest
             }.sortedWith(compareBy({ it.provider }, { it.uid }))
             allSnapshot = sorted
             providerSnapshot = sorted.groupBy { it.provider }
@@ -69,19 +75,33 @@ class AccountPool(private val file: File) {
                 accounts[keyOf(a.provider, a.uid)] = a
             }
         }.onFailure {
-            // 损坏原件留档供恢复，空池启动；下次写盘成功前保持降级标记
+            // 损坏原件先留档；备份失败则禁止后续写盘，保留唯一原件
             accounts.clear()
             val bak = File(file.parentFile, "${file.name}.corrupt-${System.currentTimeMillis()}")
-            runCatching { file.renameTo(bak) }
+            val backedUp = runCatching {
+                if (!file.renameTo(bak)) file.copyTo(bak, overwrite = false)
+                true
+            }.getOrDefault(false)
             isDegraded = true
-            com.ribbon.gateway.core.RLog.w(
-                "Pool", "账号文件损坏，已备份为 ${bak.name}，从空池启动: ${it.message}")
+            if (!backedUp) {
+                writeBlocked = true
+                com.ribbon.gateway.core.RLog.e(
+                    "Pool", "账号文件损坏且备份失败，已停止写盘覆盖: ${it.message}")
+            } else {
+                com.ribbon.gateway.core.RLog.w(
+                    "Pool", "账号文件损坏，已备份为 ${bak.name}，从空池启动: ${it.message}")
+            }
         }
     }
 
-    /** 保存到磁盘：串行锁内原子写（tmp + rename），rename 失败回退 copy。 */
+    /** 保存到磁盘：串行锁内原子写（tmp + rename）；rename 失败保留 tmp，不 copy 截断主文件。 */
     fun save() {
         synchronized(saveLock) {
+            if (writeBlocked) {
+                isDegraded = true
+                com.ribbon.gateway.core.RLog.e("Pool", "损坏原件尚未成功备份，本次写盘已跳过")
+                return
+            }
             runCatching {
                 val arr = JSONArray()
                 accounts.values.forEach { arr.put(it.toJson()) }
@@ -89,9 +109,7 @@ class AccountPool(private val file: File) {
                 val tmp = File(file.parentFile, "${file.name}.tmp")
                 tmp.writeText(text, Charsets.UTF_8)
                 if (!tmp.renameTo(file)) {
-                    // rename 失败（跨挂载/目标占用）：copy 覆盖后删 tmp
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
+                    throw java.io.IOException("账号文件重命名失败，临时文件已保留")
                 }
                 isDegraded = false
             }.onFailure {

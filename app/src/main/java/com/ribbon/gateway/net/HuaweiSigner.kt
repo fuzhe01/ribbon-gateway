@@ -2,7 +2,7 @@ package com.ribbon.gateway.net
 
 /**
  * 华为云 SDK-HMAC-SHA256 签名器（规范：huaweicloudsdkcore/signer/signer.py），
- * 覆盖 CodeArts、果办等 snap-access / agentarts 网关渠道。
+ * 用于 CodeArts 的 snap-access 网关请求。
  * 契约：canonical_uri 末尾固定补 `/`；只签 host / x-sdk-date /
  * x-sdk-content-sha256 / x-security-token / content-type 五个头。
  * 网关另有 UA 白名单：非 IDE 形状 UA 被拒且报成签名错误（401）。

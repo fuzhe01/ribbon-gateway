@@ -17,6 +17,23 @@ import org.json.JSONObject
  */
 class Forwarder {
 
+    /** 首帧超时看门狗：到期主动关流，解除底层阻塞读取。 */
+    private val timeoutScheduler = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "forwarder-timeout").apply { isDaemon = true }
+    }
+
+    private fun scheduleStreamClose(
+        stream: java.io.InputStream,
+        delayMs: Long,
+    ): java.util.concurrent.ScheduledFuture<*>? {
+        if (delayMs <= 0L) return null
+        return timeoutScheduler.schedule(
+            { runCatching { stream.close() } },
+            delayMs,
+            java.util.concurrent.TimeUnit.MILLISECONDS,
+        )
+    }
+
     /** 转发结果，调用方据此记录统计与决定是否换号重试。 */
     data class ForwardOutcome(
         val ok: Boolean,
@@ -123,14 +140,24 @@ class Forwarder {
         if (result == null) {
             return ForwardOutcome(false, 504, reason = "上游响应超时")
         }
+        // 非流式读取受外层总时限控制：Job 结束时关闭上游流，读完后解绑
+        val nonStreamBinding = (result as? ChatResult.Streaming)
+            ?.takeIf { !wantStream }
+            ?.let { streaming ->
+                kotlin.coroutines.coroutineContext[kotlinx.coroutines.Job]
+                    ?.invokeOnCompletion { runCatching { streaming.stream.close() } }
+            }
+        try {
         when (result) {
             is ChatResult.Streaming -> {
                 // 上游可能回非流式 JSON（contentType 不是 event-stream），按普通 JSON 处理
                 val isSse = result.contentType?.contains("event-stream", ignoreCase = true) == true
                 if (!isSse) {
+                    val left = firstFrameTimeoutMs - (TimeSource.millis() - startedAt)
+                    val closeTask = if (wantStream && firstFrameTimeoutMs > 0L)
+                        scheduleStreamClose(result.stream, left) else null
                     val text = try {
                         if (wantStream && firstFrameTimeoutMs > 0L) {
-                            val left = firstFrameTimeoutMs - (TimeSource.millis() - startedAt)
                             kotlinx.coroutines.withTimeoutOrNull(left.coerceAtLeast(1L)) {
                                 result.stream.readBytes().toString(Charsets.UTF_8)
                             }
@@ -139,9 +166,15 @@ class Forwarder {
                         }
                     } catch (e: Exception) {
                         runCatching { result.stream.close() }
+                        if (wantStream && firstFrameTimeoutMs > 0L &&
+                            TimeSource.millis() - startedAt >= firstFrameTimeoutMs
+                        ) {
+                            return ForwardOutcome(false, 504, reason = "上游首帧超时")
+                        }
                         RLog.e("Forwarder", "读取非流式响应失败", e)
                         return ForwardOutcome(false, 502, reason = "读取上游响应失败")
                     }
+                    closeTask?.cancel(false)
                     if (text == null) {
                         runCatching { result.stream.close() }
                         return ForwardOutcome(false, 504, reason = "上游首帧超时")
@@ -158,7 +191,12 @@ class Forwarder {
                         return ForwardOutcome(false, 502, reason = "上游返回了无法识别的内容")
                     }
                     val usage = parsed.optJSONObject("usage")?.let { Usage.from(it) }
-                    writeJsonResponse(out, text)
+                    try {
+                        writeJsonResponse(out, text)
+                    } catch (io: java.io.IOException) {
+                        RLog.w("Forwarder", "客户端断开，停止转发")
+                        return clientAbortOutcome(usage)
+                    }
                     return ForwardOutcome(
                         true, 200, committed = true,
                         promptTokens = usage?.prompt ?: 0L,
@@ -181,10 +219,12 @@ class Forwarder {
                 // 首帧前先判错：还没写响应头时错误可换号重试；写出后只能透传并标失败。
                 val parser = SseParser()
                 val events = parser.parse(result.stream).iterator()
+                val firstLeft = firstFrameTimeoutMs - (TimeSource.millis() - startedAt)
+                val firstCloseTask = if (firstFrameTimeoutMs > 0L)
+                    scheduleStreamClose(result.stream, firstLeft) else null
                 val firstEvent = try {
                     if (firstFrameTimeoutMs > 0L) {
-                        val left = firstFrameTimeoutMs - (TimeSource.millis() - startedAt)
-                        kotlinx.coroutines.withTimeoutOrNull(left.coerceAtLeast(1L)) {
+                        kotlinx.coroutines.withTimeoutOrNull(firstLeft.coerceAtLeast(1L)) {
                             while (events.hasNext()) {
                                 val e = events.next()
                                 if (e.isDone || !e.isEmpty) return@withTimeoutOrNull e
@@ -194,9 +234,15 @@ class Forwarder {
                     } else null
                 } catch (e: Exception) {
                     runCatching { result.stream.close() }
+                    if (firstFrameTimeoutMs > 0L &&
+                        TimeSource.millis() - startedAt >= firstFrameTimeoutMs
+                    ) {
+                        return ForwardOutcome(false, 504, reason = "上游首帧超时")
+                    }
                     RLog.e("Forwarder", "读取上游首帧失败", e)
                     return ForwardOutcome(false, 502, reason = "读取上游首帧失败")
                 }
+                firstCloseTask?.cancel(false)
                 if (firstFrameTimeoutMs > 0L && firstEvent == null) {
                     runCatching { result.stream.close() }
                     return ForwardOutcome(false, 504, reason = "上游首帧超时")
@@ -318,6 +364,9 @@ class Forwarder {
                     retryAfterSec = raSec)
             }
         }
+        } finally {
+            nonStreamBinding?.dispose()
+        }
     }
 
     /**
@@ -425,8 +474,13 @@ class Forwarder {
                     .put("finish_reason", finishReason)
             ))
         usage?.let { completion.put("usage", it) }
-        writeJsonResponse(out, completion.toString())
         val u = usage?.let { Usage.from(it) }
+        try {
+            writeJsonResponse(out, completion.toString())
+        } catch (io: java.io.IOException) {
+            RLog.w("Forwarder", "客户端断开，停止转发")
+            return clientAbortOutcome(u)
+        }
         return ForwardOutcome(
             true, 200, committed = true,
             promptTokens = u?.prompt ?: 0L,
@@ -435,6 +489,16 @@ class Forwarder {
             totalTokens = u?.total ?: 0L,
         )
     }
+
+    /** 非流式写客户端时断开，与 SSE 使用同一 committed/aborted 口径。 */
+    private fun clientAbortOutcome(usage: Usage?) = ForwardOutcome(
+        false, 200, reason = "客户端断开",
+        promptTokens = usage?.prompt ?: 0L,
+        completionTokens = usage?.completion ?: 0L,
+        cachedTokens = usage?.cached ?: 0L,
+        totalTokens = usage?.total ?: 0L,
+        committed = true, aborted = true,
+    )
 
     /** 写一个 200 JSON 响应。 */
     private fun writeJsonResponse(out: BufferedOutputStream, text: String) {

@@ -181,12 +181,10 @@ private fun RangeBar(tokens: LogTokens, range: Int, onRange: (Int) -> Unit) {
         com.ribbon.gateway.ui.core.components.GlassSurface(
             backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
             shape = pillShape,
-            radius = tokens.radiusPill,
             modifier = Modifier
                 .offset { androidx.compose.ui.unit.IntOffset((slotW.toPx() * pos).roundToInt(), 0) }
                 .width(slotW)
                 .height(pillH),
-            brightness = 0.62f,
             refract = 8.dp,
         ) {}
         Row(Modifier.fillMaxWidth()) {

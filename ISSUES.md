@@ -3,7 +3,7 @@
 > 16 条用户报障已全部修复或定位（见下表）。随后用户要求 0→1 全面重审，
 > 三路审计（核心链路 50 条 / 渠道 21 个 / UI+构建 34 条）已完成，
 > 修复按四个互不重叠写范围派单进行中：gateway-fixer / channel-p0-fixer /
-> store-keepalive-fixer / ui-fixer，Qoder/QoderCN 协议重写排队。
+> store-keepalive-fixer / ui-fixer；渠道名单与专属实现按用户后续裁决调整。
 >
 > 审计总结论：net 加密/签名/SSE、数据模型、接口契约、RLog 可信；
 > GatewayServer/AccountPool/AccountStore/RefreshScheduler 骨架对需大修；
@@ -23,11 +23,11 @@
 | 9 | AutoClaw 国际账号卡片额度显示「-1」 | ChannelCards.creditOf / CreditSummary | 根因已定位：creditOf 的 `d != null` 分支不判 `d.total < 0`，直接 `chNum(d.total)` 显示。CreditSummary 默认 total=-1.0（未知语义），failed=true 且 total=-1 的快照（AccountStore:174 写入）会走进 d!=null 分支显示 -1，而不是走 creditFailed 分支显示「没查到」。修法：d!=null 且 d.total<0 时落到失败/未知分支 | 根因已定位 |
 | 10 | Loomy「积分与邀请」入口打不开/没接入；AutoClaw「一次性任务」同样缺页 | AutomationPage.kt when 分发 | 根因已定位：ChannelsPage:802 把 loomy 导向 openAutomation="loomy"，但 AutomationPage:58 的 when 只有 buddy/dumate/raccoon/xfyun 四分支，loomy 和 autoclaw 都落 else EmptyBlock「该渠道暂无活动任务」。真源齐全：旧项目 LoomyClient.kt 有 redeemCode(:609)/activateWithCode(:665)/fetchTasks(:462)/completeTask(:506)/pointsBalance(:712)，LoomyRedeemPage.kt 有整页 UI 可参照。需在新项目补 LoomyAutomation + AutoClawAutomation 两个分支及渠道侧方法 | 根因已定位 |
 | 11 | 27 个渠道图标要求：不做任何裁剪、不要变色（去掉品牌色底 tint）、只要圆角 | ChannelCards.ChannelAvatar(:82) | 现状：Box 背景铺 brandColor 12% 透明 tint + Image 加 padding(xs) 内缩 + ContentScale.Fit。用户裁决：图标原图直接铺满圆角容器，无 tint 背景、无内边距。修法：去掉 background(tint) 与 padding，保留 clip(圆角)，Image size=size + ContentScale.Crop 不需要（原图方形，Fit 即铺满）；无图标渠道的字母兜底保留原样 | 用户已裁决 |
-| 12 | 渠道名重复定义：标题带「国际/国内版」后缀，副标题又重复一遍（MonkeyCode 国际 / MonkeyCode · 国际；千问办公 / 阿里 · 千问办公）。要求：区服后缀挪到副标题，标题只留产品名，所有渠道统一 | 各渠道 displayName / vendor | 盘点：AutoClaw 国际/国内、Qoder 国际版/国内版、WorkBuddy 国内版/国际版、MonkeyCode 国际（vendor 已带区服）、MagiCrew 国际（vendor 已带区服）、超级麦吉（vendor=Magicrew · 国内）、千问办公（vendor 重复产品名）。修法：displayName 去区服后缀；vendor 统一「厂商 · 区服」形态（如 智谱 · 国际 / 阿里云 · 国内版 / 腾讯 · 国内版 / MonkeyCode · 国际），产品名与厂商相同的（MonkeyCode/千问办公）vendor 不再重复产品名。注意 displayName 被登录弹窗/账号昵称兜底引用，改后同产品两区服在弹窗里靠 vendor 区分 | 用户已裁决 |
+| 12 | 渠道名重复定义：标题带「国际/国内版」后缀，副标题又重复一遍（MonkeyCode 国际 / MonkeyCode · 国际；千问办公 / 阿里 · 千问办公）。要求：区服后缀挪到副标题，标题只留产品名，所有渠道统一 | 各渠道 displayName / vendor | 盘点：同产品多区服渠道曾把区服同时写进标题和副标题，千问办公的 vendor 也重复产品名。修法：displayName 去区服后缀；vendor 统一「厂商 · 区服」形态（如 智谱 · 国际 / 阿里云 · 国内版 / 腾讯 · 国内版 / MonkeyCode · 国际），产品名与厂商相同的（MonkeyCode/千问办公）vendor 不再重复产品名。注意 displayName 被登录弹窗/账号昵称兜底引用，改后同产品两区服在弹窗里靠 vendor 区分 | 用户已裁决 |
 | 13 | 深度校验「根本没任何动作」、准确率不达标（AStudio 9 个模型报可用 2/9 未开通 6 无法判定 1，与实际不符） | ModelProbeRunner.probeOne / AstudioChannel.chat | 疑点：①probeOne 发 max_tokens=1 的 "hi"，Streaming 一开流就 close 判 OK——没读首帧，业务错误 JSON 混在流里也判 OK；②Failed 分类依赖 ErrorKind，AStudio 的 403 11200（无有效订单）若被归成 PolicyBlocked→NO_ACCESS 是对的，但「未开通 6」可能是探测请求本身构造不对（缺 base_url 按模型分域、缺 headers）导致整批误判；③校验结果弹窗只有汇总没有逐模型明细，用户看不到哪个模型什么原因。需真机抓探测请求核对 | 待核实 |
 | 14 | 模型列表全是内部 id（xopglm52/xopqwen36v35b…），没有可读名；免费标签全是收费模型 | AstudioChannel.fetchModels / ModelsPage.buildItems | 根因已定位：①新 fetchModels 只返回 List<String>（纯 id），把旧项目 XfyunClient.kt:449 的 name/display_name 提取和 point_multiplier→credits 映射全丢了；②buildItems:424 `free = quotaFree || entry?.isFree == true || creditsText.isBlank()`——元数据缺失（creditsText 空）被当成免费，方向反了：未知应显示「未知」或不标，不是免费。修法：fetchModels 恢复带元数据的返回（或渠道内写入 ModelCatalog），照旧项目取 name + point_multiplier；free 判定去掉 creditsText.isBlank() 兜底 | 根因已定位 |
-| 15 | 渠道增删：删除有道（Lobsterai），加上果办（OfficeAce）。当前注册表 27 个里没有果办 | ChannelRegistry / channel/impl/ | 真源齐全：旧项目 OfficeAceClient.kt（1407 行），id=officeace，displayName=果办，vendor=华为云 · OfficeAce，loginKind=OAUTH（auth/state 32位hex state + DPoP + 时钟偏差探测），续期 oneShot 1h，supportsCheckin/Credits=true，iconName=ic_ch_officeace（图标资源已在新项目 res 里）。删除 Lobsterai：注册表行 + LobsteraiChannel.kt + LoginDialog loginUrlOf 分支 + ChannelTuningPage 分支 + 相关引用。加果办按 AGENTS.md 五节两步：impl 写实现 + register 一行，UI 自动生成 | 用户已裁决 |
-| 16 | 移除全部国际渠道 + 删「全部/国内/国际」切换条，注意残留 | ChannelRegistry / ChannelsPage RegionBar / Channel.Region | 6 个 INTL 渠道：accio、cline、gemini、magicrew-intl、monkeycode-intl、workbuddy（WorkBuddyIntl）。加 Lobsterai 共删 7，增果办 1，27→21。残留面：注册行、loginUrlOf、ChannelTuningPage、CookieCredential/BuddyLogin 表项、AccountDetailView 特判、孤儿图标 PNG、Channel.Region 枚举与 CN 声明。channel-swap-fixer 负责 | 用户已裁决 |
+| 15 | 渠道增删：删除有道 Lobsterai；后续裁决整体移除华为果办、码道云与超级麦吉 | ChannelRegistry / channel/impl / channel/auth / res | 各实现及专属辅助件、资源、文档引用移除；已有账号按 orphan 保留展示与删除能力，不删除账号数据 | 已执行 |
+| 16 | 移除全部国际渠道 + 删「全部/国内/国际」切换条，注意残留 | ChannelRegistry / ChannelsPage RegionBar / Channel.Region | 6 个 INTL 渠道：accio、cline、gemini、magicrew-intl、monkeycode-intl、workbuddy（WorkBuddyIntl）。加 Lobsterai 共删 7；随后渠道名单再按用户裁决调整。残留面：注册行、loginUrlOf、ChannelTuningPage、CookieCredential/BuddyLogin 表项、AccountDetailView 特判、孤儿图标 PNG、Channel.Region 枚举与 CN 声明。channel-swap-fixer 负责 | 用户已裁决 |
 
 ## 备注
 

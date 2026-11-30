@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wbJellyPress
 import com.ribbon.gateway.ui.core.components.WbButton
 import com.ribbon.gateway.ui.core.components.WbButtonStyle
 import com.ribbon.gateway.ui.core.components.WbCard
@@ -111,14 +112,16 @@ internal fun StRadioRow(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(StSpace.cardRadius)
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = StSpace.rowHeight)
             .clip(shape)
+            .wbJellyPress(interactionSource)
             .selectable(
                 selected = selected,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = interactionSource,
                 indication = null,
                 role = androidx.compose.ui.semantics.Role.RadioButton,
                 onClick = onClick,

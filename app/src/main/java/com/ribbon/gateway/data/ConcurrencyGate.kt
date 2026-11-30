@@ -19,6 +19,7 @@ class ConcurrencyGate(
     private val globalInFlight = AtomicInteger(0)
     private val accountInFlight = ConcurrentHashMap<String, AtomicInteger>()
     private val lastRequestAt = ConcurrentHashMap<String, Long>()
+    private val accountLocks = ConcurrentHashMap<String, Any>()
 
     fun isUnlimited(): Boolean = maxGlobal <= 0 && maxPerAccount <= 0
 
@@ -29,37 +30,41 @@ class ConcurrencyGate(
 
     /** 非阻塞占一个并发槽位；占不到返回 false，由调用方决定等或换账号。 */
     fun tryAcquire(accountKey: String): Boolean {
-        // 单账号间隔
-        if (minIntervalMs > 0) {
-            val last = lastRequestAt[accountKey]
-            if (last != null && com.ribbon.gateway.core.TimeSource.millis() - last < minIntervalMs) {
-                return false
-            }
-        }
-        // 全局
-        if (maxGlobal > 0) {
-            while (true) {
-                val cur = globalInFlight.get()
-                if (cur >= maxGlobal) return false
-                if (globalInFlight.compareAndSet(cur, cur + 1)) break
-            }
-        }
-        // 单账号：CAS 占槽，占不到回退全局计数
-        if (maxPerAccount > 0) {
-            val counter = accountInFlight.computeIfAbsent(accountKey) { AtomicInteger(0) }
-            while (true) {
-                val cur = counter.get()
-                if (cur >= maxPerAccount) {
-                    if (maxGlobal > 0) globalInFlight.decrementAndGet()
+        // 间隔检查、占位与 lastRequestAt 写入在同一账号锁内，避免同号并发穿透
+        val accountLock = accountLocks.computeIfAbsent(accountKey) { Any() }
+        synchronized(accountLock) {
+            // 单账号间隔
+            if (minIntervalMs > 0) {
+                val last = lastRequestAt[accountKey]
+                if (last != null && com.ribbon.gateway.core.TimeSource.millis() - last < minIntervalMs) {
                     return false
                 }
-                if (counter.compareAndSet(cur, cur + 1)) break
             }
+            // 全局
+            if (maxGlobal > 0) {
+                while (true) {
+                    val cur = globalInFlight.get()
+                    if (cur >= maxGlobal) return false
+                    if (globalInFlight.compareAndSet(cur, cur + 1)) break
+                }
+            }
+            // 单账号：CAS 占槽，占不到回退全局计数
+            if (maxPerAccount > 0) {
+                val counter = accountInFlight.computeIfAbsent(accountKey) { AtomicInteger(0) }
+                while (true) {
+                    val cur = counter.get()
+                    if (cur >= maxPerAccount) {
+                        if (maxGlobal > 0) globalInFlight.decrementAndGet()
+                        return false
+                    }
+                    if (counter.compareAndSet(cur, cur + 1)) break
+                }
+            }
+            if (minIntervalMs > 0) {
+                lastRequestAt[accountKey] = com.ribbon.gateway.core.TimeSource.millis()
+            }
+            return true
         }
-        if (minIntervalMs > 0) {
-            lastRequestAt[accountKey] = com.ribbon.gateway.core.TimeSource.millis()
-        }
-        return true
     }
 
     /** 释放一个并发槽位。 */

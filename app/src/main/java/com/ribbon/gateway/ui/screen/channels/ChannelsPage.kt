@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import com.ribbon.gateway.ui.core.wbJellyClickable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -115,7 +116,7 @@ class ChannelsPage(
         val pageStates = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
 
         val pageKey = when {
-            openAccount != null -> "account"
+            openAccount != null -> "account:" + openAccount!!
             openRenewalLog != null -> "renewal:" + openRenewalLog
             openAutomation != null -> "automation:" + openAutomation
             openChannel != null -> "detail:" + openChannel
@@ -537,6 +538,10 @@ private fun ChannelDetailScreen(
     var checkinLabel by remember(channelId) { mutableStateOf("签到") }
     var checkinBusy by remember(channelId) { mutableStateOf(false) }
     var creditsBusy by remember(channelId) { mutableStateOf(false) }
+    var creditsProgress by remember(channelId) { mutableStateOf(0 to 0) }
+    var creditStates by remember(channelId) {
+        mutableStateOf<Map<String, com.ribbon.gateway.ui.core.components.WbRefreshState>>(emptyMap())
+    }
     var dialog by remember { mutableStateOf<DetailDialog?>(null) }
     var loginChannel by remember { mutableStateOf<Channel?>(null) }
 
@@ -667,6 +672,8 @@ private fun ChannelDetailScreen(
                 showRenewalLog = mine.isNotEmpty() && channel?.supportsRefresh == true,
                 allDisabled = mine.isNotEmpty() && mine.none { it.enabled },
                 refreshBusy = creditsBusy,
+                refreshDone = creditsProgress.first,
+                refreshTotal = creditsProgress.second,
                 checkinBusy = checkinBusy,
                 onRefresh = {
                     if (creditsBusy) return@DetailActionBar
@@ -674,12 +681,59 @@ private fun ChannelDetailScreen(
                     val pageGeneration = callbackGeneration.get()
                     fun isCurrent() = callbackGeneration.get() == pageGeneration &&
                         manualCreditsGeneration.get() == generation
+                    val targets = mine.filter { ChannelRegistry.of(it)?.supportsCredits != false }
+                    creditsProgress = 0 to targets.size
+                    creditStates = targets.associate {
+                        it.provider + "/" + it.uid to
+                            com.ribbon.gateway.ui.core.components.WbRefreshState.Waiting
+                    }
                     val started = runCatching {
-                        refreshCredits(context, store, mine, onChanged = {
-                            if (isCurrent()) accounts = store.snapshot()
-                        }, onDone = {
-                            if (isCurrent()) creditsBusy = false
-                        })
+                        refreshCredits(
+                            context = context,
+                            store = store,
+                            mine = mine,
+                            onChanged = {
+                                if (isCurrent()) accounts = store.snapshot()
+                            },
+                            onProgress = { done, total ->
+                                if (isCurrent()) creditsProgress = done to total
+                            },
+                            onAccountStart = { acc ->
+                                if (isCurrent()) {
+                                    creditStates = creditStates + (
+                                        acc.provider + "/" + acc.uid to
+                                            com.ribbon.gateway.ui.core.components.WbRefreshState.Refreshing
+                                    )
+                                }
+                            },
+                            onAccountResult = { acc, info ->
+                                if (isCurrent()) {
+                                    val latest = store.snapshot().firstOrNull {
+                                        it.provider == acc.provider && it.uid == acc.uid
+                                    } ?: acc
+                                    val kind = com.ribbon.gateway.channel.ChannelErrorText
+                                        .kindOf(latest.lastErrorKind)
+                                    val state = when {
+                                        info != null ->
+                                            com.ribbon.gateway.ui.core.components.WbRefreshState.Success
+                                        isCredentialDead(latest, System.currentTimeMillis()) ->
+                                            com.ribbon.gateway.ui.core.components.WbRefreshState.Invalid
+                                        latest.rateLimitedUntilMs > System.currentTimeMillis() ||
+                                            kind == com.ribbon.gateway.channel.ErrorKind.RateLimited ||
+                                            kind == com.ribbon.gateway.channel.ErrorKind.ModelRateLimited ->
+                                            com.ribbon.gateway.ui.core.components.WbRefreshState.RateLimited
+                                        else -> com.ribbon.gateway.ui.core.components.WbRefreshState.Failed
+                                    }
+                                    creditStates = creditStates + (acc.provider + "/" + acc.uid to state)
+                                }
+                            },
+                            onDone = {
+                                if (isCurrent()) {
+                                    creditsBusy = false
+                                    creditStates = emptyMap()
+                                }
+                            },
+                        )
                     }.getOrElse {
                         chToast(context, chErrorText(it, "刷新没开始"))
                         false
@@ -691,6 +745,7 @@ private fun ChannelDetailScreen(
                             if (callbackGeneration.get() == pageGeneration &&
                                 manualCreditsGeneration.get() == g && creditsBusy) {
                                 creditsBusy = false
+                                creditStates = emptyMap()
                                 chToast(context, "刷新超时，已解除等待；可再点一次重试")
                             }
                         }, CREDITS_UI_TIMEOUT_MS)
@@ -713,9 +768,11 @@ private fun ChannelDetailScreen(
                             if (isCurrent()) checkinLabel = done.toString() + "/" + total
                         },
                         onLabelChange = { label ->
-                            // busy 复位不受 isCurrent 限制；标签仅当前页写回。
-                            checkinBusy = false
-                            if (isCurrent()) checkinLabel = label
+                            // busy 与标签都只在当前任务写回：旧任务的迟到回调不能解除新任务的 busy
+                            if (isCurrent()) {
+                                checkinBusy = false
+                                checkinLabel = label
+                            }
                         },
                         onAccountsChanged = { if (isCurrent()) accounts = store.snapshot() },
                         )
@@ -764,6 +821,17 @@ private fun ChannelDetailScreen(
                     }
                 },
             )
+        }
+
+        if (creditsBusy) {
+            item(key = "refresh-progress") {
+                ChCard {
+                    com.ribbon.gateway.ui.core.components.WbRefreshProgress(
+                        done = creditsProgress.first,
+                        total = creditsProgress.second,
+                    )
+                }
+            }
         }
 
         // 活动任务入口的准入。
@@ -827,8 +895,12 @@ private fun ChannelDetailScreen(
                         now = now,
                         onOpen = { onOpenAccount(acc.uid) },
                         onToggle = { checked ->
-                            store.pool.put(acc.copy(enabled = checked))
-                            if (checked) store.armAutoRenew(acc.copy(enabled = true), queryCredits = false)
+                            val updated = store.pool.update(acc.provider, acc.uid) {
+                                it.copy(enabled = checked)
+                            }
+                            if (checked && updated != null) {
+                                store.armAutoRenew(updated, queryCredits = false)
+                            }
                             accounts = store.snapshot()
                         },
                         onUnblock = {
@@ -865,6 +937,7 @@ private fun ChannelDetailScreen(
                         },
                         pendingCredit = acc.creditDetail == null && !acc.creditFailed &&
                             ChannelRegistry.of(acc)?.supportsCredits != false,
+                        refreshState = creditStates[acc.provider + "/" + acc.uid],
                 )
             }
         }
@@ -967,6 +1040,8 @@ private fun DetailActionBar(
     showRenewalLog: Boolean,
     allDisabled: Boolean,
     refreshBusy: Boolean,
+    refreshDone: Int,
+    refreshTotal: Int,
     checkinBusy: Boolean,
     onRefresh: () -> Unit,
     onCheckin: () -> Unit,
@@ -983,14 +1058,20 @@ private fun DetailActionBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         ChTextButton(
-            text = if (refreshBusy) "刷新中…" else "刷新",
+            text = if (refreshBusy) "刷新 $refreshDone/$refreshTotal" else "刷新",
             tone = ChTone.ACCENT,
             enabled = !refreshBusy,
+            busy = refreshBusy,
             onClick = onRefresh,
             bold = true,
         )
         if (showCheckin) {
-            ChTextButton(text = checkinLabel, enabled = !checkinBusy, onClick = onCheckin)
+            ChTextButton(
+                text = checkinLabel,
+                enabled = !checkinBusy,
+                busy = checkinBusy,
+                onClick = onCheckin,
+            )
         }
         if (showLogin) {
             ChTextButton(text = "登录", onClick = onLogin)
@@ -1038,6 +1119,9 @@ private fun refreshCredits(
     store: AccountStore,
     mine: List<Account>,
     onChanged: () -> Unit,
+    onProgress: (Int, Int) -> Unit,
+    onAccountStart: (Account) -> Unit,
+    onAccountResult: (Account, com.ribbon.gateway.channel.Credits?) -> Unit,
     onDone: () -> Unit,
 ): Boolean {
     val targets = mine.filter { ChannelRegistry.of(it)?.supportsCredits != false }
@@ -1051,10 +1135,12 @@ private fun refreshCredits(
         onDone()
         return false
     }
-    chToast(context, "正在刷新 " + targets.size + " 个账号积分…")
+    chToast(context, "正在刷新 " + targets.size + " 个账号积分")
     val ok = java.util.concurrent.atomic.AtomicInteger(0)
     val bad = java.util.concurrent.atomic.AtomicInteger(0)
+    val done = java.util.concurrent.atomic.AtomicInteger(0)
     val main = android.os.Handler(android.os.Looper.getMainLooper())
+    onProgress(0, targets.size)
     // 单线程顺序刷新，同渠道连发间隔 1s 防上游限流（与 fetchAllCredits 同口径）
     val started = runCatching {
         Thread {
@@ -1064,9 +1150,15 @@ private fun refreshCredits(
                     runCatching { Thread.sleep(1000L) }
                 }
                 lastProvider = a.provider
+                main.post { onAccountStart(a) }
                 val info = runCatching { store.refreshCreditsBlocking(a) }.getOrNull()
                 if (info != null) ok.incrementAndGet() else bad.incrementAndGet()
-                main.post { onChanged() }
+                val finished = done.incrementAndGet()
+                main.post {
+                    onAccountResult(a, info)
+                    onProgress(finished, targets.size)
+                    onChanged()
+                }
             }
             main.post {
                 val msg = when {
@@ -1107,7 +1199,7 @@ private fun startCheckin(
         )
         return false
     }
-    onLabelChange("签到中…")
+    onLabelChange("签到中")
     store.checkinAll(
         provider = channelId,
         onProgress = { done, total -> onProgress(done, total) },
@@ -1253,11 +1345,7 @@ internal fun ChSelectRow(
             .fillMaxWidth()
             .heightIn(min = WbTheme.dimens.touchMin)
             .clip(RoundedCornerShape(WbTheme.radius.input))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onSelect,
-            )
+            .wbJellyClickable(onClick = onSelect)
             .padding(vertical = WbTheme.dimens.xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -46,8 +46,6 @@ object CookieCredential {
         "buddy_intl" to "https://www.workbuddy.ai",
         "loomy" to "https://loomyad.xunfei.cn",
         "raccoon" to "https://xiaohuanxiong.com",
-        "qodercn" to "https://qoder.com.cn",
-        "magicrew" to "https://www.letsmagic.cn",
         "codearts" to "https://www.huaweicloud.com",
         "minimax" to "https://www.minimaxi.com",
         "dumate" to "https://console.bce.baidu.com",

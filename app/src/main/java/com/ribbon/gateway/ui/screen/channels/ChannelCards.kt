@@ -36,6 +36,7 @@ import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountPool
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wbJellyClickable
 import com.ribbon.gateway.channel.ChannelErrors
 
 internal data class ChannelStats(
@@ -231,10 +232,7 @@ internal fun ChannelCard(
                     // 热区≥44dp：heightIn 在 clickable 之前。
                     .heightIn(min = WbTheme.dimens.touchMin)
                     .clip(WbShapes.continuous(WbTheme.radius.button))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onOpen() }
+                    .wbJellyClickable { onOpen() }
                     .padding(
                         start = WbTheme.dimens.sm,
                         end = WbTheme.dimens.xs,
@@ -413,7 +411,7 @@ internal fun creditOf(acc: Account, now: Long): CreditView {
         )
     }
     // 从未查过额度
-    return CreditView(value = "查询中…", note = "", tone = ChTone.NEUTRAL)
+    return CreditView(value = "等待查询", note = "", tone = ChTone.NEUTRAL)
 }
 
 internal fun infoLineOf(acc: Account, now: Long): String {
@@ -479,6 +477,7 @@ internal fun AccountCard(
     onReasonClick: (String) -> Unit,
     modifier: Modifier = Modifier,
     pendingCredit: Boolean = false,
+    refreshState: com.ribbon.gateway.ui.core.components.WbRefreshState? = null,
 ) {
     val status = statusOf(acc, now)
     val reason = failureReason(acc, now)
@@ -586,10 +585,7 @@ internal fun AccountCard(
                         text = reason,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { onReasonClick(reason) },
+                            .wbJellyClickable { onReasonClick(reason) },
                         style = WbTheme.type.micro,
                         color = if (status.tone == ChTone.BAD) {
                             WbTheme.colors.bad
@@ -606,6 +602,10 @@ internal fun AccountCard(
         Spacer(Modifier.height(WbTheme.dimens.sm))
         Row(verticalAlignment = Alignment.CenterVertically) {
             ChBadge(text = status.text, tone = status.tone)
+            if (refreshState != null) {
+                Spacer(Modifier.width(WbTheme.dimens.xs))
+                com.ribbon.gateway.ui.core.components.WbRefreshBadge(state = refreshState)
+            }
             if (acc.priority != DEFAULT_PRIORITY) {
                 Spacer(Modifier.width(WbTheme.dimens.xs))
                 ChBadge(

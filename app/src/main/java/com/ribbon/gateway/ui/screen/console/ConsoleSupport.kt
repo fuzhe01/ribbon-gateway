@@ -49,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import com.ribbon.gateway.ui.core.WbColors
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wbJellyClickable
 import java.util.Locale
 
 @Immutable
@@ -141,16 +142,6 @@ internal fun consoleTokens(): ConsoleTokens {
 }
 
 internal object HeroGlass {
-    val BlurRadius: Dp = 12.dp
-    val EdgeWidth: Dp = 0.8.dp
-
-    fun surface(colors: WbColors): Color =
-        (if (colors.isDark) colors.bg else colors.surface)
-            .copy(alpha = if (colors.isDark) 0.42f else 0.62f)
-
-    fun edge(colors: WbColors): Color =
-        colors.textPrimary.copy(alpha = if (colors.isDark) 0.34f else 0.18f)
-
     fun ambient(isDark: Boolean): Float = if (isDark) 0.05f else 0.07f
 }
 
@@ -213,10 +204,7 @@ internal fun CcKeyValueRow(
             .heightIn(min = tokens.touchMin)
             .then(
                 if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onClick() }
+                    Modifier.wbJellyClickable { onClick() }
                 } else Modifier
             ),
         verticalAlignment = Alignment.CenterVertically,
@@ -396,84 +384,48 @@ internal fun CcMissingAccountsDialog(
     onOpenAccount: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss) {
-        val shape = WbShapes.continuous(tokens.radiusCard)
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .background(tokens.surface)
-                .border(tokens.hairline, tokens.divider, shape)
-                .padding(tokens.cardPadding),
+    com.ribbon.gateway.ui.core.components.WbDialog(
+        title = accounts.size.toString() + " 个账号余额未获取",
+        onDismiss = onDismiss,
+        cancelText = null,
+        confirmText = "知道了",
+        onConfirm = onDismiss,
+    ) {
+        LazyColumn(
+            Modifier.heightIn(
+                max = with(LocalDensity.current) {
+                    LocalWindowInfo.current.containerSize.height.toDp()
+                } * 0.45f,
+            ),
         ) {
-            CcText(
-                text = accounts.size.toString() + " 个账号余额未获取",
-                style = tokens.heading,
-                color = tokens.textPrimary,
-            )
-            CcText(
-                text = "这些账号还没查额度，不计入上面总额。点账号可查看详情，回控制台点「刷新积分」补查。",
-                style = tokens.caption,
-                color = tokens.textSecondary,
-                modifier = Modifier.padding(top = tokens.gapXs),
-            )
-            LazyColumn(
-                Modifier
-                    .padding(top = tokens.gapMd)
-                    .heightIn(max = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } * 0.5f),
-            ) {
-                items(accounts, key = { it.uid }) { acc ->
-                    val channelName = ChannelRegistry.of(acc)?.displayName ?: acc.provider
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = tokens.touchMin)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { onOpenAccount(acc.uid) }
-                            .padding(vertical = tokens.gapSm),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            CcText(
-                                text = channelName + "：" + acc.nickname,
-                                style = tokens.label,
-                                color = tokens.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "查看账号详情",
-                            tint = tokens.textTertiary,
-                            modifier = Modifier.size(WbTheme.dimens.iconList),
-                        )
-                    }
-                }
-            }
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(top = tokens.gapLg),
-                horizontalArrangement = Arrangement.End,
-            ) {
-                CcText(
-                    text = "知道了",
-                    style = tokens.label,
-                    color = tokens.accent,
-                    weight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        // 热区≥44dp：heightIn 在 clickable 之前。
+            items(accounts, key = { it.provider + "/" + it.uid }) { acc ->
+                val channelName = ChannelRegistry.of(acc)?.displayName ?: acc.provider
+                Row(
+                    Modifier
+                        .fillMaxWidth()
                         .heightIn(min = tokens.touchMin)
-                        .clip(RoundedCornerShape(tokens.radiusButton))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                        ) { onDismiss() }
-                        .padding(horizontal = tokens.gapMd, vertical = tokens.gapSm),
-                )
+                        ) { onOpenAccount(acc.provider + "/" + acc.uid) }
+                        .padding(vertical = tokens.gapSm),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CcText(
+                        text = channelName + "：" + acc.nickname,
+                        style = tokens.label,
+                        color = tokens.textPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "查看账号详情",
+                        tint = tokens.textTertiary,
+                        modifier = Modifier.size(WbTheme.dimens.iconList),
+                    )
+                }
             }
         }
     }

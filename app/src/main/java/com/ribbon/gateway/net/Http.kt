@@ -1,7 +1,11 @@
 package com.ribbon.gateway.net
 
 import okhttp3.OkHttpClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.DisposableHandle
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 /**
  * 全局 HTTP 客户端。
@@ -28,4 +32,46 @@ object Http {
     val chatClient: OkHttpClient = client.newBuilder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .build()
+}
+
+/** 执行阻塞 OkHttp Call；仅 execute 阶段绑定取消，响应体生命周期交调用方管理。 */
+suspend fun okhttp3.Call.executeCancellable(): okhttp3.Response =
+    kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        cont.invokeOnCancellation { runCatching { cancel() } }
+        if (!cont.isActive) return@suspendCancellableCoroutine
+        try {
+            val response = execute()
+            if (cont.isActive) cont.resume(response) else response.close()
+        } catch (t: Throwable) {
+            if (cont.isActive) cont.resumeWithException(t)
+        }
+    }
+
+/** 响应体取消绑定：Job 结束时关闭响应；读完或交出 Streaming 前必须 dispose。 */
+suspend fun okhttp3.Response.bindCancellation(): DisposableHandle {
+    val job = kotlin.coroutines.coroutineContext[Job]
+    return job?.invokeOnCompletion { runCatching { close() } }
+        ?: DisposableHandle { }
+}
+
+/** 同步读完响应文本，局部绑定取消，随后解绑并关闭响应。 */
+suspend fun okhttp3.Response.readTextCancellable(): String {
+    val binding = bindCancellation()
+    return try {
+        body?.string().orEmpty()
+    } finally {
+        binding.dispose()
+        close()
+    }
+}
+
+/** 同步读完响应字节，局部绑定取消，随后解绑并关闭响应。 */
+suspend fun okhttp3.Response.readBytesCancellable(): ByteArray {
+    val binding = bindCancellation()
+    return try {
+        body?.bytes() ?: ByteArray(0)
+    } finally {
+        binding.dispose()
+        close()
+    }
 }

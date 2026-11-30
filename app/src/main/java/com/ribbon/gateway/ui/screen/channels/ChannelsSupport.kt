@@ -73,6 +73,8 @@ import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.ui.Ui
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wbJellyPress
+import com.ribbon.gateway.ui.core.wbJellyClickable
 import com.ribbon.gateway.ui.core.components.WbBadge
 import com.ribbon.gateway.ui.core.components.WbBadgeTone
 import java.util.Locale
@@ -144,22 +146,10 @@ internal fun ChCard(
     padding: Dp = WbTheme.dimens.cardPadding,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = WbShapes.continuous(WbTheme.radius.card)
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(WbTheme.colors.cardTranslucent)
-            .border(WbTheme.dimens.hairline, WbTheme.colors.cardBorder, shape)
-            .then(
-                if (onClick != null) {
-                    Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { onClick() }
-                } else Modifier
-            )
-            .padding(padding),
+    com.ribbon.gateway.ui.core.components.WbCard(
+        modifier = modifier,
+        onClick = onClick,
+        contentPadding = padding,
         content = content,
     )
 }
@@ -200,28 +190,38 @@ internal fun ChTextButton(
     modifier: Modifier = Modifier,
     tone: ChTone = ChTone.NEUTRAL,
     enabled: Boolean = true,
+    busy: Boolean = false,
     bold: Boolean = false,
 ) {
-    val color = if (enabled) toneColor(tone) else WbTheme.colors.textTertiary
+    val color = if (enabled && !busy) toneColor(tone) else WbTheme.colors.textTertiary
     Box(
         modifier = modifier
             .heightIn(min = WbTheme.dimens.touchMin)
             .clip(WbShapes.continuous(WbTheme.radius.button))
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() }
+            .background(if (busy) WbTheme.colors.accentSoft else Color.Transparent)
+            .wbJellyClickable(enabled = enabled && !busy, onClick = onClick)
             .padding(horizontal = WbTheme.dimens.sm),
         contentAlignment = Alignment.Center,
     ) {
-        ChText(
-            text = text,
-            style = WbTheme.type.label,
-            color = color,
-            weight = if (bold) FontWeight.SemiBold else null,
-            maxLines = 1,
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.xs),
+        ) {
+            if (busy) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(ChDim.spinnerLg),
+                    strokeWidth = ChDim.spinnerStroke,
+                    color = color,
+                )
+            }
+            ChText(
+                text = text,
+                style = WbTheme.type.label,
+                color = color,
+                weight = if (bold) FontWeight.SemiBold else null,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -231,28 +231,16 @@ internal fun ChPrimaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    busy: Boolean = false,
 ) {
-    val shape = WbShapes.continuous(WbTheme.radius.button)
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = ChDim.buttonMin)
-            .clip(shape)
-            .background(if (enabled) WbTheme.colors.accentSolid else WbTheme.colors.surfaceHighest)
-            .clickable(
-                enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
-        contentAlignment = Alignment.Center,
-    ) {
-        ChText(
-            text = text,
-            style = WbTheme.type.label,
-            color = if (enabled) WbTheme.colors.onAccent else WbTheme.colors.textTertiary,
-            weight = FontWeight.SemiBold,
-        )
-    }
+    com.ribbon.gateway.ui.core.components.WbButton(
+        text = text,
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        enabled = enabled,
+        busy = busy,
+        fillWidth = true,
+    )
 }
 
 @Composable
@@ -269,6 +257,11 @@ internal fun ChSwitch(
             checked -> WbTheme.colors.accentSolid
             else -> WbTheme.colors.surfaceHighest
         },
+        animationSpec = if (WbTheme.reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            androidx.compose.animation.core.tween(160)
+        },
         label = "chSwitchTrack",
     )
     val knobOffset by animateDpAsState(
@@ -277,7 +270,11 @@ internal fun ChSwitch(
         } else {
             WbTheme.dimens.xxs
         },
-        animationSpec = spring(dampingRatio = 0.8f, stiffness = 900f),
+        animationSpec = if (WbTheme.reduceMotion) {
+            androidx.compose.animation.core.snap()
+        } else {
+            spring(dampingRatio = 0.72f, stiffness = 700f)
+        },
         label = "chSwitchKnob",
     )
     Box(
@@ -364,18 +361,21 @@ internal fun ChRow(
     leading: (@Composable () -> Unit)? = null,
     danger: Boolean = false,
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = WbTheme.dimens.touchRow)
             .then(
                 if (onClick != null || onLongClick != null) {
-                    Modifier.combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = { onClick?.invoke() },
-                        onLongClick = onLongClick,
-                    )
+                    Modifier
+                        .wbJellyPress(interactionSource)
+                        .combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = { onClick?.invoke() },
+                            onLongClick = onLongClick,
+                        )
                 } else Modifier
             )
             .padding(vertical = WbTheme.dimens.sm),
@@ -428,102 +428,24 @@ internal fun ChDialog(
     onConfirm: (() -> Unit)? = null,
     discardText: String? = "取消",
     onDiscard: (() -> Unit)? = null,
+    confirmEnabled: Boolean = true,
+    confirmBusy: Boolean = false,
+    danger: Boolean = false,
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
-    val shape = WbShapes.continuous(WbTheme.radius.card)
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = WbTheme.dimens.pageMargin * 2)
-                .clip(shape)
-                .background(WbTheme.colors.surface)
-                .border(WbTheme.dimens.hairline, WbTheme.colors.cardBorder, shape)
-                .padding(WbTheme.dimens.cardPadding),
-        ) {
-            ChText(
-                text = title,
-                style = WbTheme.type.heading,
-                weight = FontWeight.SemiBold,
-                maxLines = 2,
-            )
-            if (!message.isNullOrEmpty()) {
-                Spacer(Modifier.height(WbTheme.dimens.sm))
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = ChDim.dialogMax)
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    ChText(
-                        text = message,
-                        style = WbTheme.type.caption,
-                        color = WbTheme.colors.textSecondary,
-                        maxLines = Int.MAX_VALUE,
-                    )
-                }
-            }
-            if (content != null) {
-                Spacer(Modifier.height(WbTheme.dimens.md))
-                Column(
-                    Modifier
-                        .heightIn(max = ChDim.dialogMax)
-                        .verticalScroll(rememberScrollState()),
-                ) { content() }
-            }
-            Spacer(Modifier.height(WbTheme.dimens.md))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (discardText != null) {
-                    Box(
-                        Modifier
-                            .heightIn(min = WbTheme.dimens.touchMin)
-                            .clip(WbShapes.continuous(WbTheme.radius.button))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) {
-                                if (onDiscard != null) onDiscard() else onDismiss()
-                            }
-                            .padding(horizontal = WbTheme.dimens.md),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ChText(
-                            text = discardText,
-                            style = WbTheme.type.label,
-                            color = WbTheme.colors.textSecondary,
-                        )
-                    }
-                }
-                if (confirmText != null) {
-                    Box(
-                        Modifier
-                            .heightIn(min = WbTheme.dimens.touchMin)
-                            .clip(WbShapes.continuous(WbTheme.radius.button))
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                            ) { onConfirm?.invoke() }
-                            .padding(horizontal = WbTheme.dimens.lg),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        ChText(
-                            text = confirmText,
-                            style = WbTheme.type.label,
-                            color = WbTheme.colors.accent,
-                            weight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    com.ribbon.gateway.ui.core.components.WbDialog(
+        title = title,
+        onDismiss = onDismiss,
+        message = message,
+        confirmText = confirmText,
+        onConfirm = onConfirm,
+        cancelText = discardText,
+        onCancel = onDiscard,
+        confirmEnabled = confirmEnabled,
+        confirmBusy = confirmBusy,
+        danger = danger,
+        content = content,
+    )
 }
 
 @Composable
@@ -758,7 +680,7 @@ internal fun rememberImportLauncher(
     val scope = (context.applicationContext as com.ribbon.gateway.RibbonApp).appScope
     return rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        chToast(context, "正在解析…")
+        chToast(context, "正在解析")
         scope.launch {
             val r = runCatching {
                 com.ribbon.gateway.data.AccountTransfer.import(context, store, uri)
@@ -788,7 +710,7 @@ internal fun rememberExportLauncher(
     val latestStore by rememberUpdatedState(store)
     return rememberLauncherForActivityResult(CreateZipDocumentContract()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        chToast(context, "正在导出…")
+        chToast(context, "正在导出")
         scopeCtx.launch {
             val n = runCatching {
                 val chosen = latestScope()

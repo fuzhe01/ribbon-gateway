@@ -22,6 +22,12 @@ object AccountTransfer {
     /** zip 解压后总量上限（防 zip bomb）。 */
     private const val MAX_INFLATED_BYTES = 100L * 1024 * 1024
 
+    /** 同一 SAF URI 的导入/导出在进程内互斥，避免读写交叉。 */
+    private val uriLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    private fun uriLock(uri: Uri): Any =
+        uriLocks.computeIfAbsent(uri.toString()) { Any() }
+
     /** 导入结果。 */
     data class ImportResult(
         val total: Int,
@@ -74,6 +80,7 @@ object AccountTransfer {
 
     /** 从 SAF URI 导入。支持 JSON 文件、zip 账号包（manifest + accounts 目录每号一文件）与裸数组。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
+        return synchronized(uriLock(uri)) {
         val bytes = runCatching {
             ctx.contentResolver.openInputStream(uri)?.use {
                 readBounded(it, MAX_IMPORT_BYTES, "账号包")
@@ -171,9 +178,20 @@ object AccountTransfer {
             val acc = parsed.copy(accessToken = at, refreshToken = rt)
             val existing = pool.get(acc.provider, acc.uid)
             if (existing != null) {
-                // 覆盖凭据，保留本机的开关与优先级
-                pool.put(acc.copy(enabled = existing.enabled, priority = existing.priority))
-                updated++
+                // 只在池内最新记录上合并凭据字段；本机开关、优先级与运行态全部保留
+                val merged = pool.update(acc.provider, acc.uid) { cur ->
+                    cur.copy(
+                        nickname = acc.nickname.ifEmpty { cur.nickname },
+                        accessToken = acc.accessToken,
+                        refreshToken = acc.refreshToken,
+                        expiresAtMs = acc.expiresAtMs,
+                        issuedAtMs = acc.issuedAtMs,
+                        refreshExpiresAtMs = acc.refreshExpiresAtMs,
+                        enterpriseId = acc.enterpriseId.ifEmpty { cur.enterpriseId },
+                        extra = if (acc.extra.length() > 0) acc.extra else cur.extra,
+                    )
+                }
+                if (merged != null) updated++ else failed++
             } else {
                 pool.put(acc)
                 added++
@@ -199,6 +217,7 @@ object AccountTransfer {
             failed = failed,
             channels = channels,
         )
+        }
     }
 
     /**
@@ -236,6 +255,7 @@ object AccountTransfer {
         provider: String? = null,
         includeDisabled: Boolean = false,
     ): Int {
+        return synchronized(uriLock(uri)) {
         val accounts = store.snapshot().filter { acc ->
             (provider == null || acc.provider == provider) &&
                 (includeDisabled || acc.enabled)
@@ -326,6 +346,7 @@ object AccountTransfer {
         } finally {
             staged.delete()
             if (!hadOriginal) backup.delete()
+        }
         }
     }
 }

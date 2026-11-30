@@ -45,6 +45,7 @@ import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.data.ModelPrefs
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbShapes
+import com.ribbon.gateway.ui.core.wbJellyClickable
 import com.ribbon.gateway.ui.core.components.WbBadge
 import com.ribbon.gateway.ui.core.components.WbBadgeTone
 import com.ribbon.gateway.ui.core.components.WbCard
@@ -140,7 +141,6 @@ class ModelsPage : WbPage {
                 }
                 // 「同步」= 重新拉清单（只读，不消耗额度）。
                 SyncButton(
-                    tokens = tokens,
                     loading = loading,
                     onClick = {
                         if (!loading) {
@@ -178,16 +178,20 @@ class ModelsPage : WbPage {
             val current = items
             Box(Modifier.fillMaxSize()) {
                 when {
-                    loading -> CenterHint(tokens, "加载中…")
+                    loading -> WbCard(
+                        modifier = Modifier.padding(tokens.pageMargin),
+                    ) {
+                        com.ribbon.gateway.ui.core.components.WbSkeleton(rows = 4)
+                    }
                     noAccount -> CenterHint(
                         tokens,
                         "「" + channelName(selectedId) + "」还没有账号\n\n" +
                             "到「渠道」页登录或导入后，这里会列出它的模型",
                     )
-                    error != null -> CenterHint(
-                        tokens,
-                        "拉取模型失败\n\n" + error + "\n\n" +
-                            "点右上角「同步」再试一次。如果还是不行，多半是这个号的登录过期了，去「渠道」页重新登录这个号",
+                    error != null -> com.ribbon.gateway.ui.core.components.WbErrorState(
+                        message = "拉取模型失败\n" + error.orEmpty(),
+                        onRetry = { reloadKey += 1 },
+                        modifier = Modifier.align(Alignment.Center),
                     )
                     current == null || current.isEmpty() -> CenterHint(
                         tokens,
@@ -252,7 +256,7 @@ private suspend fun fetchModels(ctx: android.content.Context, store: AccountStor
     for (acc in candidates) {
         try {
             val got = com.ribbon.gateway.store.AccountStore.get(ctx)
-                .fetchAndCacheModels(acc)
+                .fetchAndCacheModels(acc, catalogTicket)
             if (got.isNotEmpty()) {
                 ModelCatalog.putIds(catalogTicket, got)
                 return LoadResult.Ok(buildItems(ctx, pid, got))
@@ -303,7 +307,7 @@ private fun channelName(id: String): String =
 private fun subtitle(id: String, items: List<ModelItem>?, loading: Boolean): String {
     val ch = ChannelRegistry.byId(id)
     val name = ch?.displayName ?: "—"
-    if (loading) return "渠道：" + name + " · 加载中…"
+    if (loading) return "渠道：" + name + " · 加载中"
     if (items == null) return "渠道：" + name
     // 副标题统一「渠道：X · N 个模型」，解释性长句不占展示位。
     return "渠道：" + name + " · " + items.size + " 个模型"
@@ -319,10 +323,7 @@ private fun ChannelTab(
     Column(
         Modifier
             .heightIn(min = tokens.touchMin)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() },
+            .wbJellyClickable { onClick() },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Bottom,
     ) {
@@ -352,33 +353,15 @@ private fun ChannelTab(
 /** 同步按钮：点击重新拉模型清单（只读，不产生调用）。 */
 @Composable
 private fun SyncButton(
-    tokens: ConsoleTokens,
     loading: Boolean,
     onClick: () -> Unit,
 ) {
-    val shape = WbShapes.continuous(tokens.radiusButton)
-    Box(
-        Modifier
-            .heightIn(min = tokens.touchMin)
-            .clip(shape)
-            .border(tokens.hairline, tokens.accent.copy(alpha = if (loading) 0.3f else 0.55f), shape)
-            .clickable(
-                enabled = !loading,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick,
-            )
-            .padding(horizontal = tokens.gapMd),
-        contentAlignment = Alignment.Center,
-    ) {
-        CcText(
-            text = if (loading) "同步中…" else "同步",
-            style = tokens.label,
-            color = if (loading) tokens.textTertiary else tokens.accent,
-            weight = FontWeight.SemiBold,
-            maxLines = 1,
-        )
-    }
+    com.ribbon.gateway.ui.core.components.WbButton(
+        text = if (loading) "同步中" else "同步",
+        onClick = onClick,
+        busy = loading,
+        style = com.ribbon.gateway.ui.core.components.WbButtonStyle.Secondary,
+    )
 }
 
 @Composable
@@ -417,21 +400,14 @@ private fun ModelCard(
                     }
                 }
             }
-            Switch(
+            com.ribbon.gateway.ui.screen.channels.ChSwitch(
                 checked = checked,
                 onCheckedChange = { v ->
                     checked = v
                     onToggle(v)
                 },
+                label = item.name + " 显示",
                 modifier = Modifier.padding(start = tokens.gapMd),
-                colors = SwitchDefaults.colors(
-                    checkedThumbColor = tokens.onAccent,
-                    checkedTrackColor = tokens.accent,
-                    checkedBorderColor = tokens.accent,
-                    uncheckedThumbColor = tokens.textTertiary,
-                    uncheckedTrackColor = Color.Transparent,
-                    uncheckedBorderColor = tokens.divider,
-                ),
             )
         }
     }

@@ -28,7 +28,6 @@ import com.ribbon.gateway.ui.core.WbTheme
 @Composable
 internal fun StSubScaffold(
     title: String,
-    desc: String,
     onBack: (() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -51,12 +50,6 @@ internal fun StSubScaffold(
             style = WbTheme.type.title,
             color = WbTheme.colors.textPrimary,
             fontWeight = FontWeight.SemiBold,
-        )
-        Spacer(Modifier.height(StSpace.xxs))
-        Text(
-            text = desc,
-            style = WbTheme.type.caption,
-            color = WbTheme.colors.textTertiary,
         )
         Spacer(Modifier.height(StSpace.lg))
 

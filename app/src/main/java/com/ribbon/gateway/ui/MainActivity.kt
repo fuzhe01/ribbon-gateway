@@ -37,24 +37,29 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // 只有桌面入口恢复网关；开机恢复由 BootReceiver 按开关处理。
+        com.ribbon.gateway.GatewayService.start(applicationContext, manual = false)
         setContent {
             RibbonTheme {
                 val scope = rememberCoroutineScope()
                 val pagerState = rememberPagerState(pageCount = { 5 })
+                // 关闭动效时直接跳页，不跑滚动动画；rememberUpdatedState 避免闭包捕获旧值
+                val reduceNow by androidx.compose.runtime.rememberUpdatedState(
+                    com.ribbon.gateway.ui.core.rememberReduceMotion()
+                )
+                fun goChannels() {
+                    scope.launch {
+                        if (reduceNow) pagerState.scrollToPage(1)
+                        else pagerState.animateScrollToPage(1)
+                    }
+                }
                 val pages = remember {
                     listOf(
                         WbTabItem(Icons.Filled.Home, "控制台", ConsolePage(
-                            onOpenChannels = {
-                                scope.launch { pagerState.animateScrollToPage(1) }
-                            },
-                            onOpenAccount = { uid ->
-                                // 写入时解析 provider：不同渠道可能共享同一 uid，
-                                // ChannelsPage 按 provider/uid 复合键精确定位
-                                val acc = com.ribbon.gateway.store.AccountStore
-                                    .get(this@MainActivity).snapshot()
-                                    .firstOrNull { it.uid == uid }
-                                pendingAccount = (acc?.provider ?: "") + "/" + uid
-                                scope.launch { pagerState.animateScrollToPage(1) }
+                            onOpenChannels = { goChannels() },
+                            onOpenAccount = { key ->
+                                pendingAccount = key
+                                goChannels()
                             },
                         )),
                         WbTabItem(Icons.Filled.Person, "渠道", ChannelsPage(

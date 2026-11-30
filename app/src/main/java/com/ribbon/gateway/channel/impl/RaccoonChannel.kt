@@ -18,6 +18,7 @@ import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -394,10 +395,9 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
         return withContext(Dispatchers.IO) {
             try {
-                val resp = Http.chatClient.newCall(req).execute()
+                val resp = Http.chatClient.newCall(req).executeCancellable()
                 if (!resp.isSuccessful) {
-                    val text = resp.body?.string().orEmpty()
-                    resp.close()
+                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
                     return@withContext ChatResult.Failed(
                         code = resp.code,
                         kind = classifyRaccoon(resp.code, text),

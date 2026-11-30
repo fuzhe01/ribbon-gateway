@@ -35,6 +35,7 @@ import com.ribbon.gateway.data.KeepAlivePrefs
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.ribbon.gateway.channel.ChannelCapabilities
@@ -244,6 +245,18 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
     // 立刻续期进行中态：防连点，按钮文案与 enabled 都读它。
     var renewing by remember(channelId) { mutableStateOf(false) }
 
+    LaunchedEffect(channelId, renewing) {
+        if (!renewing) return@LaunchedEffect
+        while (true) {
+            logState = withContext(Dispatchers.IO) {
+                AutoTaskPrefs.renewLog(appContext, channelId) to
+                    AutoTaskPrefs.lastRenewAt(appContext, channelId)
+            }
+            refreshTick++
+            delay(700)
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
@@ -391,7 +404,8 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                 Spacer(Modifier.height(WbTheme.dimens.sm))
                 // 立刻续期：仅可续期渠道显示。进行中态防连点，完成后 toast 报真实结果。
                 ChPrimaryButton(
-                    text = if (renewing) "续期中…" else "立刻续期",
+                    text = if (renewing) "续期中" else "立刻续期",
+                    busy = renewing && !WbTheme.reduceMotion,
                     enabled = !renewing && accountCount > 0,
                     onClick = {
                         renewing = true
@@ -401,15 +415,56 @@ internal fun RenewalLogScreen(channelId: String, onBack: () -> Unit) {
                                 runCatching { store.renewChannelNowBlocking(channelId) }
                                     .getOrDefault(0)
                             }
+                            val finalLog = withContext(Dispatchers.IO) {
+                                AutoTaskPrefs.renewLog(appContext, channelId)
+                            }
+                            val batch = lastRenewBatch(
+                                finalLog.split('\n').filter { it.isNotBlank() },
+                            )
                             renewing = false
                             refreshTick++
                             chToast(
                                 appContext,
-                                if (ok > 0) "已续期 " + ok + " 个号" else "续期未成功，详见下方记录",
+                                when {
+                                    ok > 0 && batch.failed > 0 ->
+                                        "续期成功 " + ok + " 个，失败 " + batch.failed + " 个"
+                                    ok > 0 -> "已续期 " + ok + " 个号"
+                                    else -> "续期未成功，详见下方记录"
+                                },
                             )
                         }
                     },
                 )
+                if (renewing) {
+                    Spacer(Modifier.height(WbTheme.dimens.sm))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+                    ) {
+                        com.ribbon.gateway.ui.core.components.WbStatusDot(
+                            color = WbTheme.colors.accent,
+                            active = !WbTheme.reduceMotion,
+                        )
+                        ChText(
+                            text = "正在逐账号续期",
+                            style = WbTheme.type.caption,
+                            color = WbTheme.colors.textSecondary,
+                        )
+                    }
+                    Spacer(Modifier.height(WbTheme.dimens.xs))
+                    if (WbTheme.reduceMotion) {
+                        ChDivider()
+                    } else {
+                        androidx.compose.material3.LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(WbTheme.dimens.xxs),
+                            color = WbTheme.colors.accent,
+                            trackColor = WbTheme.colors.accentSoft,
+                        )
+                    }
+                }
                 // anyExpiringSoon：本渠道有账号 1 小时内到期
                 val anyExpiringSoon = channelAccounts.any { acc ->
                     val exp = acc.expiresAtMs

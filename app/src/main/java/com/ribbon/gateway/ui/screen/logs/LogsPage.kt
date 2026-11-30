@@ -280,7 +280,6 @@ class LogsPage : WbPage {
 
         if (confirmClear) {
             ConfirmDialog(
-                tokens = tokens,
                 title = "清空日志",
                 body = "会清空全部请求记录和原始日志 · 累计统计保留，且无法恢复。确定清空？",
                 confirmText = "清空",
@@ -650,7 +649,6 @@ private fun RequestRow(
     onToggleExpand: () -> Unit,
     onOpenDetail: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(tokens.radiusCard)
     // 三档：成功绿 / 警告黄（客户端断开、排队超时）/ 上游错误红。
     // 判定走 requestLevelOf（结构化 aborted + 本地未完成句式），不复用日志行级 logLevelOf。
     // 提到函数级：圆点与本行下方的错误文案共用同一判定，避免两处各判一次。
@@ -666,28 +664,18 @@ private fun RequestRow(
             errorText = rec.errorText,
         ),
     )
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(tokens.card)
-            .border(tokens.hairline, tokens.cardBorder, shape)
-            .combinedClickable(onClick = onOpenDetail, onLongClick = onToggleExpand)
-            .heightIn(min = tokens.touchMin)
-            .padding(tokens.cardPadding),
+    WbCard(
+        onClick = onOpenDetail,
+        onLongClick = onToggleExpand,
+        contentPadding = tokens.cardPadding,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(tokens.dotMd)
-                    .background(
-                        when (level) {
-                            RequestLevel.OK -> tokens.ok
-                            RequestLevel.WARN -> tokens.warn
-                            RequestLevel.ERROR -> tokens.bad
-                        },
-                        CircleShape,
-                    ),
+            com.ribbon.gateway.ui.core.components.WbStatusDot(
+                color = when (level) {
+                    RequestLevel.OK -> tokens.ok
+                    RequestLevel.WARN -> tokens.warn
+                    RequestLevel.ERROR -> tokens.bad
+                },
             )
             Spacer(Modifier.width(tokens.gapSm))
             Text(
@@ -873,12 +861,9 @@ private fun RawLogList(tokens: LogTokens, lines: List<String>, searching: Boolea
             state.scrollToItem(lines.lastIndex)
         }
     }
-    Column(
-        Modifier
-            .fillMaxSize()
-            .clip(RoundedCornerShape(tokens.radiusCard))
-            .background(tokens.surface)
-            .padding(horizontal = tokens.gapXs, vertical = tokens.gapXs),
+    WbCard(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = tokens.gapXs,
     ) {
         Text(
             text = "共 " + lines.size + " 条 \u00b7 新日志在底部",
@@ -945,82 +930,32 @@ private fun String.stripLevelMarker(): String =
 
 @Composable
 private fun ConfirmDialog(
-    tokens: LogTokens,
     title: String,
     body: String,
     confirmText: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = tokens.gapXl)
-                .clip(RoundedCornerShape(tokens.radiusCard))
-                .background(tokens.surface)
-                .padding(tokens.cardPadding),
-        ) {
-            Text(
-                text = title,
-                style = TextStyle(
-                    fontSize = tokens.textHeading,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.textPrimary,
-                ),
-            )
-            Spacer(Modifier.height(tokens.gapSm))
-            Text(
-                text = body,
-                style = TextStyle(
-                    fontSize = tokens.textLabel,
-                    color = tokens.textSecondary,
-                    lineHeight = tokens.lineHeightBody,
-                ),
-            )
-            Spacer(Modifier.height(tokens.gapLg))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(tokens.gapSm),
-            ) {
-                WbButton(
-                    text = "取消",
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    style = WbButtonStyle.Secondary,
-                    fillWidth = true,
-                )
-                WbButton(
-                    text = confirmText,
-                    onClick = onConfirm,
-                    modifier = Modifier.weight(1f),
-                    style = WbButtonStyle.Danger,
-                    fillWidth = true,
-                )
-            }
-        }
-    }
+    com.ribbon.gateway.ui.core.components.WbDialog(
+        title = title,
+        message = body,
+        onDismiss = onDismiss,
+        confirmText = confirmText,
+        onConfirm = onConfirm,
+        danger = true,
+    )
 }
 
 @Composable
 private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+    com.ribbon.gateway.ui.core.components.WbDialog(
+        title = "请求详情",
+        onDismiss = onDismiss,
+        cancelText = "关闭",
+        confirmText = "复制",
+        onConfirm = { copyDetail(ctx, rec) },
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = tokens.gapSm)
-                .heightIn(max = tokens.dialogMaxHeight)
-                .clip(RoundedCornerShape(tokens.radiusCard))
-                .background(tokens.surface)
-                .padding(tokens.cardPadding),
-        ) {
             // 与列表行同一判据 requestLevelOf，详情颜色与圆点一致
             val level = requestLevelOf(
                 RequestLevelInput(
@@ -1034,17 +969,8 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                     errorText = rec.errorText,
                 ),
             )
-            Text(
-                text = "请求详情",
-                style = TextStyle(
-                    fontSize = tokens.textHeading,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.textPrimary,
-                ),
-            )
-            Spacer(Modifier.height(tokens.gapMd))
             LazyColumn(
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.heightIn(max = tokens.dialogMaxHeight),
                 verticalArrangement = Arrangement.spacedBy(tokens.gapSm),
             ) {
                 item {
@@ -1108,26 +1034,6 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                     item { DetailLine(tokens, "原文", "未保存原文") }
                 }
             }
-            Spacer(Modifier.height(tokens.gapMd))
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(tokens.gapSm),
-            ) {
-                WbButton(
-                    text = "复制",
-                    onClick = { copyDetail(ctx, rec) },
-                    modifier = Modifier.weight(1f),
-                    style = WbButtonStyle.Secondary,
-                    fillWidth = true,
-                )
-                WbButton(
-                    text = "关闭",
-                    onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    fillWidth = true,
-                )
-            }
-        }
     }
 }
 

@@ -67,6 +67,7 @@ import com.ribbon.gateway.data.NetworkPrefs
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wbJellyClickable
 import com.ribbon.gateway.ui.core.components.WbBadge
 import com.ribbon.gateway.ui.core.components.WbBadgeTone
 import com.ribbon.gateway.ui.core.components.WbButton
@@ -94,8 +95,7 @@ private data class ConsoleAgg(
 
 class ConsolePage(
     private val onOpenChannels: () -> Unit = {},
-    // 「余额未获取」弹窗点某账号 → 跳该账号详情。uid 由 MainActivity 写进跨页瞬时信号，
-    // ChannelsPage 消费后打开 AccountDetailScreen。默认空实现保持旧调用点兼容。
+    // 跨页传递 provider/uid 复合键，打开对应账号详情。
     private val onOpenAccount: (String) -> Unit = {},
 ) : WbPage {
 
@@ -241,7 +241,6 @@ class ConsolePage(
 
                 HeroCard(
                     tokens = tokens,
-                    backdrop = backdrop,
                     modifier = introModifier(1, reduceMotion, offsetPx),
                     running = running,
                     starting = starting,
@@ -379,7 +378,6 @@ class ConsolePage(
 @Composable
 private fun HeroCard(
     tokens: ConsoleTokens,
-    backdrop: Backdrop,
     modifier: Modifier,
     running: Boolean,
     starting: Boolean,
@@ -402,16 +400,13 @@ private fun HeroCard(
     creditsRefreshing: Pair<Int, Int>?,
 ) {
     val shape = remember(tokens.radiusCard) { WbShapes.continuous(tokens.radiusCard) }
-    val surface = HeroGlass.surface(tokens.wbColors)
-    val edge = HeroGlass.edge(tokens.wbColors)
-    val blurPx = with(LocalDensity.current) { HeroGlass.BlurRadius.toPx() }
 
     // 状态文案：启动中/运行中/存储降级/启动失败/未启动；存储降级与运行中可并存。
     val statusText = when {
         storageDegraded && running -> "运行中 · 存储降级"
         storageDegraded -> "存储降级"
         running -> "运行中"
-        starting -> "启动中…"
+        starting -> "启动中"
         startError.isNotEmpty() -> "启动失败"
         else -> "未启动"
     }
@@ -423,37 +418,23 @@ private fun HeroCard(
         else -> tokens.textTertiary
     }
 
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .drawBackdrop(
-                backdrop = backdrop,
-                shape = { shape },
-                effects = {
-                    vibrancy()
-                    blur(blurPx)
-                },
-                highlight = { Highlight(alpha = if (tokens.isDark) 0.55f else 0.75f) },
-                shadow = { Shadow(alpha = if (tokens.isDark) 0.45f else 0.42f) },
-                onDrawSurface = { drawRect(surface) },
-            )
-            .border(HeroGlass.EdgeWidth, edge, shape)
-            .padding(tokens.cardPadding),
+    com.ribbon.gateway.ui.core.components.GlassSurface(
+        backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
+        shape = shape,
+        tint = tokens.wbColors.card,
+        modifier = modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().padding(tokens.cardPadding)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(tokens.dotSm)
-                        .clip(CircleShape)
-                        .background(
-                            when {
-                                running -> tokens.accent
-                                starting -> tokens.textSecondary
-                                startError.isNotEmpty() -> tokens.bad
-                                else -> tokens.textTertiary
-                            }
-                        )
+                com.ribbon.gateway.ui.core.components.WbStatusDot(
+                    color = when {
+                        storageDegraded -> tokens.warn
+                        running -> tokens.ok
+                        starting -> tokens.accent
+                        startError.isNotEmpty() -> tokens.bad
+                        else -> tokens.textTertiary
+                    },
+                    active = starting,
                 )
                 CcText(
                     text = statusText,
@@ -520,10 +501,7 @@ private fun HeroCard(
                                     // 热区≥44dp：heightIn 在 clickable 之前。
                                     Modifier
                                         .heightIn(min = tokens.touchMin)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                        ) { onShowMissing() }
+                                        .wbJellyClickable { onShowMissing() }
                                 } else Modifier
                             ),
                     )
@@ -536,6 +514,8 @@ private fun HeroCard(
                     text = gatewayErrorText(startError),
                     style = tokens.caption,
                     color = tokens.bad,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(top = tokens.gapSm),
                 )
             }
@@ -592,11 +572,12 @@ private fun HeroCard(
                 WbButton(
                     text = when {
                         running -> "暂停网关"
-                        starting -> "启动中…"
+                        starting -> "启动中"
                         else -> "启动网关"
                     },
                     onClick = onToggle,
                     enabled = !starting,
+                    busy = starting,
                     modifier = Modifier.weight(1f),
                     style = if (running) WbButtonStyle.Secondary else WbButtonStyle.Primary,
                     fillWidth = true,
@@ -612,9 +593,17 @@ private fun HeroCard(
                     },
                     onClick = onRefreshCredits,
                     enabled = running && refreshing == null,
+                    busy = refreshing != null,
                     style = WbButtonStyle.Secondary,
                     modifier = Modifier.weight(1f),
                     fillWidth = true,
+                )
+            }
+            if (refreshing != null) {
+                Spacer(Modifier.height(tokens.gapSm))
+                com.ribbon.gateway.ui.core.components.WbRefreshProgress(
+                    done = refreshing.first,
+                    total = refreshing.second,
                 )
             }
             if (!running) {
@@ -707,10 +696,7 @@ private fun OverviewCard(
                     Modifier
                         .padding(top = tokens.gapXs)
                         .heightIn(min = tokens.touchMin)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onOpenChannels() },
+                        .wbJellyClickable { onOpenChannels() },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     WbBadge(
@@ -750,7 +736,7 @@ private fun GuideImportCard(
             )
             CcText(
                 text = "在「渠道」页选择平台，登录或导入账号文件。" +
-                    "支持 Trae / Qoder / WorkBuddy / Loomy 等渠道，" +
+                    "支持 Trae / WorkBuddy / Loomy 等渠道，" +
                     "同一渠道可加多个账号，按路由组策略调度。",
                 style = tokens.caption,
                 color = tokens.textSecondary,
@@ -795,10 +781,7 @@ private fun GuideImportCard(
                         // 热区≥44dp：heightIn 在 clickable 之前。
                         .heightIn(min = tokens.touchMin)
                         .clip(WbShapes.continuous(tokens.radiusButton))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { onOpenChannels() }
+                        .wbJellyClickable { onOpenChannels() }
                         .padding(horizontal = tokens.gapSm, vertical = tokens.gapSm),
                 )
             }
@@ -923,10 +906,7 @@ private fun GuideClientCard(
                         // 热区≥44dp：heightIn 在 clickable 之前。
                         .heightIn(min = tokens.touchMin)
                         .clip(WbShapes.continuous(tokens.radiusButton))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                        ) { modelsExpanded = !modelsExpanded }
+                        .wbJellyClickable { modelsExpanded = !modelsExpanded }
                         .padding(vertical = tokens.gapSm),
                 )
                 CcText(
@@ -1009,10 +989,7 @@ private fun GuideCopyChip(
             // 热区≥44dp：heightIn 在 clickable 之前。
             .heightIn(min = tokens.touchMin)
             .clip(WbShapes.continuous(tokens.radiusButton))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { onClick() }
+            .wbJellyClickable { onClick() }
             .padding(horizontal = tokens.gapSm, vertical = tokens.gapSm),
     )
 }
@@ -1184,28 +1161,48 @@ private fun refreshAllCredits(
             System.currentTimeMillis() - it.creditsCheckedAtMs < 6 * 3600_000L
     }.sumOf { it.credits.coerceAtLeast(0.0) }
     val before = pointSum()
-    val ok = intArrayOf(0)
-    val fail = intArrayOf(0)
-    val done = intArrayOf(0)
+    val ok = java.util.concurrent.atomic.AtomicInteger(0)
+    val fail = java.util.concurrent.atomic.AtomicInteger(0)
+    // 每个账号按 provider/uid 记 started/settled：同渠道多号与跨渠道同 uid 都不会互相顶掉
+    val started = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    val settled = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    val done = java.util.concurrent.atomic.AtomicInteger(0)
     val finished = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    fun keyOf(a: com.ribbon.gateway.store.Account): String = a.provider + "/" + a.uid
+
     fun finish() {
+        val current = isCurrent(generation)
+        // 未全部结算时提前返回，不占 finished 位；陈旧世代直接收尾
+        if (current && settled.size < total) return
         if (!finished.compareAndSet(false, true)) return
-        if (!isCurrent(generation)) {
+        if (!current) {
             onDone()
             return
         }
+        // 0 结果（既没成功也没失败）不能显示成功
         val after = pointSum()
         val gained = after - before
+        val okN = ok.get()
+        val failN = fail.get()
         val msg = when {
-            fail[0] > 0 && ok[0] == 0 -> "刷新失败：" + fail[0] + " 个账号都没查到额度"
-            fail[0] > 0 -> "成功 " + ok[0] + " 个，失败 " + fail[0] + " 个"
+            okN == 0 && failN > 0 -> "刷新失败：" + failN + " 个账号都没查到额度"
+            okN == 0 -> "没有账号返回额度结果"
+            failN > 0 -> "成功 " + okN + " 个，失败 " + failN + " 个"
             gained > 0.0001 -> "积分已刷新，新增 " + formatCredits(gained)
             else -> "积分已刷新，共 " + formatCredits(after)
         }
         if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(msg)) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, msg, Toast.LENGTH_SHORT)
-        onProgress(total, total)
         onDone()
+    }
+
+    // 单账号幂等结算：超时与正常回调谁先到都算一次，后到的不重复计数
+    fun settle(a: com.ribbon.gateway.store.Account, success: Boolean) {
+        if (!settled.add(keyOf(a))) return
+        if (success) ok.incrementAndGet() else fail.incrementAndGet()
+        val d = done.incrementAndGet()
+        if (isCurrent(generation)) onProgress(d, total)
+        if (settled.size >= total) finish()
     }
 
     fun runBatch(from: Int) {
@@ -1232,14 +1229,15 @@ private fun refreshAllCredits(
         }
 
         batch.forEach { a ->
+            if (!started.add(keyOf(a))) return@forEach
             store.refreshCredits(a) { info ->
-                if (info != null) ok[0]++ else fail[0]++
-                done[0]++
-                onProgress(minOf(done[0], total), total)
+                settle(a, info != null)
                 if (remain.decrementAndGet() <= 0) advance()
             }
         }
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            // 超时：本批未结算的号统一记一次失败（settle 幂等，回调随后到达不会重复计）
+            batch.forEach { a -> settle(a, false) }
             advance()
         }, CREDITS_BATCH_TIMEOUT_MS)
     }
@@ -1248,6 +1246,8 @@ private fun refreshAllCredits(
     try {
         runBatch(0)
     } catch (t: Throwable) {
+        // 异常中断：剩余账号按失败结算后收尾，不悬挂进度
+        targets.forEach { a -> settle(a, false) }
         finish()
     }
 }

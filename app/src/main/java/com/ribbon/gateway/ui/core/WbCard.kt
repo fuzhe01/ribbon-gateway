@@ -1,8 +1,9 @@
 package com.ribbon.gateway.ui.core.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,12 +14,15 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wbJellyClickable
+import com.ribbon.gateway.ui.core.wbJellyPress
 
 enum class WbCardMaterial {
     Solid,
@@ -28,10 +32,12 @@ enum class WbCardMaterial {
     Translucent,
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WbCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     material: WbCardMaterial = WbCardMaterial.Translucent,
     contentPadding: Dp = WbTheme.dimens.cardPadding,
     content: @Composable ColumnScope.() -> Unit,
@@ -39,44 +45,44 @@ fun WbCard(
     val colors = WbTheme.colors
     val dimens = WbTheme.dimens
     val shape = WbShapes.continuous(WbTheme.radius.card)
-    // Translucent 走 G1 液态玻璃：采样壁纸层做边缘折射，无背景层时组件内降级
-    if (material == WbCardMaterial.Translucent) {
-        GlassSurface(
-            backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
-            shape = shape,
-            radius = WbTheme.radius.card,
-            modifier = modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(shape)
-                    .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-                    .padding(contentPadding),
-                verticalArrangement = Arrangement.spacedBy(dimens.xs),
-                content = content,
-            )
-        }
-        return
-    }
     val fill = when (material) {
         WbCardMaterial.Solid -> colors.card
         WbCardMaterial.Frosted -> colors.cardAlt
         WbCardMaterial.Translucent -> colors.cardTranslucent
     }
+    GlassSurface(
+        backdrop = com.ribbon.gateway.ui.core.LocalGlassBackdrop.current,
+        shape = shape,
+        tint = fill,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .then(
+                    when {
+                        onLongClick != null -> {
+                            val source = remember { MutableInteractionSource() }
+                            Modifier
+                                .wbJellyPress(source)
+                                .combinedClickable(
+                                    interactionSource = source,
+                                    indication = null,
+                                    onClick = { onClick?.invoke() },
+                                    onLongClick = onLongClick,
+                                )
+                        }
+                        onClick != null -> Modifier.wbJellyClickable(onClick = onClick)
+                        else -> Modifier
+                    }
+                )
+                .padding(contentPadding),
+            verticalArrangement = Arrangement.spacedBy(dimens.xs),
+            content = content,
+        )
+    }
 
-    val base = modifier
-        .fillMaxWidth()
-        .clip(shape)
-        .background(fill)
-        .border(dimens.hairline, colors.cardBorder, shape)
-    val clickable = if (onClick != null) base.clickable(onClick = onClick) else base
-
-    Column(
-        modifier = clickable.padding(contentPadding),
-        verticalArrangement = Arrangement.spacedBy(dimens.xs),
-        content = content,
-    )
 }
 
 @Composable

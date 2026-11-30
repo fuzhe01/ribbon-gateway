@@ -96,7 +96,7 @@ class RefreshScheduler(
 
     private val slots = java.util.concurrent.ConcurrentHashMap<String, Slot>()
 
-    /** 为账号安排续期；expiresAtMs<=0（永久/未知）只取消旧任务不排期。 */
+    /** 为账号安排续期；expiresAtMs<=0（永久/未知）只取消旧任务不排期。状态更新在 slot 锁内。 */
     fun arm(
         accountUid: String,
         expiresAtMs: Long,
@@ -106,33 +106,37 @@ class RefreshScheduler(
         policy: com.ribbon.gateway.channel.RefreshCapability? = null,
     ) {
         val slot = slots.getOrPut(accountUid) { Slot() }
-        slot.generation++
-        slot.retryCount = 0
-        slot.job?.cancel()
+        synchronized(slot) {
+            slot.generation++
+            slot.retryCount = 0
+            slot.job?.cancel()
 
-        if (expiresAtMs <= 0L) {
-            // 永久凭据不排期，取消旧任务
-            slot.job = null
-            return
-        }
+            if (expiresAtMs <= 0L) {
+                // 永久凭据不排期，取消旧任务
+                slot.job = null
+                return
+            }
 
-        val triggerAt = if (policy != null && policy.supported) {
-            triggerAt(policy, expiresAtMs, issuedAtMs, refreshExpiresAtMs, nowMs)
-        } else expiresAtMs - LEAD_MS
-        val delayMs = firstDelayMs(triggerAt, nowMs)
-        val gen = slot.generation
-        slot.job = scope.launch {
-            delay(delayMs)
-            runOnce(accountUid, slot, gen)
+            val triggerAt = if (policy != null && policy.supported) {
+                triggerAt(policy, expiresAtMs, issuedAtMs, refreshExpiresAtMs, nowMs)
+            } else expiresAtMs - LEAD_MS
+            val delayMs = firstDelayMs(triggerAt, nowMs)
+            val gen = slot.generation
+            slot.job = scope.launch {
+                delay(delayMs)
+                runOnce(accountUid, slot, gen)
+            }
         }
     }
 
     /** 取消账号的续期安排；在途任务因世代号变化放弃重试，slot 顺手移出。 */
     fun stop(accountUid: String) {
         val slot = slots[accountUid] ?: return
-        slot.generation++
-        slot.job?.cancel()
-        slot.job = null
+        synchronized(slot) {
+            slot.generation++
+            slot.job?.cancel()
+            slot.job = null
+        }
         slots.remove(accountUid, slot)
     }
 
@@ -144,10 +148,14 @@ class RefreshScheduler(
     /** 立即续期一次（启动时处理已在到期窗口内的凭据）；成功后调用方用新到期时间再 [arm]。 */
     suspend fun refreshNow(accountUid: String) {
         val slot = slots.getOrPut(accountUid) { Slot() }
-        slot.generation++
-        slot.retryCount = 0
-        slot.job?.cancel()
-        runOnce(accountUid, slot, slot.generation)
+        val gen = synchronized(slot) {
+            slot.generation++
+            slot.retryCount = 0
+            slot.job?.cancel()
+            slot.job = null
+            slot.generation
+        }
+        runOnce(accountUid, slot, gen)
     }
 
     /** 首次续期延迟：加 0–59 秒抖动错开多账号；已到点的也加抖动，避免启动即齐发。 */
@@ -164,38 +172,48 @@ class RefreshScheduler(
     }
 
     private suspend fun runOnce(accountUid: String, slot: Slot, gen: Long) {
+        // delay 结束后、发网络请求前再核世代；已 stop/arm 的旧任务不再打上游
+        if (synchronized(slot) { gen != slot.generation }) return
         // 成功但没换出新凭据（onRefresh 返回 false）：按慢速档重试，不静默停链
         val renewed = try {
             onRefresh(accountUid)
         } catch (e: Throwable) {
             onError(accountUid, e)
-            // 世代号变了 = 期间被 stop/arm 过，不再重试
-            if (gen != slot.generation) return
-            // 彻底失效不重试，交给用户重新登录；网络类快速重试；其他慢速重试
-            if (e is RefreshFailure.TokenExpired) return
-            if (slot.retryCount >= MAX_RETRY) {
-                RLog.w("Refresh", "账号 $accountUid 已连续重试 $MAX_RETRY 次，停等下一轮调度")
-                return
+            val retryMs = synchronized(slot) {
+                // 世代号变了 = 期间被 stop/arm 过，不再重试
+                if (gen != slot.generation) return
+                // 彻底失效不重试，交给用户重新登录；网络类快速重试；其他慢速重试
+                if (e is RefreshFailure.TokenExpired) return
+                if (slot.retryCount >= MAX_RETRY) {
+                    RLog.w("Refresh", "账号 $accountUid 已连续重试 $MAX_RETRY 次，停等下一轮调度")
+                    return
+                }
+                slot.retryCount++
+                val base = if (e is RefreshFailure.Network) RETRY_NETWORK_MS else RETRY_OTHER_MS
+                retryDelayMs(base, slot.retryCount)
             }
-            slot.retryCount++
-            val base = if (e is RefreshFailure.Network) RETRY_NETWORK_MS else RETRY_OTHER_MS
-            scheduleRetry(accountUid, slot, gen, retryDelayMs(base, slot.retryCount))
+            scheduleRetry(accountUid, slot, gen, retryMs)
             return
         }
-        if (!renewed && gen == slot.generation) {
-            if (slot.retryCount >= MAX_RETRY) return
-            slot.retryCount++
-            scheduleRetry(accountUid, slot, gen,
-                retryDelayMs(RETRY_OTHER_MS, slot.retryCount))
+        if (!renewed) {
+            val retryMs = synchronized(slot) {
+                if (gen != slot.generation) return
+                if (slot.retryCount >= MAX_RETRY) return
+                slot.retryCount++
+                retryDelayMs(RETRY_OTHER_MS, slot.retryCount)
+            }
+            scheduleRetry(accountUid, slot, gen, retryMs)
         }
     }
 
-    /** 排一次重试；scope 已取消时放弃。 */
+    /** 排一次重试；scope 已取消时放弃。job 更新与世代状态同用 slot 锁。 */
     private fun scheduleRetry(accountUid: String, slot: Slot, gen: Long, retryMs: Long) {
         if (!scope.isActive) return
-        slot.job = scope.launch {
-            delay(retryMs)
-            runOnce(accountUid, slot, gen)
+        synchronized(slot) {
+            slot.job = scope.launch {
+                delay(retryMs)
+                runOnce(accountUid, slot, gen)
+            }
         }
     }
 }

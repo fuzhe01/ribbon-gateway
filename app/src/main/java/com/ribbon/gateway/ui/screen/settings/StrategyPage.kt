@@ -25,7 +25,6 @@ internal fun StrategyPage(onBack: () -> Unit) {
 
     StSubScaffold(
         title = "选号策略",
-        desc = "请求交给哪个账号",
         onBack = onBack,
     ) {
         StSection(title = "策略") {

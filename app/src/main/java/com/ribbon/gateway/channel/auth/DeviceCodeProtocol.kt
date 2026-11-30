@@ -5,10 +5,9 @@ import com.ribbon.gateway.store.Account
 /**
  * 设备码 / 授权轮询登录协议。
  *
- * 三种上游形状共用这一套：
- * - MiniMax：`verifyUri` + `userCode`，用户在浏览器里输码
- * - Qoder：`authorizeUrl` + flowId/flowSecret，用户点授权后服务端生成凭据
- * - WorkBuddy：`authUrl` + state，同上
+ * 上游设备码与授权轮询形状共用这一套：
+ * - 有用户码：界面展示验证码，用户在浏览器里输码
+ * - 无用户码：界面只给授权地址，用户确认后由服务端生成凭据
  *
  * 渠道实现这个接口后把 `loginKind` 标成 `Channel.LoginKind.DEVICE_CODE`。
  */
@@ -29,7 +28,7 @@ interface DeviceCodeProtocol {
  * 返回账号表示完成；抛异常表示这次登录已失败，界面停止轮询并显示原因。
  */
 data class DeviceCodeSession(
-    /** 用户要输入的码。没有码的渠道（Qoder / WorkBuddy）留空串。 */
+    /** 用户要输入的码。纯授权确认流程留空串。 */
     val userCode: String,
 
     /** 用户要打开的授权地址。 */

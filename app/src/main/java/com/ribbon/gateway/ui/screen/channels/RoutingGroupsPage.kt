@@ -299,7 +299,7 @@ private fun GroupDetailScreen(
         contentPadding = PaddingValues(
             start = WbTheme.dimens.pageMargin,
             end = WbTheme.dimens.pageMargin,
-            bottom = WbTheme.dimens.lg,
+            bottom = WbTheme.dimens.navFloatSpace,
         ),
         verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.listItemGap),
     ) {
@@ -1187,7 +1187,7 @@ private suspend fun loadOneChannel(
                         // 凭据不可用或已标失效的号在发请求前跳过，避免无关失败污染 lastErr
                         if (a.authInvalid || !store.isCredentialUsable(a)) continue
                         val r = runCatching {
-                            store.fetchAndCacheModels(a)
+                            store.fetchAndCacheModels(a, catalogTicket)
                         }
                         if (r.isSuccess) {
                             anySucceeded = true

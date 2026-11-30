@@ -22,13 +22,16 @@ object ModelCatalog {
         val supportsImages: Boolean = false,
     )
 
-    data class FetchTicket(val provider: String)
+    data class FetchTicket(val provider: String, val generation: Long)
 
     private val lock = Any()
     private val entries = mutableMapOf<String, Entry>()
 
     /** 各渠道最近一次拉取成功的时刻（毫秒）。用于 [isFresh] 判 TTL。 */
     private val fetchedAt = mutableMapOf<String, Long>()
+
+    /** 各渠道当前拉取序号；旧序号的响应不再入库。 */
+    private val fetchGenerations = mutableMapOf<String, Long>()
 
     /** 模型表缓存有效期；过期只标「可能已变」，旧列表仍可用。 */
     private val TTL_MS = 6 * 60 * 60 * 1000L
@@ -42,12 +45,22 @@ object ModelCatalog {
         entries["$provider/$model"]
     }
 
-    /** 开始拉取某渠道的模型表；拉取在渠道层做，结果用 [put] 写入。 */
-    fun beginFetch(provider: String): FetchTicket = FetchTicket(provider)
+    /** 开始拉取某渠道的模型表；每次递增该渠道序号，旧 ticket 结果会被拒绝。 */
+    fun beginFetch(provider: String): FetchTicket = synchronized(lock) {
+        val next = (fetchGenerations[provider] ?: 0L) + 1L
+        fetchGenerations[provider] = next
+        FetchTicket(provider, next)
+    }
+
+    /** 当前序号是否仍是该渠道最新拉取；供池内模型写回校验。 */
+    fun isCurrent(ticket: FetchTicket): Boolean = synchronized(lock) {
+        fetchGenerations[ticket.provider] == ticket.generation
+    }
 
     /** 写入拉取结果：按本轮集合替换该渠道条目。 */
     fun put(ticket: FetchTicket, models: List<JSONObject>): Boolean {
         synchronized(lock) {
+            if (fetchGenerations[ticket.provider] != ticket.generation) return false
             val fresh = LinkedHashMap<String, Entry>()
             for (m in models) {
                 val id = m.optString("id")
@@ -76,6 +89,7 @@ object ModelCatalog {
     /** 只登记模型 id（无元数据的渠道用）；命中项保留已有元数据，成功即更新 fetchedAt。 */
     fun putIds(ticket: FetchTicket, ids: List<String>): Boolean {
         synchronized(lock) {
+            if (fetchGenerations[ticket.provider] != ticket.generation) return false
             val fresh = LinkedHashMap<String, Entry>()
             for (id in ids) {
                 if (id.isEmpty()) continue

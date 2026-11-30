@@ -25,6 +25,8 @@ fun WbEmpty(
     hint: String? = null,
     text: String? = null,
     icon: ImageVector = Icons.Filled.Info,
+    actionText: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     val colors = WbTheme.colors
     val dimens = WbTheme.dimens
@@ -57,7 +59,13 @@ fun WbEmpty(
                 style = WbTheme.type.caption,
                 color = colors.textTertiary,
                 textAlign = TextAlign.Center,
+                maxLines = 4,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
+        }
+        if (!actionText.isNullOrEmpty() && onAction != null) {
+            Spacer(Modifier.height(dimens.md))
+            WbButton(text = actionText, onClick = onAction, style = WbButtonStyle.Secondary)
         }
     }
 }

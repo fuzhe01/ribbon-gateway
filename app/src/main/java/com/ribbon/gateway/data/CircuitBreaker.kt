@@ -23,9 +23,9 @@ enum class BreakerState { CLOSED, OPEN, HALF_OPEN }
  */
 class CircuitBreaker(
     /** 触发 OPEN 的连续失败次数。 */
-    private val failureThreshold: Int = 5,
+    private val failureThreshold: Int = 3,
     /** OPEN 状态的冷却时长（毫秒）。 */
-    private val openCooldownMs: Long = 60_000L,
+    private val openCooldownMs: Long = 360_000L,
     /** 半开期需要连续成功几次才闭合。 */
     private val halfOpenSuccesses: Int = 1,
 ) {

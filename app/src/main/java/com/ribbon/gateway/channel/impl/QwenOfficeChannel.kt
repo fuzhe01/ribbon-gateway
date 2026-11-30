@@ -20,6 +20,7 @@ import com.ribbon.gateway.channel.auth.OAuthProtocol
 import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
+import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -165,7 +166,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             }
 
             val resp = try {
-                Http.chatClient.newCall(req).execute()
+                Http.chatClient.newCall(req).executeCancellable()
             } catch (e: Exception) {
                 RLog.e("QwenOffice", "请求失败", e)
                 return@withContext ChatResult.Failed(
@@ -175,9 +176,8 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             }
 
             if (!resp.isSuccessful) {
-                val err = resp.body?.string().orEmpty()
+                val err = com.ribbon.gateway.net.readTextCancellable(resp)
                 val httpCode = resp.code
-                resp.close()
                 return@withContext ChatResult.Failed(
                     code = httpCode,
                     kind = kindOf(httpCode, err),
