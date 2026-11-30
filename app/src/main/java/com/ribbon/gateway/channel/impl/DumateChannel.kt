@@ -276,7 +276,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             a.accessToken.isNotEmpty() && a.expiresAtMs - skew > TimeSource.millis()
         if (!force && fresh(account)) return account.accessToken
         val lock = tokenLocks.computeIfAbsent(account.uid) { Any() }
-        synchronized(lock) {
+        return synchronized(lock) {
             // 双重检查：等锁期间并发请求可能已换好票
             val pool = com.ribbon.gateway.ui.adapter.UiBridge.pool
             val latest = pool.get(id, account.uid) ?: account
