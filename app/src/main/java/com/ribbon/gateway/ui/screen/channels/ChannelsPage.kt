@@ -73,6 +73,7 @@ class ChannelsPage(
         visible = false
     }
 
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     override fun Content() {
         val context = LocalContext.current

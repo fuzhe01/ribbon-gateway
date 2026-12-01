@@ -22,6 +22,7 @@ import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -320,7 +321,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         withContext(Dispatchers.IO) { chatOnce(account, body) }
 
     /** 发一次对话，401 时换 token 重试一次。 */
-    private fun chatOnce(account: Account, body: JSONObject): ChatResult {
+    private suspend fun chatOnce(account: Account, body: JSONObject): ChatResult {
         applyDefaults(body)
         var attempt = 0
         while (true) {
@@ -349,7 +350,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 val ctype = resp.header("Content-Type").orEmpty()
                 // 200 但非 SSE：可能是业务错误 JSON，判错后再交出
                 if (!ctype.contains("event-stream", ignoreCase = true)) {
-                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
+                    val text = resp.readTextCancellable()
                     val o = runCatching { JSONObject(text) }.getOrNull()
                     if (o != null && (o.has("error") || o.has("error_code") ||
                             (o.has("code") && !o.has("choices")))
@@ -375,7 +376,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                     headers = resp.headers.toMap(),
                 )
             }
-            val err = com.ribbon.gateway.net.readTextCancellable(resp)
+            val err = resp.readTextCancellable()
             val code = resp.code
             val retryAfter = resp.header("Retry-After")
             // 401 多为 token 过期，换一次 token 重试

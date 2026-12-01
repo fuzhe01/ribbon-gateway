@@ -18,6 +18,7 @@ import com.ribbon.gateway.channel.auth.CookieLoginChannel
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withLock
@@ -274,7 +275,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     headers = resp.headers.toMap(),
                 )
             }
-            val text = com.ribbon.gateway.net.readTextCancellable(resp)
+            val text = resp.readTextCancellable()
             val code = resp.code
             // AK 类错误：清掉失效 AK 并重新签发一次再试
             if (isAkError(code, text)) {
@@ -301,7 +302,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         }
                         retry.close()
                     }
-                    val rt = com.ribbon.gateway.net.readTextCancellable(retry)
+                    val rt = retry.readTextCancellable()
                     val rc = retry.code
                     return@withContext ChatResult.Failed(rc, classifyApi(rc, rt),
                         "HTTP $rc: ${rt.take(200)}", rt)

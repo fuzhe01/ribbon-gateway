@@ -17,6 +17,7 @@ import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -137,7 +138,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             try {
                 val resp = Http.chatClient.newCall(req).executeCancellable()
                 if (!resp.isSuccessful) {
-                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
+                    val text = resp.readTextCancellable()
                     val code = resp.code
                     return@withContext ChatResult.Failed(
                         code = code,
@@ -149,7 +150,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 // 200 也可能是业务错误 JSON（如 code=100002 凭据失效），不是 SSE 流。
                 val contentType = resp.header("Content-Type").orEmpty()
                 if (!contentType.contains("event-stream", ignoreCase = true)) {
-                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
+                    val text = resp.readTextCancellable()
                     val bizCode = runCatching { JSONObject(text).optString("code") }
                         .getOrDefault("")
                     return@withContext ChatResult.Failed(

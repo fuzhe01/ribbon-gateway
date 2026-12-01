@@ -307,7 +307,7 @@ private fun BuddyAutomation(acc: Account?, accounts: List<Account>) {
         if (r != null) TaskOutcome.Success("领取成功，获得 " + r.credit + " 积分")
         else TaskOutcome.Failed(ch?.lastTravelError.orEmpty().ifEmpty { "领取失败" })
     }
-    var departLocationId by remember { mutableStateOf("") }
+    var departLocationId by remember { mutableStateOf(0) }
     val departRun = rememberAutomationTaskRun("buddy", "travel.depart", accounts) { a ->
         val st = ch?.travelDepart(a, departLocationId)
         if (st != null) TaskOutcome.Success("已出发")

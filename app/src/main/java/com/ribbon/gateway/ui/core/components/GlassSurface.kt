@@ -48,8 +48,8 @@ fun GlassSurface(
                     }
                 },
                 highlight = { Highlight(alpha = 0.08f) },
-                shadow = { Shadow(radius = 10.dp.toPx(), alpha = 0.20f) },
-                innerShadow = { InnerShadow(radius = 5.dp.toPx(), alpha = 0.12f) },
+                shadow = { Shadow(radius = with(density) { 10.dp.toPx() }, alpha = 0.20f) },
+                innerShadow = { InnerShadow(radius = with(density) { 5.dp.toPx() }, alpha = 0.12f) },
                 onDrawSurface = { drawRect(fill) },
                 onDrawFront = {
                     drawRect(

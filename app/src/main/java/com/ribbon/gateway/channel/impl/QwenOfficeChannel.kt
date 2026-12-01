@@ -21,6 +21,7 @@ import com.ribbon.gateway.channel.auth.OAuthStart
 import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -176,7 +177,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             }
 
             if (!resp.isSuccessful) {
-                val err = com.ribbon.gateway.net.readTextCancellable(resp)
+                val err = resp.readTextCancellable()
                 val httpCode = resp.code
                 return@withContext ChatResult.Failed(
                     code = httpCode,

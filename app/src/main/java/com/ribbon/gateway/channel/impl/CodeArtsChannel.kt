@@ -15,6 +15,7 @@ import com.ribbon.gateway.net.Crypto
 import com.ribbon.gateway.net.HuaweiSigner
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
@@ -425,7 +426,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             try {
                 val resp = Http.chatClient.newCall(req).executeCancellable()
                 if (!resp.isSuccessful) {
-                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
+                    val text = resp.readTextCancellable()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
                         kind = classifyFailure(resp.code, text),
@@ -437,7 +438,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 // 200 但非 SSE：读 body 判业务错误，不当流交出
                 val ctype = resp.header("Content-Type").orEmpty()
                 if (!ctype.contains("event-stream", ignoreCase = true)) {
-                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
+                    val text = resp.readTextCancellable()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
                         kind = classifyFailure(resp.code, text),

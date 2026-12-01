@@ -20,6 +20,7 @@ import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -267,7 +268,7 @@ open class WorkBuddyBase(
             try {
                 val resp = Http.chatClient.newCall(req).executeCancellable()
                 if (!resp.isSuccessful) {
-                    val text = com.ribbon.gateway.net.readTextCancellable(resp)
+                    val text = resp.readTextCancellable()
                     return@withContext ChatResult.Failed(
                         code = resp.code,
                         kind = classifyBuddy(resp.code, text),

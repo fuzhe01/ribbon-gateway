@@ -21,6 +21,7 @@ import com.ribbon.gateway.core.RLog
 import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
+import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -500,7 +501,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             if (!resp.isSuccessful) {
-                val err = com.ribbon.gateway.net.readTextCancellable(resp)
+                val err = resp.readTextCancellable()
                 val httpCode = resp.code
                 val retryAfter = resp.header("Retry-After")
                 report(account.uid, ChannelErrors.CHAT, "HTTP $httpCode " + err.take(120))
@@ -529,7 +530,7 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 )
             }
             // 200 但不是 SSE：整段 completion 转成 chunk，否则按错误处理。
-            val text = com.ribbon.gateway.net.readTextCancellable(resp)
+            val text = resp.readTextCancellable()
             val sse = sseOfCompletion(text, model)
             if (sse != null) {
                 ChannelErrors.clearFor(id, account.uid, ChannelErrors.CHAT)
