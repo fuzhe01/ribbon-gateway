@@ -94,3 +94,5 @@ jobs:
           name: ribbon-gateway-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
+
+# rebuild-trigger 1796093567224
