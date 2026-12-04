@@ -468,20 +468,21 @@ internal fun infoLineColor(acc: Account, now: Long): Color = when {
 
 private val PHONE_RE = Regex("^1\\d{10}$")
 
-/**
- * 账号身份摘要：同渠道多号时用来区分。
- * 手机号脱敏成 138****5678，邮箱保留前两位与域名，其余取 uid 前 8 位。
- */
-private fun accountIdentity(acc: Account): String {
-    val raw = acc.uid.trim()
-    if (raw.isEmpty()) return ""
-    if (PHONE_RE.matches(raw)) return raw.substring(0, 3) + "****" + raw.takeLast(4)
-    val at = raw.indexOf('@')
-    if (at > 1 && raw.length > at + 2) {
-        return raw.substring(0, minOf(2, at)) + "***" + raw.substring(at)
-    }
-    return "#" + raw.take(8)
+/** 手机号脱敏、邮箱保留域名、超长串截断；已脱敏的原样返回。 */
+private fun identityText(value: String): String {
+    val s = value.trim()
+    if (s.isEmpty()) return ""
+    if (s.contains('*')) return s
+    if (PHONE_RE.matches(s)) return s.substring(0, 3) + "****" + s.takeLast(4)
+    val at = s.indexOf('@')
+    if (at > 1 && s.length > at + 2) return s.substring(0, minOf(2, at)) + "***" + s.substring(at)
+    if (s.length > 14) return "#" + s.take(8)
+    return s
 }
+
+/** 账号身份摘要：优先渠道写入的 label（手机号/邮箱/账号 id），没有就回落 uid。 */
+private fun accountIdentity(acc: Account): String =
+    identityText(acc.label).ifEmpty { identityText(acc.uid) }
 
 @Composable
 internal fun AccountCard(
@@ -529,7 +530,7 @@ internal fun AccountCard(
                     maxLines = 1,
                 )
                 val identity = accountIdentity(acc)
-                if (identity.isNotEmpty()) {
+                if (identity.isNotEmpty() && !acc.nickname.contains('*')) {
                     Spacer(Modifier.height(WbTheme.dimens.xxs))
                     ChText(
                         text = identity,
