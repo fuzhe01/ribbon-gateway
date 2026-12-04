@@ -724,6 +724,8 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             expiresAtMs = got.second,
             issuedAtMs = TimeSource.millis(),
             authInvalid = false,
+            // 老账号登录时代还没写 label，续期时补一次
+            label = account.label.ifEmpty { readableOf(cookie) },
         )
     }
 
@@ -761,12 +763,33 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                 uid = stableUidOf(clean),
                 provider = id,
                 nickname = nickname.ifEmpty { "搭子 " + sha256Prefix(clean).take(6) },
+                label = readableOf(clean),
                 accessToken = got.first,
                 refreshToken = clean,
                 expiresAtMs = got.second,
                 issuedAtMs = TimeSource.millis(),
             )
         }
+
+    /** 可读身份：优先手机号 / 邮箱，其次账号 id 原文，供账号列表区分多号。 */
+    private fun readableOf(clean: String): String {
+        val keys = listOf(
+            "phone", "mobile", "email", "user_name", "username",
+            "bce-login-accountid", "bce-login-userid",
+        )
+        for (key in keys) {
+            for (kv in clean.split(";")) {
+                val t = kv.trim()
+                val i = t.indexOf('=')
+                if (i <= 0) continue
+                if (t.substring(0, i).trim().equals(key, ignoreCase = true)) {
+                    val v = t.substring(i + 1).trim()
+                    if (v.isNotEmpty()) return v
+                }
+            }
+        }
+        return ""
+    }
 
     /** 稳定 uid：优先账号类 cookie，其次登录票据，最后用非易变键拼串。 */
     private fun stableUidOf(clean: String): String {
