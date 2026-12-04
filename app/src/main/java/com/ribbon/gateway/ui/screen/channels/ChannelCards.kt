@@ -466,6 +466,23 @@ internal fun infoLineColor(acc: Account, now: Long): Color = when {
     else -> WbTheme.colors.textTertiary
 }
 
+private val PHONE_RE = Regex("^1\\d{10}$")
+
+/**
+ * 账号身份摘要：同渠道多号时用来区分。
+ * 手机号脱敏成 138****5678，邮箱保留前两位与域名，其余取 uid 前 8 位。
+ */
+private fun accountIdentity(acc: Account): String {
+    val raw = acc.uid.trim()
+    if (raw.isEmpty()) return ""
+    if (PHONE_RE.matches(raw)) return raw.substring(0, 3) + "****" + raw.takeLast(4)
+    val at = raw.indexOf('@')
+    if (at > 1 && raw.length > at + 2) {
+        return raw.substring(0, minOf(2, at)) + "***" + raw.substring(at)
+    }
+    return "#" + raw.take(8)
+}
+
 @Composable
 internal fun AccountCard(
     acc: Account,
@@ -506,11 +523,21 @@ internal fun AccountCard(
             Spacer(Modifier.width(WbTheme.dimens.md))
             Column(Modifier.weight(1f)) {
                 ChText(
-                    text = acc.nickname,
+                    text = acc.nickname.ifEmpty { acc.uid.takeLast(6) },
                     style = WbTheme.type.body,
                     weight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
+                val identity = accountIdentity(acc)
+                if (identity.isNotEmpty()) {
+                    Spacer(Modifier.height(WbTheme.dimens.xxs))
+                    ChText(
+                        text = identity,
+                        style = WbTheme.type.micro,
+                        color = WbTheme.colors.textTertiary,
+                        maxLines = 1,
+                    )
+                }
             }
             ChSwitch(checked = acc.enabled, label = acc.nickname + " 启用", onCheckedChange = onToggle)
         }
