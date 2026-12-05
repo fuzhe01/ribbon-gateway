@@ -65,6 +65,11 @@ class AccountStore(
         pool.update(provider, uid) { it.copy(priority = value.coerceIn(0, 999)) }
     }
 
+    /** 设置账号备注。空串 = 清除备注。 */
+    fun setAlias(provider: String, uid: String, value: String) {
+        pool.update(provider, uid) { it.copy(alias = value.trim().take(24)) }
+    }
+
     /** 持久化：转发到账号池落盘。 */
     fun save() {
         pool.save()
