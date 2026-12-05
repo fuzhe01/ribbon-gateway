@@ -43,6 +43,7 @@ import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.StLoginDialog
 import com.ribbon.gateway.channel.CreditPackage
+import com.ribbon.gateway.ui.screen.settings.StTextField
 
 @androidx.compose.foundation.ExperimentalFoundationApi
 @Composable
@@ -538,6 +539,12 @@ private fun AccountWorkbench(
                     ChDivider()
                 }
                 ChRow(
+                    title = "备注",
+                    subtitle = acc.alias.ifEmpty { "给这个账号起个名字，方便和同渠道其他号区分" },
+                    onClick = { dialog = DetailAction.EditAlias },
+                )
+                ChDivider()
+                ChRow(
                     title = "优先级",
                     subtitle = "数字越小越优先选号，当前 " + acc.priority,
                     onClick = { dialog = DetailAction.EditPriority },
@@ -564,6 +571,16 @@ private fun AccountWorkbench(
                     dialog = null
                     onChanged()
                     onBack()
+                },
+                onDismiss = { dialog = null },
+            )
+
+            DetailAction.EditAlias -> AliasDialog(
+                current = acc.alias,
+                onConfirm = { value ->
+                    store.setAlias(acc.provider, acc.uid, value)
+                    dialog = null
+                    onChanged()
                 },
                 onDismiss = { dialog = null },
             )
@@ -605,6 +622,7 @@ private fun AccountWorkbench(
 private sealed class DetailAction {
     data object Delete : DetailAction()
     data object EditPriority : DetailAction()
+    data object EditAlias : DetailAction()
     data object CreateApiKey : DetailAction()
 }
 
@@ -857,5 +875,29 @@ private fun PriorityDialog(
             ChTextButton(text = "+1", onClick = { value = (value + 1).coerceAtMost(999) })
             ChTextButton(text = "+10", onClick = { value = (value + 10).coerceAtMost(999) })
         }
+    }
+}
+
+/** 账号备注：只存本机，不参与任何上游请求。 */
+@Composable
+private fun AliasDialog(
+    current: String,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var value by remember(current) { androidx.compose.runtime.mutableStateOf(current) }
+    ChDialog(
+        title = "备注",
+        message = "只在这台手机上显示，不会发给上游",
+        onDismiss = onDismiss,
+        confirmText = "保存",
+        onConfirm = { onConfirm(value) },
+    ) {
+        StTextField(
+            value = value,
+            onValueChange = { value = it },
+            hint = "例如 主号",
+            autoFocus = true,
+        )
     }
 }
