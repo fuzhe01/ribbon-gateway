@@ -468,16 +468,17 @@ internal fun infoLineColor(acc: Account, now: Long): Color = when {
 
 private val PHONE_RE = Regex("^1\\d{10}$")
 
-/** 手机号脱敏、邮箱保留域名、超长串截断；已脱敏的原样返回。 */
+/** 手机号脱敏、邮箱保留域名、剥掉 provider 前缀；已脱敏的原样返回。 */
 private fun identityText(value: String): String {
-    val s = value.trim()
-    if (s.isEmpty()) return ""
-    if (s.contains('*')) return s
-    if (PHONE_RE.matches(s)) return s.substring(0, 3) + "****" + s.takeLast(4)
-    val at = s.indexOf('@')
-    if (at > 1 && s.length > at + 2) return s.substring(0, minOf(2, at)) + "***" + s.substring(at)
-    if (s.length > 14) return "#" + s.take(8)
-    return s
+    val raw = value.trim()
+    if (raw.isEmpty()) return ""
+    if (raw.contains('*')) return raw
+    if (PHONE_RE.matches(raw)) return raw.substring(0, 3) + "****" + raw.takeLast(4)
+    val at = raw.indexOf('@')
+    if (at > 1 && raw.length > at + 2) return raw.substring(0, minOf(2, at)) + "***" + raw.substring(at)
+    val dash = raw.lastIndexOf('-')
+    val s = if (dash in 1 until raw.length - 1) raw.substring(dash + 1) else raw
+    return if (s.length > 16) "#" + s.take(8) else s
 }
 
 /** 账号身份摘要：优先渠道写入的 label（手机号/邮箱/账号 id），没有就回落 uid。 */
