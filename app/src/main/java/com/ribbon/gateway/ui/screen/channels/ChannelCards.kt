@@ -525,13 +525,13 @@ internal fun AccountCard(
             Spacer(Modifier.width(WbTheme.dimens.md))
             Column(Modifier.weight(1f)) {
                 ChText(
-                    text = acc.nickname.ifEmpty { acc.uid.takeLast(6) },
+                    text = acc.alias.ifEmpty { acc.nickname }.ifEmpty { acc.uid.takeLast(6) },
                     style = WbTheme.type.body,
                     weight = FontWeight.SemiBold,
                     maxLines = 1,
                 )
                 val identity = accountIdentity(acc)
-                if (identity.isNotEmpty() && !acc.nickname.contains('*')) {
+                if (identity.isNotEmpty() && (acc.alias.isNotBlank() || !acc.nickname.contains('*'))) {
                     Spacer(Modifier.height(WbTheme.dimens.xxs))
                     ChText(
                         text = identity,
