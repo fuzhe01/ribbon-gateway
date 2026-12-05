@@ -771,25 +771,28 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             )
         }
 
-    /** 可读身份：优先手机号 / 邮箱，其次账号 id 原文，供账号列表区分多号。 */
+    /** 可读身份：已知键名 → 任意手机号/邮箱值，供账号列表区分多号。 */
     private fun readableOf(clean: String): String {
-        val keys = listOf(
+        val pairs = clean.split(";").mapNotNull { kv ->
+            val t = kv.trim()
+            val i = t.indexOf('=')
+            if (i <= 0) return@mapNotNull null
+            t.substring(0, i).trim() to t.substring(i + 1).trim()
+        }.filter { it.second.isNotEmpty() }
+        val preferred = listOf(
             "phone", "mobile", "email", "user_name", "username",
             "bce-login-accountid", "bce-login-userid",
         )
-        for (key in keys) {
-            for (kv in clean.split(";")) {
-                val t = kv.trim()
-                val i = t.indexOf('=')
-                if (i <= 0) continue
-                if (t.substring(0, i).trim().equals(key, ignoreCase = true)) {
-                    val v = t.substring(i + 1).trim()
-                    if (v.isNotEmpty()) return v
-                }
-            }
+        for (key in preferred) {
+            pairs.firstOrNull { it.first.equals(key, ignoreCase = true) }?.let { return it.second }
         }
+        pairs.firstOrNull { MOBILE_RE.matches(it.second) }?.let { return it.second }
+        pairs.firstOrNull { EMAIL_RE.matches(it.second) }?.let { return it.second }
         return ""
     }
+
+    private val MOBILE_RE = Regex("^1[3-9]\\d{9}$")
+    private val EMAIL_RE = Regex("^[\\w.+-]+@[\\w-]+\\.[\\w.]{2,}$")
 
     /** 稳定 uid：优先账号类 cookie，其次登录票据，最后用非易变键拼串。 */
     private fun stableUidOf(clean: String): String {
