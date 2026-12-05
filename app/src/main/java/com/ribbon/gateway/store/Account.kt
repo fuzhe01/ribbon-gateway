@@ -54,6 +54,9 @@ data class Account(
     /** 显示标签（渠道自定义的展示文字）。 */
     val label: String = "",
 
+    /** 用户手动备注。空 = 未设置，界面回落到 label 或 uid。 */
+    val alias: String = "",
+
     /** 上次错误信息（上游原文，给人看）；结构化分类在 [lastErrorKind]。 */
     val lastErrorMsg: String = "",
 
@@ -147,6 +150,7 @@ data class Account(
         put("credits_checked_at", creditsCheckedAtMs)
         put("priority", priority)
         put("label", label)
+        put("alias", alias)
         put("last_error_msg", lastErrorMsg)
         put("last_error_kind", lastErrorKind)
         put("refresh_expires_at", refreshExpiresAtMs)
@@ -203,6 +207,7 @@ data class Account(
                 creditsCheckedAtMs = o.optLongCompat("credits_checked_at", 0L),
                 priority = o.optInt("priority", 100),
                 label = o.optString("label"),
+                alias = o.optString("alias"),
                 lastErrorMsg = o.optString("last_error_msg"),
                 lastErrorKind = o.optString("last_error_kind"),
                 creditDetail = o.optJSONObject("credit_detail")?.let { CreditSummary.fromJson(it) },
