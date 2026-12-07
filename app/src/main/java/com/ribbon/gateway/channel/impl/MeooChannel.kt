@@ -705,13 +705,16 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val me = userMe(cookie) ?: return@withContext null
             val uid = strOf(me, "user_id", "userId", "open_id", "openId", "id")
             if (uid.isEmpty()) return@withContext null
+            val phone = strOf(me, "phone", "mobile", "telephone", "email")
             val nick = strOf(me, "nick_name", "nickName", "nickname", "name", "user_name")
+                .ifEmpty { phone }
                 .ifEmpty { nickname }
                 .ifEmpty { uid }
             Account(
                 uid = uid,
                 provider = id,
                 nickname = nick,
+                label = phone,
                 // 本项目 isUsable 以 accessToken 非空为准，cookie 同时存两份
                 accessToken = cookie,
                 refreshToken = cookie,
