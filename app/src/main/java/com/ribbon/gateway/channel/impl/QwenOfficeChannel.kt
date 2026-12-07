@@ -731,6 +731,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
             provider = id,
             nickname = claims.second.trim()
                 .ifEmpty { nickname }.ifEmpty { displayName + " " + uid.takeLast(6) },
+            label = claims.third.trim(),
             accessToken = jwt,
             refreshToken = cap.cookie,
             expiresAtMs = jwtExpiresAt(jwt),
