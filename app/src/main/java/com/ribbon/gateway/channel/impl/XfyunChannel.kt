@@ -398,16 +398,17 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             val info = runCatching {
                 wsGet(cookie, EP_USER_INFO).optJSONObject("data")?.optJSONObject("userInfo")
             }.getOrNull()
-            val nick = nickname.ifEmpty {
-                info?.optString("nickname").orEmpty()
-                    .ifEmpty { info?.optString("nickName").orEmpty() }
-                    .ifEmpty { info?.optString("mobile").orEmpty() }
-                    .ifEmpty { info?.optString("telephone").orEmpty() }
-            }.ifEmpty { "星辰 " + seed.takeLast(6) }
+            val upName = info?.optString("nickname").orEmpty()
+                .ifEmpty { info?.optString("nickName").orEmpty() }
+            val phone = info?.optString("mobile").orEmpty()
+                .ifEmpty { info?.optString("telephone").orEmpty() }
+            val nick = upName.ifEmpty { nickname }.ifEmpty { phone }
+                .ifEmpty { "星辰 " + seed.takeLast(6) }
             Account(
                 uid = uidOf(seed),
                 provider = id,
                 nickname = nick,
+                label = phone,
                 accessToken = bearer,
                 refreshToken = cookie,
                 expiresAtMs = TimeSource.millis() + COOKIE_TTL_MS,
