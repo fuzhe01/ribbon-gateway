@@ -762,7 +762,8 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             Account(
                 uid = stableUidOf(clean),
                 provider = id,
-                nickname = nickname.ifEmpty { "搭子 " + sha256Prefix(clean).take(6) },
+                nickname = readableOf(clean).ifEmpty { nickname }
+                    .ifEmpty { "搭子 " + sha256Prefix(clean).take(6) },
                 label = readableOf(clean),
                 accessToken = got.first,
                 refreshToken = clean,
