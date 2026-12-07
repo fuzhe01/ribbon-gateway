@@ -97,6 +97,7 @@ object LoomyLogin {
                 uid = accUid,
                 provider = "loomy",
                 nickname = nick,
+                label = phone,
                 accessToken = session,
                 refreshToken = "",
                 expiresAtMs = TimeSource.millis() + SESSION_TTL_SECONDS * 1000,
