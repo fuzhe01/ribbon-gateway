@@ -374,6 +374,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             uid = uid,
             provider = id,
             nickname = nick,
+            label = maskPhone(phone),
             accessToken = at,
             refreshToken = rt,
             expiresAtMs = jwtExp(at),
