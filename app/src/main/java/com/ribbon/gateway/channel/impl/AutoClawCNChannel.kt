@@ -603,6 +603,7 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                 uid = uid,
                 provider = id,
                 nickname = nick,
+                label = p,
                 accessToken = token,
                 refreshToken = data.optString("refresh_token"),
                 expiresAtMs = expiresMs,
