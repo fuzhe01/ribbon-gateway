@@ -65,6 +65,8 @@ class RibbonApp : Application() {
         com.ribbon.gateway.GatewayService.attachSticky(sticky)
         // 启动时把已存账号的 knownModels 灌进模型目录：/v1/models 重启后不空表
         runCatching {
+            // 先读回上次落盘的能力位，再灌 id，否则视觉标记重启即丢
+            com.ribbon.gateway.data.ModelCatalog.attach(File(filesDir, "catalog"))
             for (acc in pool.all()) {
                 if (acc.knownModels.isEmpty()) continue
                 com.ribbon.gateway.data.ModelCatalog.putIds(
