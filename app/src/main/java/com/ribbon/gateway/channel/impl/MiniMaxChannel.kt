@@ -478,13 +478,22 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                             .put("type", "text").put("text", p.optString("text")))
                         "image_url" -> {
                             val url = p.optJSONObject("image_url")?.optString("url").orEmpty()
-                            val parsed = parseDataUri(url) ?: continue
-                            out.put(JSONObject()
-                                .put("type", "image")
-                                .put("source", JSONObject()
-                                    .put("type", "base64")
-                                    .put("media_type", parsed.first)
-                                    .put("data", parsed.second)))
+                            val parsed = parseDataUri(url)
+                            if (parsed != null) {
+                                out.put(JSONObject()
+                                    .put("type", "image")
+                                    .put("source", JSONObject()
+                                        .put("type", "base64")
+                                        .put("media_type", parsed.first)
+                                        .put("data", parsed.second)))
+                            } else if (url.startsWith("http")) {
+                                // 远程图片走 url 源，不下载不转码
+                                out.put(JSONObject()
+                                    .put("type", "image")
+                                    .put("source", JSONObject()
+                                        .put("type", "url")
+                                        .put("url", url)))
+                            }
                         }
                         else -> Unit
                     }
