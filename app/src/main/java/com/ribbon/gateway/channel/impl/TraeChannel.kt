@@ -191,6 +191,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                         val rate = data?.optDouble("rate", Double.NaN) ?: Double.NaN
                         if (!rate.isNaN() && rate >= 0) o.put("credits", "x$rate")
                     }
+                    if (configSupportsImage(c)) o.put("supports_images", true)
                     meta.add(o)
                 }
             }
@@ -204,6 +205,42 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             emptyList()
         }
     }
+
+    /**
+     * 读上游配置里的图像输入声明。
+     * 字段名随上游版本变化，按常见几种写法都认一遍。
+     */
+    private fun configSupportsImage(c: JSONObject): Boolean {
+        for (key in IMAGE_KEYS) {
+            val v = c.opt(key) ?: continue
+            if (v is Boolean && v) return true
+            if (v is Number && v.toInt() == 1) return true
+            if (v is String && (v.equals("true", true) || v == "1" ||
+                    v.contains("image", true) || v.contains("vision", true))) return true
+        }
+        // 能力表里带 image / vision 也算
+        for (key in LIST_KEYS) {
+            val arr = c.optJSONArray(key) ?: continue
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i)
+                if (s.contains("image", true) || s.contains("vision", true)) return true
+            }
+        }
+        return false
+    }
+
+    /** 上游表示图像输入的字段名。 */
+    private val IMAGE_KEYS = arrayOf(
+        "supports_images", "supportsImages", "support_image", "supportImage",
+        "is_vl", "isVl", "isVL", "is_multimodal", "isMultimodal",
+        "multimodal", "vision", "support_vision", "supportVision",
+    )
+
+    /** 上游把能力放在数组里的字段名。 */
+    private val LIST_KEYS = arrayOf(
+        "input_modalities", "inputModalities", "modalities", "capabilities",
+        "support_types", "supportTypes", "input_types", "inputTypes",
+    )
 
     /** SOLO 头：Cloud-IDE-JWT 而非 Bearer，加一整套设备指纹。 */
     private fun soloHeaders(account: Account, accept: String = "text/event-stream"): Map<String, String> {
