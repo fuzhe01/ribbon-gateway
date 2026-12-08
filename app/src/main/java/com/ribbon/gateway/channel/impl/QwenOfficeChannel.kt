@@ -302,13 +302,13 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
                 }
             }
 
-            val text = contentText(m.opt("content"))
-            if (text.isEmpty() && role != "user") continue
-            out.put(JSONObject()
-                .put("role", role)
-                .put("content", JSONArray().put(JSONObject()
-                    .put("type", "text")
-                    .put("text", text))))
+            val blocks = contentBlocks(m.opt("content"))
+            if (blocks.length() == 0) {
+                if (role != "user") continue
+                // 空内容也补一个空文本块，避免上游按空 content 报参数错
+                blocks.put(JSONObject().put("type", "text").put("text", ""))
+            }
+            out.put(JSONObject().put("role", role).put("content", blocks))
         }
         return out
     }
@@ -337,8 +337,33 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         else -> c.toString()
     }
 
-    /** OpenAI tools → 上游 tools；tool_choice=none 时不下发。 */
-    private fun buildTools(body: JSONObject): JSONArray {
+    /** user content 保留文本与 image_url 块；image_url 换成上游认的 image 块。 */
+    private fun contentBlocks(c: Any?): JSONArray {
+        val out = JSONArray()
+        when (c) {
+            is String -> if (c.isNotEmpty()) {
+                out.put(JSONObject().put("type", "text").put("text", c))
+            }
+            is JSONArray -> for (i in 0 until c.length()) {
+                val b = c.optJSONObject(i) ?: continue
+                when (b.optString("type")) {
+                    "text" -> {
+                        val t = b.optString("text")
+                        if (t.isNotEmpty()) out.put(JSONObject().put("type", "text").put("text", t))
+                    }
+                    "image_url" -> {
+                        val url = b.optJSONObject("image_url")?.optString("url").orEmpty()
+                        if (url.isNotEmpty()) out.put(JSONObject()
+                            .put("type", "image_url")
+                            .put("image_url", JSONObject().put("url", url)))
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /** OpenAI tools → 上游 tools；tool_choice=none 时不下发。 */    private fun buildTools(body: JSONObject): JSONArray {
         val choice = body.optString("tool_choice").ifEmpty { body.optString("toolChoice") }
         if (choice == "none") return JSONArray()
         val raw = body.optJSONArray("tools") ?: return JSONArray()
