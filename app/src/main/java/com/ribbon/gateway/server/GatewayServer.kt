@@ -842,7 +842,15 @@ class GatewayServer(
                 val arr = org.json.JSONArray()
                 for (key in com.ribbon.gateway.data.ModelCatalog.allKeys()) {
                     if (!modelVisible(key)) continue
-                    arr.put(JSONObject().put("id", key).put("object", "model"))
+                    val o = JSONObject().put("id", key).put("object", "model")
+                    // 视觉能力随目录一起下发，客户端据此决定是否允许附图
+                    val e = com.ribbon.gateway.data.ModelCatalog.entryOf(
+                        key.substringBefore('/'), key.substringAfter('/'))
+                    if (e != null && e.supportsImages) {
+                        o.put("supports_images", true)
+                        o.put("capabilities", org.json.JSONArray().put("vision"))
+                    }
+                    arr.put(o)
                 }
                 writeJson(out, 200, JSONObject().put("object", "list").put("data", arr))
             }
@@ -854,7 +862,14 @@ class GatewayServer(
                 if (id.isNullOrEmpty()) {
                     writeJson(out, 400, errorJson("invalid_request", "模型路径编码非法"))
                 } else if (com.ribbon.gateway.data.ModelCatalog.allKeys().contains(id)) {
-                    writeJson(out, 200, JSONObject().put("id", id).put("object", "model"))
+                    val o = JSONObject().put("id", id).put("object", "model")
+                    val e = com.ribbon.gateway.data.ModelCatalog.entryOf(
+                        id.substringBefore('/'), id.substringAfter('/'))
+                    if (e != null && e.supportsImages) {
+                        o.put("supports_images", true)
+                        o.put("capabilities", org.json.JSONArray().put("vision"))
+                    }
+                    writeJson(out, 200, o)
                 } else {
                     writeJson(out, 404, errorJson("not_found", "模型不存在: $id"))
                 }
