@@ -227,6 +227,7 @@ fun AutomationPage(
                 "autoclaw-cn" -> "一次性任务"
                 "raccoon" -> "登录任务"
                 "xfyun" -> "一次性奖励"
+                "intern" -> "新人免费额度"
                 else -> "活动任务"
             },
             subtitle = when (channelId) {
@@ -236,6 +237,7 @@ fun AutomationPage(
                 "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
                 "raccoon" -> "桌面端、移动端一次性登录奖励"
                 "xfyun" -> "客户端下载奖励，每个号只能领一次"
+                "intern" -> "新人墨点礼包，每个号只能领一次"
                 else -> "签到与一次性任务"
             },
             onBack = onBack,
@@ -281,6 +283,7 @@ fun AutomationPage(
                 "xfyun" -> XfyunAutomation(acc, accounts)
                 "loomy" -> LoomyAutomation(acc, accounts)
                 "autoclaw-cn" -> AutoClawAutomation(channelId, acc, accounts)
+                "intern" -> InternAutomation(acc, accounts)
                 else -> EmptyBlock("该渠道暂无活动任务")
             }
         }
@@ -717,6 +720,97 @@ private fun XfyunAutomation(acc: Account?, accounts: List<Account>) {
                                 claimTaskKey = t.key
                                 run.start(listOf(acc))
                             },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 书生·端砚新人额度：一次性领取，每个号只能领一次。
+ */
+@Composable
+private fun InternAutomation(acc: Account?, accounts: List<Account>) {
+    val ch = remember { ChannelRegistry.byId("intern") as? InternInkStoneChannel }
+    var grant by remember { mutableStateOf<InternInkStoneChannel.FreeGrant?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    val run = rememberAutomationTaskRun("intern", "free.grant", accounts) { a ->
+        val (ok, text) = ch?.claimFreeGrant(a) ?: (false to "渠道未加载")
+        if (ok) TaskOutcome.Success(text) else TaskOutcome.Failed(text)
+    }
+
+    suspend fun reload() {
+        if (ch == null || acc == null) return
+        busy = true
+        message = "查询中"
+        runCatching {
+            val g = ch.freeGrantStatus(acc)
+            grant = g
+            message = when {
+                g == null -> "查询失败：这个号可能不支持额度查询"
+                g.received -> "已领取" + if (g.packageId.isNotEmpty()) "（${g.packageId}）" else ""
+                else -> "有可领取的新人额度"
+            }
+        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
+        busy = false
+    }
+
+    LaunchedEffect(acc) { reload() }
+    LaunchedEffect(run.progress?.active) {
+        if (run.progress?.active == false) reload()
+    }
+
+    if (acc == null) {
+        EmptyBlock("该渠道没有账号，请先网页登录")
+        return
+    }
+
+    val apiKeyOnly = acc.extra.optString("cred_kind") == "api_key"
+
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(
+            start = WbTheme.dimens.md,
+            top = WbTheme.dimens.md,
+            end = WbTheme.dimens.md,
+            bottom = WbTheme.dimens.navFloatSpace,
+        ),
+        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+    ) {
+        item {
+            ChCard {
+                ChText(text = message, weight = FontWeight.Medium)
+                if (apiKeyOnly) {
+                    ChText(
+                        text = "当前是 API Key 账号，领额度需要网页登录的账号",
+                        style = WbTheme.type.caption,
+                        color = WbTheme.colors.textSecondary,
+                    )
+                }
+            }
+        }
+        item { AutomationTaskResults(run, accounts) }
+        if (!apiKeyOnly && grant?.claimable != false) {
+            item {
+                ChCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            ChText(text = "新人免费额度", weight = FontWeight.Medium)
+                            ChText(
+                                text = if (grant == null) "墨点礼包" else "一次性，每个号只能领一次",
+                                style = WbTheme.type.caption,
+                                color = WbTheme.colors.textSecondary,
+                            )
+                        }
+                        ChTextButton(
+                            text = "领取",
+                            tone = ChTone.ACCENT,
+                            enabled = !busy && !run.busy,
+                            bold = true,
+                            onClick = { run.start(listOf(acc)) },
                         )
                     }
                 }
