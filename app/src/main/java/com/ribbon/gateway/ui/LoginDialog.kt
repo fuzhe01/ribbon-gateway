@@ -45,9 +45,11 @@ fun StLoginDialog(
             channel = channel,
             onSubmit = { key ->
                 val impl = channel as? com.ribbon.gateway.channel.impl.InternInkStoneChannel
-                    ?: error("${channel.displayName} 暂不支持 API Key 登录")
+                    ?: return@ApiKeyLoginPanel Result.failure(
+                        IllegalStateException("${channel.displayName} 暂不支持 API Key 登录"))
                 impl.loginFromApiKey(key, channel.displayName)
-                    ?: error("API Key 无效或已停用")
+                    ?.let { Result.success(it) }
+                    ?: Result.failure(IllegalStateException("API Key 无效或已停用"))
             },
             onResult = { account ->
                 saveAccount(context, account)
@@ -150,9 +152,11 @@ fun StLoginDialog(
                 channel = channel,
                 onSubmit = { key ->
                     val impl = channel as? com.ribbon.gateway.channel.impl.InternInkStoneChannel
-                        ?: error("${channel.displayName} 暂不支持 API Key 登录")
+                        ?: return@ApiKeyLoginPanel Result.failure(
+                            IllegalStateException("${channel.displayName} 暂不支持 API Key 登录"))
                     impl.loginFromApiKey(key, channel.displayName)
-                        ?: error("API Key 无效或已停用")
+                        ?.let { Result.success(it) }
+                        ?: Result.failure(IllegalStateException("API Key 无效或已停用"))
                 },
                 onResult = { account ->
                     saveAccount(context, account)
