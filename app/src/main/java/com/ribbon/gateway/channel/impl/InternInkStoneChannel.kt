@@ -109,23 +109,16 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     private fun apiBaseOf(account: Account): String =
         if (isApiKey(account)) API_GATEWAY else API
 
-    /** 账号里的会话 cookie（refreshToken 存整串）。API Key 模式没有 cookie。 */
-    private fun cookieOf(account: Account): String =
-        if (isApiKey(account)) "" else account.refreshToken.ifEmpty { account.accessToken }
-
     /** 认证头：两种模式都是 Bearer。 */
     private fun authHeader(account: Account): String = "Bearer ${account.accessToken}"
 
     private fun headersOf(account: Account, accept: String = "application/json"): Map<String, String> =
-        buildMap {
-            put("Content-Type", "application/json; charset=utf-8")
-            put("Accept", accept)
-            put("Authorization", authHeader(account))
-            put("Accept-Language", "zh-CN")
-            // API Key 模式不带 cookie，否则网关会按网页会话处理
-            val cookie = cookieOf(account)
-            if (cookie.isNotEmpty()) put("Cookie", cookie)
-        }
+        mapOf(
+            "Content-Type" to "application/json; charset=utf-8",
+            "Accept" to accept,
+            "Authorization" to authHeader(account),
+            "Accept-Language" to "zh-CN",
+        )
 
     /** 抓网页登录捕获体 → 账号。 */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
@@ -205,13 +198,8 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         withContext(Dispatchers.IO) {
             val req = Request.Builder()
                 .url(API + EP_USER_INFO)
-                .headers(
-                    mapOf(
-                        "Authorization" to "Bearer $token",
-                        "Cookie" to cookie,
-                        "Accept" to "application/json",
-                    ).toHeaders()
-                )
+                .header("Authorization", "Bearer $token")
+                .header("Accept", "application/json")
                 .get()
                 .build()
             runCatching {
@@ -386,12 +374,13 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         if (isApiKey(account)) return@withContext null
         val balance = getJson(account, EP_BALANCE) ?: return@withContext null
         val data = balance.optJSONObject("data") ?: return@withContext null
-        val total = data.optDouble("balance", Double.NaN)
-        val packages = fetchPackages(account)
+        // 余额字段是 available_credits；取不到判失败，不回落到 0
+        val total = data.optDouble("available_credits", Double.NaN)
+        if (total.isNaN()) return@withContext null
         Credits(
-            total = if (total.isNaN()) -1.0 else total,
+            total = total,
             unit = "墨点",
-            packages = packages,
+            packages = fetchPackages(account),
         )
     }
 
@@ -406,7 +395,7 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         /** 领取时间（毫秒）。0 = 未知。 */
         val receivedAtMs: Long = 0L,
     ) {
-        /** 还能领。 */
+        /** 还能直接领。 */
         val claimable: Boolean get() = !received
     }
 
@@ -414,6 +403,8 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     suspend fun freeGrantStatus(account: Account): FreeGrant? = withContext(Dispatchers.IO) {
         if (isApiKey(account)) return@withContext null
         val root = getJson(account, EP_FREE_GRANT_STATUS) ?: return@withContext null
+        // 状态接口只认 code == 0
+        if (root.optInt("code", -1) != 0) return@withContext null
         val data = root.optJSONObject("data") ?: return@withContext null
         FreeGrant(
             received = data.optBoolean("has_received", false),
@@ -437,12 +428,15 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
             return@withContext false to msg
         }
         val data = root.optJSONObject("data")
-        val received = data?.optBoolean("has_received", false) ?: true
+        val received = data?.optBoolean("has_received", false) ?: false
         val pkg = data?.optString("pkg_id").orEmpty()
-        if (received) {
-            true to ("领取成功" + if (pkg.isNotEmpty()) "，套餐 $pkg" else "")
-        } else {
-            false to "领取未生效，请稍后重试"
+        // grant_check 非空表示上游还要过验证，passed=false 就是没通过
+        val check = data?.optJSONObject("grant_check")
+        val passed = check?.optBoolean("passed", true) ?: true
+        when {
+            received -> true to ("领取成功" + if (pkg.isNotEmpty()) "，套餐 $pkg" else "")
+            !passed -> false to ("领取未通过验证：" + check?.optString("reason").orEmpty().ifEmpty { "原因未知" })
+            else -> false to "领取未生效，请稍后重试"
         }
     }
 
