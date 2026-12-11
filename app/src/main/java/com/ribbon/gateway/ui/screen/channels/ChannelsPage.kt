@@ -529,6 +529,8 @@ private fun ChannelDetailScreen(
     onOpenXfyunTasks: () -> Unit = {},
     onOpenAutoClawTasks: () -> Unit = {},
     onOpenRenewalLog: (String) -> Unit = {},
+    /** 打开 API Key 增号面板，参数是渠道 id。 */
+    onAddApiKey: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val now = rememberNow(active = active)
@@ -544,7 +546,8 @@ private fun ChannelDetailScreen(
         mutableStateOf<Map<String, com.ribbon.gateway.ui.core.components.WbRefreshState>>(emptyMap())
     }
     var dialog by remember { mutableStateOf<DetailDialog?>(null) }
-    var loginChannel by remember { mutableStateOf<Channel?>(null) }
+    // null = 没开登录弹窗；Boolean = 是否强制走 API Key 面板
+    var loginChannel by remember { mutableStateOf<Pair<Channel, Boolean>?>(null) }
 
     val mine = accounts.filter { it.provider == channelId }
     val shown = remember(accounts, sortMode) { applySort(accounts, channelId, sortMode) }
@@ -794,7 +797,10 @@ private fun ChannelDetailScreen(
                         }, CHECKIN_UI_TIMEOUT_MS)
                     }
                 },
-                onLogin = { channel?.let { loginChannel = it } },
+                onLogin = { channel?.let { loginChannel = it to false } },
+                onAddApiKey = { id ->
+                    ChannelRegistry.byId(id)?.let { loginChannel = it to true }
+                },
                 onSort = { sortMode = (sortMode + 1) % 5 },
                 onRenewalLog = { onOpenRenewalLog(channelId) },
                 onToggleAll = {
@@ -843,7 +849,7 @@ private fun ChannelDetailScreen(
         // 它们各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
         if (channelId == "raccoon" || channel?.supportsActivityAutomation == true ||
             channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun" ||
-            channelId == "buddy") {
+            channelId == "intern" || channelId == "buddy") {
             item(key = "activity-tasks-entry") {
                 ChCard(onClick = {
                     when (channelId) {
@@ -860,6 +866,7 @@ private fun ChannelDetailScreen(
                             "loomy" -> "积分与邀请"
                             "xfyun" -> "一次性奖励"
                             "autoclaw-cn" -> "一次性任务"
+                            "intern" -> "新人免费额度"
                             else -> "活动任务"
                         },
                         subtitle = when (channelId) {
@@ -867,9 +874,23 @@ private fun ChannelDetailScreen(
                             "loomy" -> "兑换码充值、邀请码绑定与新手任务"
                             "xfyun" -> "客户端下载奖励，每个号只能领一次"
                             "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
+                            "intern" -> "新人墨点礼包，每个号只能领一次"
                             "buddy" -> "伙伴旅行与奖励领取"
                             else -> "成长计划任务自动完成"
                         },
+                        trailing = { ChChevron() },
+                    )
+                }
+            }
+        }
+
+        // API Key 增号：已有 key 的渠道不必重新网页登录
+        if (channel?.supportsApiKeyLogin == true) {
+            item(key = "api-key-entry") {
+                ChCard(onClick = { onAddApiKey(channelId) }) {
+                    ChRow(
+                        title = "添加 API Key",
+                        subtitle = "粘贴已有的 Key 直接建号，不必重新登录",
                         trailing = { ChChevron() },
                     )
                 }
@@ -967,7 +988,7 @@ private fun ChannelDetailScreen(
         }
     }
 
-    loginChannel?.let { ch ->
+    loginChannel?.let { (ch, forceApiKey) ->
         StLoginDialog(
             channel = ch,
             onDismiss = { loginChannel = null },
@@ -975,6 +996,7 @@ private fun ChannelDetailScreen(
                 loginChannel = null
                 accounts = store.snapshot()
             },
+            forceApiKey = forceApiKey,
         )
     }
 }
