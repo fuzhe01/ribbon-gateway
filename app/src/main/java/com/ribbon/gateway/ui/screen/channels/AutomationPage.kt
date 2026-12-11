@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.channel.impl.AutoClawCNChannel
 import com.ribbon.gateway.channel.impl.DumateChannel
+import com.ribbon.gateway.channel.impl.InternInkStoneChannel
 import com.ribbon.gateway.channel.impl.LoomyChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyBase
