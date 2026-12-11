@@ -75,6 +75,12 @@ interface Channel {
     /** 登录方式。决定界面上弹什么登录面板。 */
     val loginKind: LoginKind get() = LoginKind.NONE
 
+    /**
+     * 除 [loginKind] 之外是否还支持粘贴 API Key 增号。
+     * 为 true 时账号页给出「添加 API Key」入口，适合已经有 key、不想重新登录的场景。
+     */
+    val supportsApiKeyLogin: Boolean get() = false
+
     enum class LoginKind {
         /** 不需要登录（本地模型、免鉴权端点）。 */
         NONE,
@@ -93,6 +99,9 @@ interface Channel {
 
         /** Cookie 登录：浏览器登录后从 WebView 取 cookie 换票。 */
         COOKIE,
+
+        /** API Key 登录：用户粘贴平台签发的 key，用接口验证有效性。 */
+        API_KEY,
     }
 
     /** 默认模型 id。空串表示没有默认，必须显式指定。 */
