@@ -52,6 +52,7 @@ object CookieCredential {
         "xfyun" to "https://agent.xfyun.cn",
         "meoo" to "https://meoo.com",
         "qwen_office" to "https://qwenwork.cn",
+        "intern" to "https://discovery.intern-ai.org.cn",
     )
 
     /** cookie 域；未知渠道返回空串。 */
