@@ -312,6 +312,7 @@ private fun loginUrlOf(channel: Channel): String {
         "raccoon" -> "https://xiaohuanxiong.com/login?lang=zh"
         "xfyun" -> "https://agent.xfyun.cn/overview/"
         "meoo" -> "https://meoo.com"
+        "intern" -> "https://discovery.intern-ai.org.cn/home"
         else -> ""
     }
     // vendor 是中文，不能拼域名
