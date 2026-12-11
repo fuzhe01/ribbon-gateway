@@ -529,8 +529,6 @@ private fun ChannelDetailScreen(
     onOpenXfyunTasks: () -> Unit = {},
     onOpenAutoClawTasks: () -> Unit = {},
     onOpenRenewalLog: (String) -> Unit = {},
-    /** 打开 API Key 增号面板，参数是渠道 id。 */
-    onAddApiKey: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val now = rememberNow(active = active)
@@ -798,9 +796,6 @@ private fun ChannelDetailScreen(
                     }
                 },
                 onLogin = { channel?.let { loginChannel = it to false } },
-                onAddApiKey = { id ->
-                    ChannelRegistry.byId(id)?.let { loginChannel = it to true }
-                },
                 onSort = { sortMode = (sortMode + 1) % 5 },
                 onRenewalLog = { onOpenRenewalLog(channelId) },
                 onToggleAll = {
@@ -887,7 +882,7 @@ private fun ChannelDetailScreen(
         // API Key 增号：已有 key 的渠道不必重新网页登录
         if (channel?.supportsApiKeyLogin == true) {
             item(key = "api-key-entry") {
-                ChCard(onClick = { onAddApiKey(channelId) }) {
+                ChCard(onClick = { channel?.let { loginChannel = it to true } }) {
                     ChRow(
                         title = "添加 API Key",
                         subtitle = "粘贴已有的 Key 直接建号，不必重新登录",
