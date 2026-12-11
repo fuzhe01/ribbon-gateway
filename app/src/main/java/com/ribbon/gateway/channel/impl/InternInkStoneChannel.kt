@@ -31,9 +31,9 @@ import org.json.JSONObject
 /**
  * 书生·端砚（Intern InkStone，上海人工智能实验室）：墨点计费的科研模型平台。
  *
- * 登录拿 uaa-token cookie，同一个凭据覆盖四条链路：
- * 对话 /v1/chat/completions、模型列表 /v1/models、积分 /api/tokenplan/v1/credits/balance、
- * 用量 /api/tokenplan/v1/usage/summary。
+ * 两种凭据：
+ * - uaa-token（网页登录拿到的 cookie）：覆盖对话、模型、积分、额度领取全部链路。
+ * - API Key（平台签发，明文只显示一次）：只覆盖对话与模型。
  */
 object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabilities,
     CookieLoginChannel {
@@ -63,16 +63,28 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     /** 网页登录：OpenXLab SSO，登录后 cookie 里带 uaa-token。 */
     override val loginKind = Channel.LoginKind.COOKIE
 
+    /** 支持粘贴 API Key 增号，不要求重新网页登录。 */
+    override val supportsApiKeyLogin = true
+
     override val defaultModel = "deepseek-v4.1-flash-1017"
 
-    /** 业务后端：对话、模型、积分、用量都在这个 host。 */
+    /** 业务后端：对话、模型、积分、额度都在这个 host（认 uaa-token）。 */
     private const val API = "https://d.intern-ai.org.cn"
 
+    /** 平台自建 OpenAI 网关：只认平台签发的 API Key。 */
+    private const val API_GATEWAY = "https://discovery-api.intern-ai.org.cn"
+
     private const val EP_CHAT = "/v1/chat/completions"
+
+    private const val EP_MODELS = "/v1/models"
 
     private const val EP_BALANCE = "/api/tokenplan/v1/credits/balance"
 
     private const val EP_PACKAGES = "/api/tokenplan/v1/credits/packages"
+
+    private const val EP_FREE_GRANT = "/api/tokenplan/v1/users/free-grant"
+
+    private const val EP_FREE_GRANT_STATUS = "/api/tokenplan/v1/users/free-grant-status"
 
     private const val EP_USER_INFO = "/api/user-center/v1/users/getUserInfo"
 
@@ -86,20 +98,34 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     // ── 凭据 ──────────────────────────────────────────────────────────
 
-    /** 账号里的会话 cookie（refreshToken 存整串）。 */
-    private fun cookieOf(account: Account): String = account.refreshToken.ifEmpty { account.accessToken }
+    /**
+     * 账号是不是 API Key 模式。
+     * API Key 走网关域名，只覆盖对话与模型；积分与额度领取需要 uaa-token。
+     */
+    private fun isApiKey(account: Account): Boolean =
+        account.extra.optString("cred_kind") == "api_key"
 
-    /** 认证头：Bearer 传 uaa-token。 */
+    /** 这个账号该打哪个 host。 */
+    private fun apiBaseOf(account: Account): String =
+        if (isApiKey(account)) API_GATEWAY else API
+
+    /** 账号里的会话 cookie（refreshToken 存整串）。API Key 模式没有 cookie。 */
+    private fun cookieOf(account: Account): String =
+        if (isApiKey(account)) "" else account.refreshToken.ifEmpty { account.accessToken }
+
+    /** 认证头：两种模式都是 Bearer。 */
     private fun authHeader(account: Account): String = "Bearer ${account.accessToken}"
 
     private fun headersOf(account: Account, accept: String = "application/json"): Map<String, String> =
-        mapOf(
-            "Content-Type" to "application/json; charset=utf-8",
-            "Accept" to accept,
-            "Authorization" to authHeader(account),
-            "Cookie" to cookieOf(account),
-            "Accept-Language" to "zh-CN",
-        )
+        buildMap {
+            put("Content-Type", "application/json; charset=utf-8")
+            put("Accept", accept)
+            put("Authorization", authHeader(account))
+            put("Accept-Language", "zh-CN")
+            // API Key 模式不带 cookie，否则网关会按网页会话处理
+            val cookie = cookieOf(account)
+            if (cookie.isNotEmpty()) put("Cookie", cookie)
+        }
 
     /** 抓网页登录捕获体 → 账号。 */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
@@ -121,8 +147,57 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
             expiresAtMs = com.ribbon.gateway.core.TimeSource.millis() + COOKIE_TTL_MS,
             issuedAtMs = com.ribbon.gateway.core.TimeSource.millis(),
             label = phone,
-            extra = JSONObject().put("login_via", "cookie"),
+            extra = JSONObject().put("login_via", "cookie").put("cred_kind", "uaa_token"),
         )
+    }
+
+    /**
+     * 粘贴 API Key → 账号。
+     *
+     * Key 的有效性用网关的模型列表验证；拿不到列表返回 null。
+     * Key 明文只在这里用一次，落盘前只留哈希与后四位。
+     */
+    suspend fun loginFromApiKey(raw: String, nickname: String): Account? {
+        val key = raw.trim()
+        if (key.isEmpty()) return null
+        val models = runCatching { probeApiKey(key) }.getOrNull() ?: return null
+        if (models.isEmpty()) return null
+        val uid = "intern-" + sha256Hex(key).take(12)
+        return Account(
+            uid = uid,
+            provider = id,
+            nickname = nickname.ifEmpty { "端砚 Key " + key.takeLast(4) },
+            accessToken = key,
+            refreshToken = "",
+            // API Key 不过期，有效期由平台侧控制
+            expiresAtMs = 0L,
+            issuedAtMs = com.ribbon.gateway.core.TimeSource.millis(),
+            knownModels = models,
+            label = "…" + key.takeLast(4),
+            extra = JSONObject().put("login_via", "api_key").put("cred_kind", "api_key"),
+        )
+    }
+
+    /** 用 API Key 拉一次模型列表，顺带验证 key 是否有效。 */
+    private suspend fun probeApiKey(key: String): List<String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder()
+            .url(API_GATEWAY + EP_MODELS)
+            .headers(
+                mapOf(
+                    "Authorization" to "Bearer $key",
+                    "Accept" to "application/json",
+                ).toHeaders()
+            )
+            .get()
+            .build()
+        val resp = Http.client.newCall(req).executeCancellable()
+        val text = resp.readTextCancellable()
+        resp.close()
+        if (!resp.isSuccessful) return@withContext emptyList()
+        val root = runCatching { JSONObject(text) }.getOrNull() ?: return@withContext emptyList()
+        val arr = root.optJSONArray("data") ?: return@withContext emptyList()
+        (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("id") }
+            .filter { it.isNotEmpty() }
     }
 
     /** 查用户信息，返回 (昵称, 手机号)。查不到返回 null。 */
@@ -163,8 +238,8 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult =
         withContext(Dispatchers.IO) {
-            val url = API + EP_CHAT
-            val req = body.optJSONObject("model")?.optString("model").orEmpty()
+            val url = apiBaseOf(account) + EP_CHAT
+            val req = body.optString("model")
             val payload = JSONObject(body.toString())
             // 平台只认自己的模型 id；带后缀的路由名去掉
             if (req.contains("__")) payload.put("model", req.substringBefore("__"))
@@ -307,6 +382,8 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     // ── 额度 ──────────────────────────────────────────────────────────
 
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
+        // API Key 调不到积分接口，上游也没有按 key 查余额的端点
+        if (isApiKey(account)) return@withContext null
         val balance = getJson(account, EP_BALANCE) ?: return@withContext null
         val data = balance.optJSONObject("data") ?: return@withContext null
         val total = data.optDouble("balance", Double.NaN)
@@ -316,6 +393,57 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
             unit = "墨点",
             packages = packages,
         )
+    }
+
+    // ── 新人免费额度 ──────────────────────────────────────────────────
+
+    /** 新人免费额度的状态。 */
+    data class FreeGrant(
+        /** 是否已领过。 */
+        val received: Boolean,
+        /** 领到的是哪个套餐。 */
+        val packageId: String = "",
+        /** 领取时间（毫秒）。0 = 未知。 */
+        val receivedAtMs: Long = 0L,
+    ) {
+        /** 还能领。 */
+        val claimable: Boolean get() = !received
+    }
+
+    /** 查新人免费额度状态；查不到返回 null。 */
+    suspend fun freeGrantStatus(account: Account): FreeGrant? = withContext(Dispatchers.IO) {
+        if (isApiKey(account)) return@withContext null
+        val root = getJson(account, EP_FREE_GRANT_STATUS) ?: return@withContext null
+        val data = root.optJSONObject("data") ?: return@withContext null
+        FreeGrant(
+            received = data.optBoolean("has_received", false),
+            packageId = data.optString("pkg_id"),
+            receivedAtMs = data.optLong("received_at", 0L),
+        )
+    }
+
+    /**
+     * 领取新人免费额度。一次性、幂等：领过的号上游返回已领。
+     * @return (是否成功, 提示文案)
+     */
+    suspend fun claimFreeGrant(account: Account): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (isApiKey(account)) {
+            return@withContext false to "API Key 模式领不了额度，请用网页登录的账号"
+        }
+        val root = runCatching { postJson(account, EP_FREE_GRANT) }.getOrNull()
+            ?: return@withContext false to "领取失败：网络异常"
+        if (root.optInt("code", -1) != 0) {
+            val msg = root.optString("msg").ifEmpty { "领取失败" }
+            return@withContext false to msg
+        }
+        val data = root.optJSONObject("data")
+        val received = data?.optBoolean("has_received", false) ?: true
+        val pkg = data?.optString("pkg_id").orEmpty()
+        if (received) {
+            true to ("领取成功" + if (pkg.isNotEmpty()) "，套餐 $pkg" else "")
+        } else {
+            false to "领取未生效，请稍后重试"
+        }
     }
 
     /** 墨点套餐明细。 */
@@ -362,6 +490,21 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
                 if (!resp.isSuccessful) return@runCatching null
                 runCatching { JSONObject(text) }.getOrNull()
             }.getOrNull()
+        }
+
+    /** 带凭据的 POST（空体），返回解析后的 JSON。 */
+    private suspend fun postJson(account: Account, path: String): JSONObject? =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(API + path)
+                .headers(headersOf(account).toHeaders())
+                .post("{}".toRequestBody(JSON_TYPE))
+                .build()
+            val resp = Http.client.newCall(req).executeCancellable()
+            val text = resp.readTextCancellable()
+            resp.close()
+            if (!resp.isSuccessful) return@withContext null
+            runCatching { JSONObject(text) }.getOrNull()
         }
 
     /**
