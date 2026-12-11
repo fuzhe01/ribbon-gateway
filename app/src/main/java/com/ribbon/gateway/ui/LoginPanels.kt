@@ -280,6 +280,61 @@ private const val DEVICE_POLL_TIMEOUT_MS = 10 * 60_000L
 private const val DEVICE_POLL_MAX_NULL_ROUNDS = 120
 
 /**
+ * API Key 登录面板：粘贴平台签发的 key，用接口验证后建号。
+ *
+ * 用于「已经有 key、不想重新登录」的场景；key 一旦验证通过就只在本机保存。
+ */
+@Composable
+fun ApiKeyLoginPanel(
+    channel: Channel,
+    onSubmit: suspend (key: String) -> Result<com.ribbon.gateway.store.Account>,
+    onResult: (com.ribbon.gateway.store.Account) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var key by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("粘贴 API Key") }
+    var statusBad by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+
+    com.ribbon.gateway.ui.core.components.WbDialog(
+        title = "添加 API Key · ${channel.displayName}",
+        onDismiss = onDismiss,
+        confirmText = "验证并添加",
+        confirmBusy = submitting,
+        confirmEnabled = key.trim().length >= 8 && !submitting,
+        onConfirm = {
+            if (submitting) return@WbDialog
+            submitting = true
+            status = "正在验证"
+            statusBad = false
+            scope.launch {
+                onSubmit(key.trim())
+                    .onSuccess { onResult(it) }
+                    .onFailure {
+                        status = it.message ?: "验证失败"
+                        statusBad = true
+                    }
+                submitting = false
+            }
+        },
+    ) {
+        com.ribbon.gateway.ui.screen.settings.StTextField(
+            value = key,
+            onValueChange = { key = it },
+            hint = "sk-...",
+            autoFocus = true,
+        )
+        Text(
+            status,
+            style = MaterialTheme.typography.bodySmall,
+            color = if (statusBad) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.primary,
+        )
+    }
+}
+
+/**
  * 设备码登录面板。
  *
  * 显示一个用户码，用户在别处（网页或客户端）输入这个码，
