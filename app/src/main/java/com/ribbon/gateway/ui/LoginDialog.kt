@@ -23,6 +23,40 @@ fun StLoginDialog(
     onDismiss: () -> Unit,
     onDone: () -> Unit,
 ) {
+    StLoginDialog(channel, onDismiss, onDone, forceApiKey = false)
+}
+
+/**
+ * 登录弹窗。
+ *
+ * @param forceApiKey 为 true 时直接弹 API Key 面板，用于「已有 key 不想重新登录」的入口。
+ *        只有 [Channel.supportsApiKeyLogin] 为 true 的渠道会走到这里。
+ */
+@Composable
+fun StLoginDialog(
+    channel: Channel,
+    onDismiss: () -> Unit,
+    onDone: () -> Unit,
+    forceApiKey: Boolean,
+) {
+    if (forceApiKey) {
+        val context = LocalContext.current
+        ApiKeyLoginPanel(
+            channel = channel,
+            onSubmit = { key ->
+                val impl = channel as? com.ribbon.gateway.channel.impl.InternInkStoneChannel
+                    ?: error("${channel.displayName} 暂不支持 API Key 登录")
+                impl.loginFromApiKey(key, channel.displayName)
+                    ?: error("API Key 无效或已停用")
+            },
+            onResult = { account ->
+                saveAccount(context, account)
+                onDone()
+            },
+            onDismiss = onDismiss,
+        )
+        return
+    }
     when (channel.loginKind) {
         Channel.LoginKind.BROWSER -> {
             val context = LocalContext.current
@@ -108,6 +142,24 @@ fun StLoginDialog(
         Channel.LoginKind.NONE -> {
             // 无登录方式的渠道：进副作用关窗，不在 composition 里直调。
             LaunchedEffect(Unit) { onDismiss() }
+        }
+
+        Channel.LoginKind.API_KEY -> {
+            val context = LocalContext.current
+            ApiKeyLoginPanel(
+                channel = channel,
+                onSubmit = { key ->
+                    val impl = channel as? com.ribbon.gateway.channel.impl.InternInkStoneChannel
+                        ?: error("${channel.displayName} 暂不支持 API Key 登录")
+                    impl.loginFromApiKey(key, channel.displayName)
+                        ?: error("API Key 无效或已停用")
+                },
+                onResult = { account ->
+                    saveAccount(context, account)
+                    onDone()
+                },
+                onDismiss = onDismiss,
+            )
         }
 
         Channel.LoginKind.COOKIE -> {
