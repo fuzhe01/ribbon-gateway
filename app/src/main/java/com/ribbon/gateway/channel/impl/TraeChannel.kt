@@ -285,9 +285,25 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         return d.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * 定下要发往上游的模型。
+     *
+     * 客户端没指定时优先用该账号已拉到的模型；一个都不知道才退回内置默认值。
+     */
+    private fun resolveModel(requested: String, account: Account): String {
+        val asked = requested.substringBefore("__").trim()
+        if (asked.isNotEmpty()) return asked
+        val prefix = account.uid + "/"
+        return modelFunction.keys
+            .firstOrNull { it.startsWith(prefix) }
+            ?.removePrefix(prefix)
+            ?.takeIf { it.isNotEmpty() }
+            ?: defaultModel
+    }
+
     /** 请求体 SOLO 变换：白名单字段重建，content 转数组、tools/tool_choice 按上游形状。 */
     private fun transformBody(body: JSONObject, account: Account): JSONObject {
-        val model = body.optString("model").substringBefore("__").ifBlank { defaultModel }
+        val model = resolveModel(body.optString("model"), account)
         // function 分组：客户端显式给的优先，其次模型列表记录的映射，最后默认
         val fn = body.optString("function").ifBlank {
             modelFunction[account.uid + "/" + model]?.takeIf { it.isNotBlank() } ?: FUNCTION
@@ -453,7 +469,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     override suspend fun chat(account: Account, body: JSONObject): ChatResult {
         val url = "$BASE$EP_CHAT"
         // function 映射缓存为空（重启后直接对话）时补拉一次，避免错分组被 4001 拒
-        val model0 = body.optString("model").substringBefore("__").ifBlank { defaultModel }
+        val model0 = resolveModel(body.optString("model"), account)
         if (body.optString("function").isEmpty() &&
             !modelFunction.containsKey(account.uid + "/" + model0)) {
             runCatching { fetchModels(account) }
