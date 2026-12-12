@@ -260,7 +260,11 @@ object AccountTransfer {
             (provider == null || acc.provider == provider) &&
                 (includeDisabled || acc.enabled)
         }
-        if (accounts.isEmpty()) return 0
+        // 没有可导出的账号：删掉 SAF 刚建出来的空文件，避免留 0 字节残骸
+        if (accounts.isEmpty()) {
+            runCatching { ctx.contentResolver.delete(uri, null, null) }
+            return 0
+        }
         val byProvider = accounts.groupBy { it.provider }
         val workDir = java.io.File(ctx.cacheDir, "account-export").apply { mkdirs() }
         val staged = java.io.File(workDir, "export-${java.util.UUID.randomUUID()}.zip")
@@ -293,27 +297,34 @@ object AccountTransfer {
                 }
                 raw.fd.sync()
             }
-            // 备份目标原件；备份不成则不覆盖
+            // 备份目标原件；读不到就当作新建文档，不阻断导出
             try {
                 val input = ctx.contentResolver.openInputStream(uri)
-                    ?: throw java.io.IOException("无法读取原导出文件，已停止覆盖")
-                input.use { source ->
-                    java.io.FileOutputStream(backup).use { output ->
-                        source.copyTo(output)
-                        output.fd.sync()
+                if (input == null) {
+                    hadOriginal = false
+                } else {
+                    input.use { source ->
+                        java.io.FileOutputStream(backup).use { output ->
+                            source.copyTo(output)
+                            output.fd.sync()
+                        }
+                        hadOriginal = backup.length() > 0
                     }
-                    hadOriginal = true
                 }
             } catch (readError: java.io.FileNotFoundException) {
-                // ACTION_CREATE_DOCUMENT 新建文档尚未有内容，部分 SAF provider 读不到原流
+                // ACTION_CREATE_DOCUMENT 新建文档尚未有内容
                 hadOriginal = false
             } catch (readError: Exception) {
-                throw java.io.IOException("无法备份原导出文件，已停止覆盖", readError)
+                // 厂商 provider 对空文档会抛别的异常，同样按无原件处理
+                RLog.w("Transfer", "读取原文件失败，按新建处理：" + readError.message)
+                hadOriginal = false
             }
             // 拷入目标；失败时恢复原件，不留半截 zip
             try {
                 ctx.contentResolver.openOutputStream(uri, "rwt")?.use { output ->
                     staged.inputStream().use { it.copyTo(output) }
+                    // 部分 provider（厂商文件管理器）不做隐式 flush，缓冲没落盘会留 0 字节文件
+                    output.flush()
                 } ?: throw java.io.IOException("无法打开导出输出流")
             } catch (writeError: Exception) {
                 if (hadOriginal) {
