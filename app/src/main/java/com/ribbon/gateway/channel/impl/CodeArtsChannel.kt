@@ -101,6 +101,13 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     override val loginKind = Channel.LoginKind.OAUTH
     override val defaultModel = "deepseek-v4.1-flash"
 
+    /** 按 refresh_token 里的 IAM 用户名重算 uid，供导入旧包时收敛重复号。 */
+    override fun canonicalUid(account: Account): String? {
+        val rt = account.extra.optString("refresh_token").ifEmpty { account.refreshToken }
+        if (rt.isEmpty()) return null
+        return identityOf(rt)
+    }
+
     /** SNAP 网关域名。参与 SDK-HMAC-SHA256 签名的 canonical request。 */
     private const val SNAP = "https://snap-access.cn-north-4.myhuaweicloud.com"
 
@@ -355,17 +362,31 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     }
 
     /**
-     * 账号标识：华为云的 STS 临时 AK 每次换票都会变，不能拿它当账号身份。
-     * refresh_token 的 JWT 里带 principal_id，同一个华为云账号恒定不变。
+     * 账号标识。
+     *
+     * 华为云 STS 临时 AK 每次换票都会变，不能当身份；principal_id 只到华为云账号级，
+     * 同一账号下多个 IAM 子用户会撞成一条，所以取 principal_urn 里的 IAM 用户名
+     * （形如 hw035236724），它才是一个登录主体稳定唯一的键。
      */
     private fun stableUid(refreshToken: String, userId: String, ak: String): String {
         if (userId.isNotEmpty()) return userId
-        principalIdOf(refreshToken)?.let { return it }
+        identityOf(refreshToken)?.let { return it }
         return ak.take(16)
     }
 
-    /** 从 refresh_token 的 JWT payload 里取 principal_id。取不到返回空串。 */
-    private fun principalIdOf(refreshToken: String): String? {
+    /** 从 refresh_token 的 JWT 里取 IAM 用户名；取不到退 principal_id。 */
+    private fun identityOf(refreshToken: String): String? {
+        val obj = userProfileOf(refreshToken) ?: return null
+        val urn = obj.optString("principal_urn")
+        if (urn.isNotEmpty()) {
+            val name = urn.substringAfter(":user:", "")
+            if (name.isNotEmpty()) return name
+        }
+        return obj.optString("principal_id").ifEmpty { null }
+    }
+
+    /** 解 refresh_token 的 JWT payload 里的 user_profile。 */
+    private fun userProfileOf(refreshToken: String): JSONObject? {
         val parts = refreshToken.split('.')
         if (parts.size < 2) return null
         val payload = runCatching {
@@ -377,8 +398,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }.getOrNull() ?: return null
         val profile = payload.optString("user_profile")
         if (profile.isEmpty()) return null
-        val obj = runCatching { JSONObject(profile) }.getOrNull() ?: return null
-        return obj.optString("principal_id").ifEmpty { null }
+        return runCatching { JSONObject(profile) }.getOrNull()
     }
 
     override suspend fun start(): OAuthStart {
