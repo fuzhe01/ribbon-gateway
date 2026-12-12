@@ -307,6 +307,7 @@ class AccountStore(
                 riskFlagged = false,
                 riskClearAt = 0L,
                 rateLimitedUntilMs = 0L,
+                modelCooldown = emptyMap(),
                 lastErrorMsg = "",
                 lastErrorKind = "",
             )
