@@ -2081,6 +2081,17 @@ class WebLoginActivity : android.app.Activity() {
         return hosts
     }
 
+    /**
+     * WAF / 统计类 cookie：登录前后都会有，长度变化不能当作登录信号。
+     */
+    private fun isNoiseCookie(key: String): Boolean {
+        val k = key.lowercase()
+        if (k.startsWith("acw") || k.startsWith("_acw")) return true
+        if (k.startsWith("__jsluid") || k.startsWith("__jsl_clearance")) return true
+        return k in setOf("_ga", "_gid", "_gat", "_clck", "_clsk", "hm_lvt", "hm_lpvt",
+            "sensorsdata2015jssdkcross", "tfstk", "cbc", "cna")
+    }
+
     private fun bestCookie(domainUrl: String): String {
         val related = cookieHostsOf(domainUrl).map { it.substringAfter("://") }.toSet()
         val inScope = { h: String -> hostBelongsTo(h, domainUrl) || h.lowercase().removePrefix(".") in related }
@@ -2100,7 +2111,8 @@ class WebLoginActivity : android.app.Activity() {
             val t = kv.trim()
             if (t.isEmpty()) continue
             val k = t.substringBefore("=").trim()
-            if (k.isEmpty() || !seen.add(k)) continue
+            if (k.isEmpty() || isNoiseCookie(k)) continue
+            if (!seen.add(k)) continue
             if (out.isNotEmpty()) out.append("; ")
             out.append(t)
         }
@@ -2200,7 +2212,8 @@ class WebLoginActivity : android.app.Activity() {
             if (c.isEmpty()) continue
             for (kv in c.split(";")) {
                 val k = kv.substringBefore('=').trim()
-                if (k.isEmpty() || !seen.add(k)) continue
+                if (k.isEmpty() || isNoiseCookie(k)) continue
+                if (!seen.add(k)) continue
                 if (out.isNotEmpty()) out.append("; ")
                 out.append(kv.trim())
             }
@@ -2236,6 +2249,12 @@ class WebLoginActivity : android.app.Activity() {
         val validator = cookieValidator
         // 空捕获体没有登录态，直接判失败，避免与空基线相等而被当作已登录
         if (cookie.isBlank()) {
+            onValid(false)
+            return
+        }
+        // 只剩 WAF / 统计 cookie：登录前后长度都会变，不能当作登录信号
+        if (cookie.split(";").none { it.contains('=') && !isNoiseCookie(it.substringBefore('=').trim()) }) {
+            appendDiag("$what：捕获体只剩 WAF / 统计 cookie，判定为未登录")
             onValid(false)
             return
         }
