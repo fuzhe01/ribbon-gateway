@@ -390,8 +390,12 @@ private suspend fun resolveBrowserLogin(
     payload: String,
     nickname: String,
 ): Account? {
-    val cookieMode = com.ribbon.gateway.channel.auth.CookieCredential
-        .looksLikeCookiePayload(payload) ||
+    val trimmed = payload.trim()
+    // 授权跳回 URL 也带凭据（code 换票型渠道），不走 cookie 形态判断
+    val urlMode = trimmed.startsWith("http://") || trimmed.startsWith("https://")
+    val cookieMode = urlMode ||
+        com.ribbon.gateway.channel.auth.CookieCredential
+            .looksLikeCookiePayload(payload) ||
         payload.contains("---STORAGE---") ||
         payload.contains("---REQUESTS---")
     if (!cookieMode) {
