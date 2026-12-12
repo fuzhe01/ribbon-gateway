@@ -54,6 +54,8 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         creditUnit = "积分",
         supportsStreaming = true,
         stickySession = false,
+        // 上游按账号并发限流，多请求同时发会直接 4011
+        serializeUpstream = true,
     )
 
     override val id = "trae"
@@ -469,11 +471,13 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 val resp = Http.chatClient.newCall(req).executeCancellable()
                 if (!resp.isSuccessful) {
                     val text = resp.readTextCancellable()
+                    val retryAfter = resp.header("Retry-After")
                     return@withContext ChatResult.Failed(
                         code = resp.code,
                         kind = classifyTrae(resp.code, text),
                         message = "HTTP ${resp.code}: ${text.take(200)}",
                         raw = text,
+                        retryAfter = retryAfter,
                     )
                 }
                 val respBody = resp.body
