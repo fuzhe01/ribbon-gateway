@@ -88,6 +88,10 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     private const val EP_USER_INFO = "/api/user-center/v1/users/getUserInfo"
 
+    /** SSO 换票：授权页跳回带 code，用它换 uaa-token。 */
+    private const val WEB_AUTH = "https://discovery.intern-ai.org.cn"
+    private const val EP_USERS_AUTH = "/api/user-center/v1/users/auth"
+
     /** 公开模型列表：无需登录，用于拉模型目录。 */
     private const val EP_PUBLIC_MODELS = "https://d.intern-ai.org.cn/api/tokenplan/v1/public/models"
 
@@ -120,13 +124,60 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
             "Accept-Language" to "zh-CN",
         )
 
-    /** 抓网页登录捕获体 → 账号。 */
+    /**
+     * 授权跳回 URL 里的 code → 账号。
+     *
+     * SSO 登录成功后跳回 discovery 的 chat 应用并带上 code，
+     * 用 code 换 uaa-token，再拿 token 查用户信息。
+     */
+    suspend fun loginFromCode(raw: String, nickname: String): Account? {
+        val code = runCatching {
+            android.net.Uri.parse(raw).getQueryParameter("code").orEmpty()
+        }.getOrDefault("").ifEmpty { return null }
+        val body = JSONObject().put("code", code).toString()
+        val req = Request.Builder()
+            .url(WEB_AUTH + EP_USERS_AUTH)
+            .post(body.toRequestBody(JSON_TYPE))
+            .headers(
+                mapOf(
+                    "Accept" to "application/json",
+                    "Accept-Language" to "zh-CN",
+                    "Origin" to WEB_AUTH,
+                    "Referer" to "$WEB_AUTH/chat/",
+                ).toHeaders(),
+            )
+            .build()
+        val resp = runCatching { Http.client.newCall(req).executeCancellable() }.getOrNull()
+            ?: return null
+        val text = runCatching { resp.readTextCancellable() }.getOrDefault("")
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        if (json.optInt("code", -1) != 0) return null
+        val token = json.optJSONObject("data")?.optString("token").orEmpty()
+        if (token.isEmpty()) return null
+        val cookie = "uaa-token=$token"
+        return buildCookieAccount(token, cookie, nickname)
+    }
+
+    /** 抓网页登录捕获体 → 账号。捕获体是授权跳回 URL 时改走 code 换票。 */
     override suspend fun loginFromCookie(raw: String, nickname: String): Account? {
-        val captured = CookieCredential.split(raw)
+        val text = raw.trim()
+        if (text.startsWith("http://") || text.startsWith("https://")) {
+            return loginFromCode(text, nickname)
+        }
+        val captured = CookieCredential.split(text)
         val cookie = captured.cookie
         if (cookie.isEmpty()) return null
         val token = CookieCredential.cookieValue(cookie, "uaa-token")
         if (token.isEmpty()) return null
+        return buildCookieAccount(token, cookie, nickname)
+    }
+
+    /** uaa-token → 账号：查用户信息补昵称与手机号，查不到用兜底名。 */
+    private suspend fun buildCookieAccount(
+        token: String,
+        cookie: String,
+        nickname: String,
+    ): Account {
         val uid = "intern-" + sha256Hex(token).take(12)
         val user = runCatching { fetchUserInfo(token, cookie) }.getOrNull()
         val name = user?.first ?: nickname.ifEmpty { "书生·端砚 " + uid.takeLast(6) }
