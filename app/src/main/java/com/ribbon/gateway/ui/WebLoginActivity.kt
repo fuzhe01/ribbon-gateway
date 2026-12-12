@@ -1514,10 +1514,11 @@ class WebLoginActivity : android.app.Activity() {
     private fun tryCookieLoginAuto() {
         if (delivered || cookieDomain.isEmpty()) return
         val cookie = bestCookie(cookieDomain)
+        // 空 cookie 不进入探测：埋点型存储也会让捕获体非空，会把访客态当成登录态
+        if (cookie.isBlank()) return
         // localStorage 型渠道（麦吉）cookie 全是埋点、没有登录特征键：
-        // 有校验器时空 cookie 也往下走，凭据由 STORAGE 段供给、校验器判真伪。
-        if (cookie.isBlank() && cookieValidator == null) return
-        if (cookie.isNotEmpty() && !hasLoginHintKey(cookie) && cookieValidator == null) return
+        // 有校验器时继续往下走，凭据由 STORAGE 段供给、校验器判真伪。
+        if (!hasLoginHintKey(cookie) && cookieValidator == null) return
         // cookie 原文没变时跳过 dump；每 5 轮兜底一次，兜住 storage 单独变化的渠道
         if (cookieValidator != null && cookie == cookieAutoLastDumped) {
             cookieAutoSameRounds++
@@ -2186,6 +2187,11 @@ class WebLoginActivity : android.app.Activity() {
 
     private fun cookieUsable(cookie: String, what: String, onValid: (Boolean) -> Unit) {
         val validator = cookieValidator
+        // 空捕获体没有登录态，直接判失败，避免与空基线相等而被当作已登录
+        if (cookie.isBlank()) {
+            onValid(false)
+            return
+        }
         if (validator == null || cookieValidationDone) {
             onValid(true)
             return
@@ -2238,6 +2244,11 @@ class WebLoginActivity : android.app.Activity() {
 
     private fun finishWithCaptured(body: String) {
         if (delivered) return
+        // 空捕获体不是登录态，不交付也不关闭页面
+        if (body.isBlank()) {
+            appendDiag("交付跳过：捕获体为空")
+            return
+        }
         delivered = true
         val withCookie = if (captureCookieDomain.isNotEmpty()) {
             val ck = runCatching { collectCookie(captureCookieDomain) }.getOrNull().orEmpty()
