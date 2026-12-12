@@ -25,6 +25,10 @@ object AccountTransfer {
     /** 同一 SAF URI 的导入/导出在进程内互斥，避免读写交叉。 */
     private val uriLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
+    /** 最近一次导出失败的原因，供界面显示具体问题。 */
+    @Volatile
+    var lastExportError: String = ""
+
     private fun uriLock(uri: Uri): Any =
         uriLocks.computeIfAbsent(uri.toString()) { Any() }
 
@@ -350,9 +354,17 @@ object AccountTransfer {
                 throw java.io.IOException("导出写入失败" + cleanupText, writeError)
             }
             backup.delete()
+            // 写完回读一次：provider 静默丢弃写入时这里能立刻发现
+            val firstByte = runCatching {
+                ctx.contentResolver.openInputStream(uri)?.use { it.read() } ?: -1
+            }.getOrDefault(-1)
+            if (firstByte == -1) {
+                throw java.io.IOException("导出文件写完仍为空，provider 没有保存内容")
+            }
             return accounts.size
         } catch (e: Exception) {
             RLog.e("Transfer", "导出失败", e)
+            lastExportError = e.message.orEmpty()
             return -1
         } finally {
             staged.delete()
