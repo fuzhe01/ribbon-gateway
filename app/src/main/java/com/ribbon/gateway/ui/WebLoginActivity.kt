@@ -2149,6 +2149,12 @@ class WebLoginActivity : android.app.Activity() {
             runCatching { CookieManager.getInstance().getCookie(h) }.getOrNull()?.isNotEmpty() == true
         }
         appendDiag("cookie 域：尝试 ${hosts.size} 个，命中 ${hitDomains} 个，总长=${out.length}")
+        // 只打键名不打值：用来判断登录 token 有没有抓到
+        val dbgKeys = out.split(";")
+            .map { it.substringBefore('=').trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        appendDiag("cookie 键名=" + dbgKeys.joinToString(","))
         return out.toString()
     }
 
@@ -2203,6 +2209,12 @@ class WebLoginActivity : android.app.Activity() {
                         statusView.text = "登录还没完成，请继续完成页面上的步骤"
                     }
                     appendDiag("校验凭据 · $what→ ${if (ok) "可用" else "还不可用，继续等待"}")
+                    if (!ok) {
+                        val hasToken = com.ribbon.gateway.channel.auth.CookieCredential
+                            .cookieValue(cookie, "uaa-token").isNotEmpty()
+                        appendDiag("校验细节：含uaa-token=$hasToken cookie键数=" +
+                            cookie.split(";").count { it.contains('=') })
+                    }
                     onValid(ok)
                 }
             }.apply { isDaemon = true }.start()
