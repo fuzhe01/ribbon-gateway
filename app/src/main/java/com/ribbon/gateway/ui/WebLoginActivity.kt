@@ -2056,16 +2056,44 @@ class WebLoginActivity : android.app.Activity() {
         return h.endsWith("." + target) || target.endsWith("." + h)
     }
 
+    /** 一次登录涉及的 cookie 域：当前 host、各级父域、同站点关联域。 */
+    private fun cookieHostsOf(domainUrl: String): LinkedHashSet<String> {
+        val host = domainUrl.substringAfter("://").substringBefore('/')
+        val hosts = LinkedHashSet<String>()
+        hosts.add("https://$host")
+        val parts = host.split(".")
+        for (i in 1 until parts.size) {
+            val parent = parts.drop(i).joinToString(".")
+            if (parent.count { it == '.' } >= 1 || parent == "baidu.com") {
+                hosts.add("https://$parent")
+            }
+        }
+        if (host.endsWith("baidu.com")) hosts.add("https://baidu.com")
+
+        // 常见两级公共后缀：根域要取三段，否则 openxlab.org.cn 会被算成 org.cn
+        val SECOND_LEVEL = setOf("org.cn", "com.cn", "net.cn", "gov.cn", "edu.cn",
+            "co.uk", "org.uk", "co.jp", "com.hk", "com.tw", "co.kr")
+        val tail2 = parts.takeLast(2).joinToString(".")
+        val rootDomain = if (tail2 in SECOND_LEVEL) parts.takeLast(3).joinToString(".") else tail2
+        listOf("www", "space", "passport", "api", "console", "account", "login").forEach { sub ->
+            hosts.add("https://$sub.$rootDomain")
+        }
+        hosts.add("https://$rootDomain")
+        return hosts
+    }
+
     private fun bestCookie(domainUrl: String): String {
+        val related = cookieHostsOf(domainUrl).map { it.substringAfter("://") }.toSet()
+        val inScope = { h: String -> hostBelongsTo(h, domainUrl) || h.lowercase().removePrefix(".") in related }
         val fromManager = collectCookie(domainUrl)
         val fromSniff = sniffedCookies.entries
-            .filter { hostBelongsTo(it.key, domainUrl) }
+            .filter { inScope(it.key) }
             .sortedByDescending { it.value.length }
             .firstOrNull()?.value
             ?: ""
         if (fromSniff.isEmpty()) return fromManager
         if (fromManager.isEmpty()) return fromSniff
-        appendDiag("Cookie 来源域=" + sniffedCookies.keys.filter { hostBelongsTo(it, domainUrl) })
+        appendDiag("Cookie 来源域=" + sniffedCookies.keys.filter { inScope(it) })
 
         val seen = LinkedHashSet<String>()
         val out = StringBuilder()
@@ -2083,19 +2111,14 @@ class WebLoginActivity : android.app.Activity() {
     private var urlCredKeys: List<String> = emptyList()
 
     private fun collectCookie(domainUrl: String): String {
+        val hosts = cookieHostsOf(domainUrl)
         val host = domainUrl.substringAfter("://").substringBefore('/')
-        val hosts = LinkedHashSet<String>()
-        hosts.add("https://$host")
         val parts = host.split(".")
-        for (i in 1 until parts.size) {
-            val parent = parts.drop(i).joinToString(".")
-            if (parent.count { it == '.' } >= 1 || parent == "baidu.com") {
-                hosts.add("https://$parent")
-            }
-        }
-        if (host.endsWith("baidu.com")) hosts.add("https://baidu.com")
-
-        val rootDomain = parts.takeLast(2).joinToString(".")
+        // 常见两级公共后缀：根域要取三段，否则 openxlab.org.cn 会被算成 org.cn
+        val SECOND_LEVEL = setOf("org.cn", "com.cn", "net.cn", "gov.cn", "edu.cn",
+            "co.uk", "org.uk", "co.jp", "com.hk", "com.tw", "co.kr")
+        val tail2 = parts.takeLast(2).joinToString(".")
+        val rootDomain = if (tail2 in SECOND_LEVEL) parts.takeLast(3).joinToString(".") else tail2
 
         val RELATED_HOSTS = mapOf(
             "coze.cn" to listOf(
@@ -2150,6 +2173,18 @@ class WebLoginActivity : android.app.Activity() {
             // 商汤：小浣熊登录与业务同在 xiaohuanxiong.com
             "xiaohuanxiong.com" to listOf(
                 "xiaohuanxiong.com", "www.xiaohuanxiong.com", "api.xiaohuanxiong.com",
+            ),
+            // 端砚：登录在 sso.openxlab.org.cn，token 落在 discovery.intern-ai.org.cn
+            "openxlab.org.cn" to listOf(
+                "sso.openxlab.org.cn", "openxlab.org.cn", "www.openxlab.org.cn",
+                "discovery.intern-ai.org.cn", "discovery-home.intern-ai.org.cn",
+                "d.intern-ai.org.cn", "intern-ai.org.cn",
+            ),
+            // 端砚登录页跳转后根域变成 intern-ai.org.cn，同样要能回到 sso 取 token
+            "intern-ai.org.cn" to listOf(
+                "discovery.intern-ai.org.cn", "discovery-home.intern-ai.org.cn",
+                "d.intern-ai.org.cn", "intern-ai.org.cn",
+                "sso.openxlab.org.cn", "openxlab.org.cn",
             ),
         )
         RELATED_HOSTS[rootDomain]?.forEach { h -> hosts.add("https://$h") }
