@@ -94,24 +94,3 @@ jobs:
           name: ribbon-gateway-debug
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 7
-
-      # Release 资产走 GitHub 自己的 CDN，比 artifact 的 Azure 直链稳，
-      # 便于手机侧直接下载安装。
-      - name: Publish APK to Release
-        if: github.ref == 'refs/heads/master'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG_NAME: build-${{ github.run_number }}
-        run: |
-          set -e
-          APK=app/build/outputs/apk/debug/app-debug.apk
-          SHA=$(sha256sum "$APK" | cut -d' ' -f1)
-          echo "APK sha256=$SHA"
-          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
-            gh release upload "$TAG_NAME" "$APK" --clobber
-          else
-            gh release create "$TAG_NAME" "$APK" \
-              --title "Ribbon Gateway $TAG_NAME" \
-              --notes "sha256=$SHA" \
-              --target "${{ github.sha }}"
-          fi
