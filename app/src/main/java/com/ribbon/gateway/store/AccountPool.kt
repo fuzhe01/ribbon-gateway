@@ -129,12 +129,26 @@ class AccountPool(private val file: File) {
     /**
      * 原子读-改-写：transform 在 map 的 compute 内执行，并发修改不互相覆盖。
      * 账号不存在返回 null（不复活已删账号）；transform 返回原对象时不落盘。
+     *
+     * transform 改了 uid 时按新 uid 重新落键，并把旧键挪走，避免同一条记录留在两个键下。
      */
     fun update(provider: String, uid: String, transform: (Account) -> Account): Account? {
         var changed = false
-        val updated = accounts.compute(keyOf(provider, uid)) { _, cur ->
+        var movedTo: Account? = null
+        val oldKey = keyOf(provider, uid)
+        val updated = accounts.compute(oldKey) { _, cur ->
             if (cur == null) null
-            else transform(cur).also { changed = it !== cur }
+            else transform(cur).also {
+                changed = it !== cur
+                if (it.provider != cur.provider || it.uid != cur.uid) movedTo = it
+            }
+        }
+        // 键变了：从旧键移除，写进新键
+        val moved = movedTo
+        if (updated != null && moved != null && keyOf(moved.provider, moved.uid) != oldKey) {
+            movedTo = null
+            accounts.remove(oldKey)
+            accounts[keyOf(moved.provider, moved.uid)] = moved
         }
         if (updated != null && changed) {
             rebuildSnapshots()
