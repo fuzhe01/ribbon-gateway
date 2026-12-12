@@ -144,6 +144,7 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         }.getOrDefault("").ifEmpty {
             CODE_PATTERN.find(text)?.groupValues?.getOrNull(1).orEmpty()
         }.ifEmpty { return null }
+        // 服务端只认平铺的 code；包一层 data 会返回 400 invalidate param failed
         val body = JSONObject().put("code", code).toString()
         val req = Request.Builder()
             .url(WEB_AUTH + EP_USERS_AUTH)
@@ -185,10 +186,17 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         }
         val captured = CookieCredential.split(text)
         val cookie = captured.cookie
-        if (cookie.isEmpty()) return null
-        val token = CookieCredential.cookieValue(cookie, "uaa-token")
+        // 登录态可能只在 localStorage 里（SSO 页把 uaa-token 写进 ls 而不是 cookie）
+        val fromCookie = CookieCredential.cookieValue(cookie, "uaa-token")
+        val token = fromCookie.ifEmpty {
+            runCatching {
+                Regex("(?:^|\\n)ls:uaa-token=([^\\n\\s]+)")
+                    .find(captured.storage)?.groupValues?.getOrNull(1).orEmpty()
+            }.getOrDefault("")
+        }
         if (token.isEmpty()) return null
-        return buildCookieAccount(token, cookie, nickname)
+        val merged = if (fromCookie.isNotEmpty()) cookie else "uaa-token=$token"
+        return buildCookieAccount(token, merged, nickname)
     }
 
     /** uaa-token → 账号：查用户信息补昵称与手机号，查不到用兜底名。 */
