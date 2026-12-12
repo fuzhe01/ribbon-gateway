@@ -329,7 +329,7 @@ class AccountStore(
             for (acc in accounts) {
                 // 逐号捕获：单号抛 RefreshFailure 不中断整批、不崩线程
                 val r = runCatching {
-                    kotlinx.coroutines.runBlocking { renewOne(acc) }
+                    kotlinx.coroutines.runBlocking { renewOne(acc, force = true) }
                 }.getOrNull()
                 if (r != null) {
                     ok++
@@ -374,7 +374,7 @@ class AccountStore(
      * 失败抛 [com.ribbon.gateway.channel.RefreshFailure] 供调用方定重试策略。
      * 成功与失败都落续期日志（AutoTaskPrefs.recordRenew）。
      */
-    suspend fun renewOne(acc: Account): Account? {
+    suspend fun renewOne(acc: Account, force: Boolean = false): Account? {
         val lock = renewLocks.computeIfAbsent(acc.provider + "/" + acc.uid) {
             kotlinx.coroutines.sync.Mutex()
         }
@@ -382,15 +382,15 @@ class AccountStore(
         try {
             // 等锁期间可能已有另一轮换票；以池内最新账号为准
             val latest = pool.get(acc.provider, acc.uid) ?: return null
-            return renewOneLocked(latest)
+            return renewOneLocked(latest, force)
         } finally {
             lock.unlock()
         }
     }
 
     /** 续期本体；调用方已持有该账号互斥锁。 */
-    private suspend fun renewOneLocked(acc: Account): Account? {
-        if (!renewEligible(acc)) return null
+    private suspend fun renewOneLocked(acc: Account, force: Boolean = false): Account? {
+        if (!renewEligible(acc, force)) return null
         val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
             as? com.ribbon.gateway.channel.CredentialChannel ?: return null
         val renewed = try {
@@ -400,9 +400,16 @@ class AccountStore(
             if (ch.refreshPolicy().oneShot &&
                 e is com.ribbon.gateway.channel.RefreshFailure.TokenExpired
             ) {
+                // 一次性票已作废：清掉续期材料，避免后续调度反复拿废票去试
                 pool.update(acc.provider, acc.uid) {
                     it.copy(
                         authInvalid = true,
+                        refreshToken = "",
+                        extra = org.json.JSONObject(it.extra.toString()).apply {
+                            remove("refresh_token")
+                            remove("code_verifier")
+                            remove("dpop_private_key_jwk")
+                        },
                         lastErrorKind = "AuthInvalid",
                         lastErrorMsg = "续期票已作废（一次性 refresh_token），请重新登录",
                     )
@@ -476,10 +483,38 @@ class AccountStore(
     }
 
     /** 凭据续期资格：启用未失效 + 有 token/refresh_token + 渠道支持续期。 */
-    private fun renewEligible(acc: Account): Boolean {
+    private fun renewEligible(acc: Account, force: Boolean = false): Boolean {
         if (!acc.enabled || acc.authInvalid) return false
         if (acc.refreshToken.isEmpty() && acc.accessToken.isEmpty()) return false
+        // 一次性票的渠道：凭据还在有效期内就不续期，避免白白消耗掉唯一那张票。
+        // 手动续期（force）不受此限。
+        val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
+            as? com.ribbon.gateway.channel.CredentialChannel
+        if (!force && ch != null && ch.refreshPolicy().oneShot && !oneShotNeedsRenew(acc, ch)) {
+            return false
+        }
         return supportsRefresh(acc)
+    }
+
+    /**
+     * 一次性票渠道是否真的需要续期。
+     *
+     * 华为云这类渠道的 refresh_token 用一次即作废：凭据还有效时续期等于提前把票烧掉，
+     * 而烧掉后若新票没落盘，整张授权会被上游撤销。
+     */
+    private fun oneShotNeedsRenew(
+        acc: Account,
+        ch: com.ribbon.gateway.channel.CredentialChannel,
+    ): Boolean {
+        val now = com.ribbon.gateway.core.TimeSource.millis()
+        if (acc.expiresAtMs <= 0L) return true
+        // 有效期未知时按需要续期处理
+        val life = ch.refreshPolicy().lifespanMs
+        if (life <= 0L) return acc.expiresAtMs - now <= 0L
+        val renewAt = acc.issuedAtMs.takeIf { it > 0 && it < acc.expiresAtMs }
+            ?.plus(life * ch.refreshPolicy().renewAtPercent.coerceIn(1, 99) / 100)
+            ?: (acc.expiresAtMs - life)
+        return now >= renewAt
     }
 
     /** 账号是否可自动续期：凭据资格 + 该渠道的「自动续期」开关开着。 */
