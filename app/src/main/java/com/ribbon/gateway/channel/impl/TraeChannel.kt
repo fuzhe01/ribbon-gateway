@@ -486,8 +486,35 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     return@withContext ChatResult.Failed(
                         code = resp.code, kind = ErrorKind.Unknown, message = "上游返回空响应体")
                 }
-                // TRAE 返回私有 SSE，需要转成 OpenAI 格式再交出
-                val openAiStream = convertSoloToOpenAi(respBody.byteStream(), soloBody.optString("model"))
+                // TRAE 把业务错误放在 SSE 的 event:error 帧里，HTTP 仍是 200。
+                // 先读一帧：是错误就按失败返回，让网关走冷却与换号，而不是把错误当正文转发。
+                val parser = SseParser().parse(respBody.byteStream())
+                val events = parser.iterator()
+                val first: SseParser.Event? = if (events.hasNext()) events.next() else null
+                if (first != null && first.type == "error") {
+                    resp.close()
+                    val data = runCatching { JSONObject(first.data) }.getOrNull()
+                    val bizCode = data?.optInt("code", 4011) ?: 4011
+                    val msg = data?.optString("message")?.ifEmpty { data.optString("msg") }
+                        ?.ifEmpty { "上游返回错误" } ?: "上游返回错误"
+                    return@withContext ChatResult.Failed(
+                        code = bizCode,
+                        kind = classifyTrae(200, first.data),
+                        message = "TRAE code=$bizCode $msg",
+                        raw = first.data,
+                    )
+                }
+                val openAiStream = if (first == null) {
+                    // 空流：直接补一个 DONE，避免客户端一直等
+                    "data: [DONE]\n\n".toByteArray(Charsets.UTF_8).inputStream()
+                } else {
+                    convertSoloToOpenAi(
+                        events = events,
+                        model = soloBody.optString("model"),
+                        source = respBody.byteStream(),
+                        head = first,
+                    )
+                }
                 ChatResult.Streaming(
                     stream = openAiStream,
                     contentType = "text/event-stream",
@@ -526,15 +553,23 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * - event:token_usage data:{"prompt_tokens":N,"completion_tokens":M}
      * - event:done data:{"finish_reason":"stop"}
      * - event:error data:{"code":4008,"message":"..."}
+     *
+     * @param head 已被预读的第一帧，非错误帧要先补进流里，不能丢。
      */
-    private fun convertSoloToOpenAi(stream: InputStream, model: String): InputStream =
-        SoloSseToOpenAi(SseParser().parse(stream).iterator(), model, stream)
+    private fun convertSoloToOpenAi(
+        events: Iterator<SseParser.Event>,
+        model: String,
+        source: InputStream,
+        head: SseParser.Event? = null,
+    ): InputStream = SoloSseToOpenAi(events, model, source, head)
 
     /** SOLO SSE → OpenAI chunk 流，逐帧转换，不整段缓存。 */
     private class SoloSseToOpenAi(
         private val events: Iterator<SseParser.Event>,
         private val model: String,
         private val source: InputStream,
+        /** 已预读的第一帧，首次取帧时先交出去。 */
+        private var head: SseParser.Event? = null,
     ) : InputStream() {
 
         private val id = "chatcmpl-trae-" + TimeSource.millis()
@@ -567,6 +602,13 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         }
 
         private fun nextFrame(): ByteArray? {
+            // 预读帧只交一次
+            val pending = head
+            if (pending != null) {
+                head = null
+                val text = transform(pending)
+                if (text != null) return text.toByteArray(Charsets.UTF_8)
+            }
             while (!terminated && events.hasNext()) {
                 val text = transform(events.next()) ?: continue
                 return text.toByteArray(Charsets.UTF_8)
