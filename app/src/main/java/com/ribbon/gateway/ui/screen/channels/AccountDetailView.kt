@@ -464,7 +464,7 @@ private fun AccountWorkbench(
                                 onClick = {
                                     renewing = true
                                     scope.launch {
-                                        val renewed = runCatching { store.renewOne(acc) }.getOrNull()
+                                        val renewed = runCatching { store.renewOne(acc, force = true) }.getOrNull()
                                         renewing = false
                                         refresh()
                                         chToast(
