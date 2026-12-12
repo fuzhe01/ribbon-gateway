@@ -318,7 +318,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val rt = cred.optString("refresh_token")
         val cv = cred.optString("code_verifier")
         val jwk = cred.optString("dpop_private_key_jwk")
-        val uid = cred.optString("user_id").ifEmpty { ak.take(16) }
+        val uid = stableUid(rt, cred.optString("user_id"), ak)
         val nick = cred.optString("user_name")
             .ifEmpty { com.ribbon.gateway.channel.auth.LoomyLogin.nicknameFallback(displayName, uid) }
         // accessToken 存凭据 JSON（导入格式兼容）；extra 是当前读取入口，两处同源同值
@@ -352,6 +352,33 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         }.getOrElse {
             runCatching { java.time.Instant.parse(iso).toEpochMilli() }.getOrDefault(0L)
         }
+    }
+
+    /**
+     * 账号标识：华为云的 STS 临时 AK 每次换票都会变，不能拿它当账号身份。
+     * refresh_token 的 JWT 里带 principal_id，同一个华为云账号恒定不变。
+     */
+    private fun stableUid(refreshToken: String, userId: String, ak: String): String {
+        if (userId.isNotEmpty()) return userId
+        principalIdOf(refreshToken)?.let { return it }
+        return ak.take(16)
+    }
+
+    /** 从 refresh_token 的 JWT payload 里取 principal_id。取不到返回空串。 */
+    private fun principalIdOf(refreshToken: String): String? {
+        val parts = refreshToken.split('.')
+        if (parts.size < 2) return null
+        val payload = runCatching {
+            val raw = android.util.Base64.decode(
+                parts[1],
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING,
+            )
+            JSONObject(String(raw, Charsets.UTF_8))
+        }.getOrNull() ?: return null
+        val profile = payload.optString("user_profile")
+        if (profile.isEmpty()) return null
+        val obj = runCatching { JSONObject(profile) }.getOrNull() ?: return null
+        return obj.optString("principal_id").ifEmpty { null }
     }
 
     override suspend fun start(): OAuthStart {
