@@ -68,11 +68,11 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     override val defaultModel = "deepseek-v4.1-flash-1017"
 
-    /** 业务后端：对话、模型、积分、额度都在这个 host（认 uaa-token）。 */
-    private const val API = "https://d.intern-ai.org.cn"
-
-    /** 平台自建 OpenAI 网关：只认平台签发的 API Key。 */
+    /** 平台 OpenAI 网关：只认平台签发的 API Key。 */
     private const val API_GATEWAY = "https://discovery-api.intern-ai.org.cn"
+
+    /** 会话与对话服务：uua-token 走这里。 */
+    private const val ORBIT_API = "https://discovery.intern-ai.org.cn/api/orbit/v1"
 
     private const val EP_CHAT = "/v1/chat/completions"
 
@@ -87,6 +87,9 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     private const val EP_FREE_GRANT_STATUS = "/api/tokenplan/v1/users/free-grant-status"
 
     private const val EP_USER_INFO = "/api/user-center/v1/users/getUserInfo"
+
+    /** 集成与额度接口：uua-token 走这个 host。 */
+    private const val USER_API = "https://discovery.intern-ai.org.cn"
 
     /** SSO 换票：授权页跳回带 code，用它换 uaa-token。 */
     private const val WEB_AUTH = "https://discovery.intern-ai.org.cn"
@@ -117,7 +120,7 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     /** 这个账号该打哪个 host。 */
     private fun apiBaseOf(account: Account): String =
-        if (isApiKey(account)) API_GATEWAY else API
+        if (isApiKey(account)) API_GATEWAY else USER_API
 
     /** 认证头：两种模式都是 Bearer。 */
     private fun authHeader(account: Account): String = "Bearer ${account.accessToken}"
@@ -303,7 +306,7 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     private suspend fun fetchUserInfo(token: String, cookie: String): Pair<String, String>? =
         withContext(Dispatchers.IO) {
             val req = Request.Builder()
-                .url(API + EP_USER_INFO)
+                .url(USER_API + EP_USER_INFO)
                 .header("Authorization", "Bearer $token")
                 .header("Accept", "application/json")
                 .get()
@@ -332,6 +335,8 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
 
     override suspend fun chat(account: Account, body: JSONObject): ChatResult =
         withContext(Dispatchers.IO) {
+            // 短信号走会话服务：先建会话，再按会话协议发消息
+            if (!isApiKey(account)) return@withContext orbitChat(account, body)
             val url = apiBaseOf(account) + EP_CHAT
             val req = body.optString("model")
             val payload = JSONObject(body.toString())
@@ -377,6 +382,100 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
             )
         }
 
+    /**
+     * 会话服务对话：建会话 → 发消息 → 把回答帧转成 OpenAI chunk。
+     *
+     * 每次对话新建一个会话，服务端按 chat_id 串联上下文。
+     */
+    private suspend fun orbitChat(account: Account, body: JSONObject): ChatResult =
+        withContext(Dispatchers.IO) {
+            val chatId = newOrbitChat(account)
+                ?: return@withContext ChatResult.Failed(
+                    code = 502, kind = ErrorKind.Unknown, message = "新建会话失败")
+            val model = body.optString("model").ifEmpty { "Default" }
+            val query = lastUserText(body)
+            if (query.isEmpty()) {
+                return@withContext ChatResult.Failed(
+                    code = 400, kind = ErrorKind.ParamError, message = "没有可发送的内容")
+            }
+            val payload = JSONObject()
+                .put("query", query)
+                .put("chat_id", chatId)
+                .put("thinking_mode", false)
+                .put("planning_mode", false)
+                .put("model", model)
+            val request = Request.Builder()
+                .url(ORBIT_API + "/chat")
+                .headers(headersOf(account, "text/event-stream, application/json").toHeaders())
+                .post(payload.toString().toByteArray(Charsets.UTF_8).toRequestBody(JSON_TYPE))
+                .build()
+            val resp = try {
+                Http.chatClient.newCall(request).executeCancellable()
+            } catch (e: Exception) {
+                return@withContext ChatResult.Failed(
+                    code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
+            }
+            if (!resp.isSuccessful) {
+                val text = resp.readTextCancellable()
+                val code = resp.code
+                report(account.uid, "HTTP $code")
+                return@withContext ChatResult.Failed(
+                    code = code,
+                    kind = ErrorClassifier.classify(code, text),
+                    message = errorMessage(code, text),
+                    raw = text,
+                )
+            }
+            val stream = resp.body?.byteStream()
+                ?: return@withContext ChatResult.Failed(
+                    code = 502, kind = ErrorKind.Unknown, message = "上游返回空响应体")
+            ChatResult.Streaming(
+                stream = OrbitSseToOpenAi(
+                    com.ribbon.gateway.net.SseParser().parse(stream).iterator(), model, source = stream),
+                contentType = "text/event-stream",
+                headers = resp.headers.toMap(),
+            )
+        }
+
+    /** 新建会话，返回会话 id。 */
+    private suspend fun newOrbitChat(account: Account): Long? = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(ORBIT_API + "/chat/new")
+                .headers(headersOf(account).toHeaders())
+                .post("{}".toByteArray(Charsets.UTF_8).toRequestBody(JSON_TYPE))
+                .build()
+            val resp = Http.client.newCall(req).executeCancellable()
+            val text = resp.readTextCancellable()
+            resp.close()
+            if (!resp.isSuccessful) return@runCatching null
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@runCatching null
+            root.optJSONObject("data")?.optLong("id")?.takeIf { it > 0 }
+        }.getOrNull()
+    }
+
+    /** 取 OpenAI 请求体里最后一条用户消息。 */
+    private fun lastUserText(body: JSONObject): String {
+        val msgs = body.optJSONArray("messages") ?: return body.optString("query")
+        for (i in msgs.length() - 1 downTo 0) {
+            val m = msgs.optJSONObject(i) ?: continue
+            if (m.optString("role") != "user") continue
+            val content = m.opt("content")
+            when (content) {
+                is String -> if (content.isNotEmpty()) return content
+                is JSONArray -> {
+                    val sb = StringBuilder()
+                    for (j in 0 until content.length()) {
+                        val part = content.optJSONObject(j) ?: continue
+                        if (part.optString("type") == "text") sb.append(part.optString("text"))
+                    }
+                    if (sb.isNotEmpty()) return sb.toString()
+                }
+            }
+        }
+        return body.optString("query")
+    }
+
     /** 上游错误转成人话。 */
     private fun errorMessage(code: Int, text: String): String {
         val o = runCatching { JSONObject(text) }.getOrNull()
@@ -400,6 +499,11 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     // ── 模型列表 ──────────────────────────────────────────────────────
 
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        // 短信号走会话服务，那边的模型名带中文前缀，和公开目录不是一套
+        if (!isApiKey(account)) {
+            val orbit = fetchOrbitModels(account)
+            if (orbit.isNotEmpty()) return@withContext orbit
+        }
         val ids = fetchPublicModels()
         if (ids.isEmpty()) return@withContext emptyList()
         // 公开列表带能力元数据，一并写进模型目录
@@ -409,6 +513,26 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
                 com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
         }
         ids
+    }
+
+    /** 会话服务的模型列表（uuu-token 身份可见）。 */
+    private suspend fun fetchOrbitModels(account: Account): List<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(ORBIT_API + "/models")
+                .headers(headersOf(account).toHeaders())
+                .get()
+                .build()
+            val resp = Http.client.newCall(req).executeCancellable()
+            val text = resp.readTextCancellable()
+            resp.close()
+            if (!resp.isSuccessful) return@runCatching emptyList()
+            val root = runCatching { JSONObject(text) }.getOrNull() ?: return@runCatching emptyList()
+            val arr = root.optJSONObject("data")?.optJSONArray("models")
+                ?: return@runCatching emptyList()
+            (0 until arr.length()).mapNotNull { arr.optJSONObject(it)?.optString("name") }
+                .filter { it.isNotEmpty() }
+        }.getOrDefault(emptyList())
     }
 
     /** 公开模型目录：无需登录。 */
@@ -580,7 +704,7 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = Request.Builder()
-                    .url(API + path)
+                    .url(USER_API + path)
                     .headers(headersOf(account).toHeaders())
                     .get()
                     .build()
@@ -596,7 +720,7 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     private suspend fun postJson(account: Account, path: String): JSONObject? =
         withContext(Dispatchers.IO) {
             val req = Request.Builder()
-                .url(API + path)
+                .url(USER_API + path)
                 .headers(headersOf(account).toHeaders())
                 .post("{}".toRequestBody(JSON_TYPE))
                 .build()
@@ -611,4 +735,88 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
      * 续期：平台会话靠重新网页登录续，凭据本身不换票。
      */
     override suspend fun refresh(account: Account): Account? = null
+
+    /**
+     * 会话服务的 SSE 转 OpenAI chunk。
+     *
+     * 上游每帧带 answer 字段；message_end 之后收尾。
+     */
+    private class OrbitSseToOpenAi(
+        private val events: Iterator<com.ribbon.gateway.net.SseParser.Event>,
+        private val model: String,
+        private val source: java.io.InputStream,
+    ) : java.io.InputStream() {
+
+        private val id = "chatcmpl-intern-" + com.ribbon.gateway.core.TimeSource.millis()
+        private val created = com.ribbon.gateway.core.TimeSource.millis() / 1000
+        private var buf = ByteArray(0)
+        private var pos = 0
+        private var finished = false
+
+        override fun read(): Int {
+            val one = ByteArray(1)
+            return if (read(one, 0, 1) <= 0) -1 else one[0].toInt() and 0xFF
+        }
+
+        override fun close() {
+            finished = true
+            runCatching { source.close() }
+            super.close()
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            while (pos >= buf.size) {
+                val next = nextFrame() ?: return -1
+                buf = next
+                pos = 0
+            }
+            val n = minOf(len, buf.size - pos)
+            System.arraycopy(buf, pos, b, off, n)
+            pos += n
+            return n
+        }
+
+        private fun nextFrame(): ByteArray? {
+            while (events.hasNext()) {
+                val text = transform(events.next()) ?: continue
+                return text.toByteArray(Charsets.UTF_8)
+            }
+            if (!finished) {
+                finished = true
+                return "data: [DONE]\n\n".toByteArray(Charsets.UTF_8)
+            }
+            return null
+        }
+
+        private fun chunk(delta: JSONObject, finish: String?): String {
+            val o = JSONObject()
+                .put("id", id)
+                .put("object", "chat.completion.chunk")
+                .put("created", created)
+                .put("model", model)
+                .put("choices", JSONArray().put(JSONObject()
+                    .put("index", 0)
+                    .put("delta", delta)
+                    .put("finish_reason", finish ?: JSONObject.NULL)))
+            return "data: $o\n\n"
+        }
+
+        private fun transform(e: com.ribbon.gateway.net.SseParser.Event): String? {
+            val obj = runCatching { JSONObject(e.data) }.getOrNull() ?: return null
+            return when (obj.optString("event")) {
+                "message" -> {
+                    val answer = obj.optString("answer")
+                    if (answer.isEmpty()) null
+                    else chunk(JSONObject().put("content", answer), null)
+                }
+                "message_end" -> chunk(JSONObject(), "stop")
+                "error" -> {
+                    val msg = obj.optString("msg").ifEmpty { "上游会话错误" }
+                    chunk(JSONObject().put("content", "错误：$msg"), "stop")
+                }
+                else -> null
+            }
+        }
+    }
 }
