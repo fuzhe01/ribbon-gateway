@@ -299,7 +299,6 @@ object AccountTransfer {
                     zos.closeEntry()
                     zos.finish()
                 }
-                raw.fd.sync()
             }
             // 备份目标原件；读不到就当作新建文档，不阻断导出
             try {
@@ -322,6 +321,10 @@ object AccountTransfer {
                 // 厂商 provider 对空文档会抛别的异常，同样按无原件处理
                 RLog.w("Transfer", "读取原文件失败，按新建处理：" + readError.message)
                 hadOriginal = false
+            }
+            // 临时 zip 必须有内容，否则说明打包阶段就没写出东西
+            if (staged.length() <= 0L) {
+                throw java.io.IOException("导出打包失败，临时 zip 为空")
             }
             // 拷入目标；失败时恢复原件，不留半截 zip
             try {
