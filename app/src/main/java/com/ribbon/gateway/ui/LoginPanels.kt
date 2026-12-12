@@ -133,6 +133,8 @@ fun BrowserLoginPanel(
                         title = channel.displayName,
                         cookieDomain = com.ribbon.gateway.channel.auth.CookieCredential
                             .cookieDomainOf(channel.id).ifEmpty { hostOf(url) },
+                        // 端砚的 SSO 跳回带 code，token 由 code 换出来，不在 cookie 里
+                        urlCredKeys = if (channel.id == "intern") "code" else "",
                         validator = cookieValidator,
                         onCaptured = { result ->
                             if (result != null && result.isNotEmpty()) {
