@@ -92,6 +92,12 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     private const val WEB_AUTH = "https://discovery.intern-ai.org.cn"
     private const val EP_USERS_AUTH = "/api/user-center/v1/users/auth"
 
+    /** 从 URL 里取 code 的兜底匹配。 */
+    private val CODE_PATTERN = Regex("[?&#]code=([A-Za-z0-9._-]+)")
+
+    /** 日志标签。 */
+    private const val TAG = "Intern"
+
     /** 公开模型列表：无需登录，用于拉模型目录。 */
     private const val EP_PUBLIC_MODELS = "https://d.intern-ai.org.cn/api/tokenplan/v1/public/models"
 
@@ -131,9 +137,13 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
      * 用 code 换 uaa-token，再拿 token 查用户信息。
      */
     suspend fun loginFromCode(raw: String, nickname: String): Account? {
+        val text = raw.trim()
+        // query 取不到时退到整串匹配，兜住 code 落在 fragment 里的情况
         val code = runCatching {
-            android.net.Uri.parse(raw).getQueryParameter("code").orEmpty()
-        }.getOrDefault("").ifEmpty { return null }
+            android.net.Uri.parse(text).getQueryParameter("code").orEmpty()
+        }.getOrDefault("").ifEmpty {
+            CODE_PATTERN.find(text)?.groupValues?.getOrNull(1).orEmpty()
+        }.ifEmpty { return null }
         val body = JSONObject().put("code", code).toString()
         val req = Request.Builder()
             .url(WEB_AUTH + EP_USERS_AUTH)
@@ -150,12 +160,21 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         val resp = runCatching { Http.client.newCall(req).executeCancellable() }.getOrNull()
             ?: return null
         val text = runCatching { resp.readTextCancellable() }.getOrDefault("")
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: return null
-        if (json.optInt("code", -1) != 0) return null
+        runCatching { resp.close() }
+        val json = runCatching { JSONObject(text) }.getOrNull() ?: run {
+            RLog.w(TAG, "SSO 换票响应不是 JSON：${text.take(120)}")
+            return null
+        }
+        if (json.optInt("code", -1) != 0) {
+            RLog.w(TAG, "SSO 换票失败 code=${json.optInt("code")} msg=${json.optString("msg")}")
+            return null
+        }
         val token = json.optJSONObject("data")?.optString("token").orEmpty()
-        if (token.isEmpty()) return null
-        val cookie = "uaa-token=$token"
-        return buildCookieAccount(token, cookie, nickname)
+        if (token.isEmpty()) {
+            RLog.w(TAG, "SSO 换票响应缺 token 字段")
+            return null
+        }
+        return buildCookieAccount(token, "uaa-token=$token", nickname)
     }
 
     /** 抓网页登录捕获体 → 账号。捕获体是授权跳回 URL 时改走 code 换票。 */
