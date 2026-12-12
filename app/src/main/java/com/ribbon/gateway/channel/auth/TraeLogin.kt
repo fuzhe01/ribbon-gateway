@@ -135,8 +135,11 @@ object TraeLogin {
      *         后续请求的设备指纹必须与登录时一致。
      */
     fun buildAuthUrl(): Triple<String, String, String> {
+        // Trae CN 的设备指纹形状由模型主机校验：device_id 必须是纯数字且不超过 16 位。
+        // 形状不对时对话端点一律回 4011，与账号额度无关。
         val machineId = OAuthLoopback.randomHex(32)
-        val deviceId = OAuthLoopback.randomHex(32)
+        val deviceId = (1..15).map { OAuthLoopback.randomHex(8).first().digitToInt() % 10 }
+            .joinToString("")
         val state = OAuthLoopback.randomHex(32)
         val traceId = (machineId + deviceId).takeLast(16).padStart(16, '0')
         synchronized(stateLock) {
