@@ -296,7 +296,9 @@ private fun ChannelListScreen(
                 "任何拿到文件的人都能直接使用这些账号。\n\n" +
                 "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。"
         } else if (n < 0) {
-            "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。"
+            val why = com.ribbon.gateway.data.AccountTransfer.lastExportError
+            if (why.isNotEmpty()) "文件没能写入：\n\n" + why
+            else "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。"
         } else {
             "没有符合条件可导出的账号。"
         }
@@ -590,7 +592,12 @@ private fun ChannelDetailScreen(
                     "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。"
             )
         } else if (n < 0) {
-            DetailDialog.Info("导出失败", "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。")
+            val why = com.ribbon.gateway.data.AccountTransfer.lastExportError
+            DetailDialog.Info(
+                "导出失败",
+                if (why.isNotEmpty()) "文件没能写入：\n\n" + why
+                else "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。",
+            )
         } else {
             DetailDialog.Info("导出完成", "没有可导出的账号")
         }
