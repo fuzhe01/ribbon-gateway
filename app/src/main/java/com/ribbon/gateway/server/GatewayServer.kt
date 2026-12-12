@@ -690,7 +690,7 @@ class GatewayServer(
                         val kind = outcome.errorKind
                         if (outcome.ok) {
                             router.reportResult(account, true)
-                            clearAccountError(account)
+                            clearAccountError(account, model)
                             runtime.hitAccount(account.uid, account.provider)
                             // 成功号写回粘性：并发闸门换号后以实际发请求的号为准
                             router.writeSticky(pickSession, account.provider + "/" + account.uid)
@@ -986,10 +986,21 @@ class GatewayServer(
     }
 
     /** 成功请求后清掉账号的上次错误标记。原子读改写。 */
-    private fun clearAccountError(account: Account) {
+    private fun clearAccountError(account: Account, model: String? = null) {
+        // 只清本次请求命中的模型冷却，其它模型各自的冷却各自到期
+        val target = if (account.provider == "trae" && model != null) model.substringBefore("__")
+            else model
         pool.update(account.provider, account.uid) { latest ->
-            if (latest.lastErrorMsg.isEmpty() && latest.lastErrorKind.isEmpty()) latest
-            else latest.copy(lastErrorMsg = "", lastErrorKind = "")
+            val cooled = if (target == null) emptyMap() else latest.modelCooldown.filterKeys {
+                !it.equals(target, ignoreCase = true)
+            }
+            if (latest.lastErrorMsg.isEmpty() && latest.lastErrorKind.isEmpty() &&
+                cooled.size == latest.modelCooldown.size
+            ) latest
+            else latest.copy(
+                lastErrorMsg = "", lastErrorKind = "",
+                modelCooldown = cooled,
+            )
         }
     }
 
