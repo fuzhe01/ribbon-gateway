@@ -52,9 +52,8 @@ object CookieCredential {
         "xfyun" to "https://agent.xfyun.cn",
         "meoo" to "https://meoo.com",
         "qwen_office" to "https://qwenwork.cn",
-        // uaa-token 由 discovery-home 的 auth.js 用 code 换到后写在自身域上
-        // 「在线使用」的 chat 应用在 discovery 域，uaa-token 落在这里
-        "intern" to "https://discovery.intern-ai.org.cn",
+        // 登录页与 uaa-token 都在 sso 域；采集域必须和登录页同域才读得到
+        "intern" to "https://sso.openxlab.org.cn",
     )
 
     /** cookie 域；未知渠道返回空串。 */
