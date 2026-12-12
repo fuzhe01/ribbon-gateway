@@ -107,6 +107,14 @@ interface Channel {
     /** 默认模型 id。空串表示没有默认，必须显式指定。 */
     val defaultModel: String get() = ""
 
+    /**
+     * 按渠道当前规则重算账号标识。
+     *
+     * 用于导入旧账号包时把历史上不稳定/会撞车的 uid 收敛到同一条记录；
+     * null = 沿用账号里已有的 uid。
+     */
+    fun canonicalUid(account: Account): String? = null
+
     companion object {
         /** 固定寿命渠道的续期提前量：寿命的一成，下限 30 分钟、上限 6 小时。 */
         fun fixedGraceMs(lifespanMs: Long): Long {
