@@ -600,6 +600,9 @@ class WebLoginActivity : android.app.Activity() {
 
     @Volatile private var capturedBody: String? = null
 
+    /** 点「已完成登录」但还没读到凭据时的剩余自动重读次数。 */
+    private var captureRetryLeft = 5
+
     private var callerListens: Boolean = false
 
     private val navLog = ArrayList<String>()
@@ -970,8 +973,17 @@ class WebLoginActivity : android.app.Activity() {
                 appendDiag("手动确认：cookie 长度=${c.length}")
                 dumpStorageThen(c) { merged ->
                     if (merged.isBlank()) {
-                        statusView.text = "还没读到登录状态，请确认已经登录成功"
-                        statusView.setTextColor(getColor(R.color.bad))
+                        // 换票是网页异步做的，第一次常常还没落 cookie：等几轮再抓
+                        if (captureRetryLeft > 0) {
+                            captureRetryLeft--
+                            statusView.text =
+                                "登录状态还没写好，正在重新读取（还剩 " + captureRetryLeft + " 次）"
+                            statusView.setTextColor(getColor(R.color.warn))
+                            web.postDelayed({ btnDone.performClick() }, 1500)
+                        } else {
+                            statusView.text = "还没读到登录状态，请确认已经登录成功"
+                            statusView.setTextColor(getColor(R.color.bad))
+                        }
                     } else {
                         val cookieOnly = merged.substringBefore("---STORAGE---")
                         val names = cookieOnly.split(";")
