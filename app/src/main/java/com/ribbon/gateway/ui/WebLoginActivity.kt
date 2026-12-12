@@ -2017,6 +2017,19 @@ class WebLoginActivity : android.app.Activity() {
 
     private fun sniffCookie(request: android.webkit.WebResourceRequest?) {
         try {
+            // 主文档请求里带 code 时直接结算，兜住跳转不触发导航回调的情况
+            if (urlCredKeys.isNotEmpty() && request?.isForMainFrame == true) {
+                val u = request.url?.toString().orEmpty()
+                if (u.isNotEmpty() && urlCredKeys.any { u.contains("$it=") } &&
+                    !u.contains("redirect=") && !delivered) {
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        if (!delivered) {
+                            appendDiag("请求嗅探命中 URL 凭据：${u.take(120)}")
+                            finishWithCaptured(u)
+                        }
+                    }
+                }
+            }
             val h = request?.requestHeaders?.get("Cookie")
                 ?: request?.requestHeaders?.get("cookie")
                 ?: return
