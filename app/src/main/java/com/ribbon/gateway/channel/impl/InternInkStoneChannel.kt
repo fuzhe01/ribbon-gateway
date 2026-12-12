@@ -186,6 +186,11 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         }
         val captured = CookieCredential.split(text)
         val cookie = captured.cookie
+        // 只剩 WAF / 统计 cookie 说明页面还没登录，换票只会拿到认证失败
+        if (cookie.isBlank()) {
+            RLog.w(TAG, "捕获体不含 cookie，页面尚未登录")
+            return null
+        }
         // 登录态可能只在 localStorage 里（SSO 页把 uaa-token 写进 ls 而不是 cookie）
         val fromCookie = CookieCredential.cookieValue(cookie, "uaa-token")
         var token = fromCookie.ifEmpty {
