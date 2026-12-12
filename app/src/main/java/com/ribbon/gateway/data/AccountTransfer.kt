@@ -82,6 +82,13 @@ object AccountTransfer {
         return t
     }
 
+    /** 按渠道当前规则重算 uid；渠道不提供就沿用包里的。 */
+    private fun canonicalUidOf(acc: Account): String {
+        val ch = runCatching { com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider) }.getOrNull()
+            ?: return acc.uid
+        return runCatching { ch.canonicalUid(acc)?.takeIf { it.isNotEmpty() } }.getOrNull() ?: acc.uid
+    }
+
     /** 从 SAF URI 导入。支持 JSON 文件、zip 账号包（manifest + accounts 目录每号一文件）与裸数组。 */
     fun import(ctx: Context, store: AccountStore, uri: Uri): ImportResult {
         return synchronized(uriLock(uri)) {
@@ -180,11 +187,16 @@ object AccountTransfer {
                 continue
             }
             val acc = parsed.copy(accessToken = at, refreshToken = rt)
-            val existing = pool.get(acc.provider, acc.uid)
+            // 旧版 CodeArts 用 STS AK 前 16 位当 uid，同一个华为云账号每次换票都换一个，
+            // 导入时按新规则（IAM 用户名）重算，把历史重复号收敛到同一条。
+            val canonical = canonicalUidOf(acc)
+            val existing = pool.get(acc.provider, canonical)
+                ?: if (canonical != acc.uid) pool.get(acc.provider, acc.uid) else null
             if (existing != null) {
                 // 只在池内最新记录上合并凭据字段；本机开关、优先级与运行态全部保留
-                val merged = pool.update(acc.provider, acc.uid) { cur ->
+                val merged = pool.update(acc.provider, existing.uid) { cur ->
                     cur.copy(
+                        uid = canonical,
                         nickname = acc.nickname.ifEmpty { cur.nickname },
                         accessToken = acc.accessToken,
                         refreshToken = acc.refreshToken,
@@ -192,12 +204,15 @@ object AccountTransfer {
                         issuedAtMs = acc.issuedAtMs,
                         refreshExpiresAtMs = acc.refreshExpiresAtMs,
                         enterpriseId = acc.enterpriseId.ifEmpty { cur.enterpriseId },
+                        // 本机备注优先：用户改过的名字不被包里的旧值顶掉
+                        label = cur.label.ifEmpty { acc.label },
+                        alias = cur.alias.ifEmpty { acc.alias },
                         extra = if (acc.extra.length() > 0) acc.extra else cur.extra,
                     )
                 }
                 if (merged != null) updated++ else failed++
             } else {
-                pool.put(acc)
+                pool.put(acc.copy(uid = canonical))
                 added++
             }
             channels[acc.provider] = (channels[acc.provider] ?: 0) + 1
@@ -225,11 +240,14 @@ object AccountTransfer {
     }
 
     /**
-     * 导出用的账号 JSON：只写凭据，不写运行期状态。
+     * 导出用的账号 JSON：凭据 + 用户自己起的名。
      *
-     * 不含：enabled、priority、label、credits、credit_detail、checkin_info、
+     * 不含：enabled、priority、credits、credit_detail、checkin_info、
      * known_models、model_cooldown、last_error_kind、last_error_msg、
      * risk_active、risk_clear_at、rate_limited_until、last_known_page_url。
+     *
+     * label 与 alias 是用户区分同名账号的唯一线索（API Key 账号的 uid 是哈希），
+     * 导出必须带上，否则换机后一排号全都看不出谁是谁。
      */
     private fun exportJson(acc: Account): JSONObject = JSONObject().apply {
         put("uid", acc.uid)
@@ -241,6 +259,8 @@ object AccountTransfer {
         put("issued_at", acc.issuedAtMs)
         put("refresh_expires_at", acc.refreshExpiresAtMs)
         put("enterprise_id", acc.enterpriseId)
+        if (acc.label.isNotEmpty()) put("label", acc.label)
+        if (acc.alias.isNotEmpty()) put("alias", acc.alias)
         if (acc.extra.length() > 0) put("extra", acc.extra)
     }
 
