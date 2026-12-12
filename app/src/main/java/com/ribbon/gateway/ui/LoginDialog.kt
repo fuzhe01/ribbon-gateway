@@ -368,7 +368,8 @@ private fun loginUrlOf(channel: Channel): String {
         "raccoon" -> "https://xiaohuanxiong.com/login?lang=zh"
         "xfyun" -> "https://agent.xfyun.cn/overview/"
         "meoo" -> "https://meoo.com"
-        "intern" -> "https://discovery.intern-ai.org.cn/home"
+        // 登录与换票都在 discovery-home，uaa-token 落在这个域
+        "intern" -> "https://discovery-home.intern-ai.org.cn/"
         else -> ""
     }
     // vendor 是中文，不能拼域名
