@@ -188,16 +188,39 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         val cookie = captured.cookie
         // 登录态可能只在 localStorage 里（SSO 页把 uaa-token 写进 ls 而不是 cookie）
         val fromCookie = CookieCredential.cookieValue(cookie, "uaa-token")
-        val token = fromCookie.ifEmpty {
+        var token = fromCookie.ifEmpty {
             runCatching {
                 Regex("(?:^|\\n)ls:uaa-token=([^\\n\\s]+)")
                     .find(captured.storage)?.groupValues?.getOrNull(1).orEmpty()
             }.getOrDefault("")
         }
+        if (token.isEmpty()) {
+            // cookie 里没有具名 token 时，挑长值逐个验真（sso 域下发的会话名不固定）
+            var tried = 0
+            for (cand in candidateTokens(cookie)) {
+                if (tried >= 3) break
+                tried++
+                if (fetchUserInfo(cand, cookie) != null) {
+                    token = cand
+                    break
+                }
+            }
+        }
         if (token.isEmpty()) return null
-        val merged = if (fromCookie.isNotEmpty()) cookie else "uaa-token=$token"
-        return buildCookieAccount(token, merged, nickname)
+        return buildCookieAccount(token, "uaa-token=$token", nickname)
     }
+
+    /** cookie 里形似凭据的长值，交给接口验真后再用。 */
+    private fun candidateTokens(cookie: String): List<String> =
+        cookie.split(";")
+            .map { it.trim() }
+            .filter { it.contains('=') }
+            .map { it.substringAfter('=').trim() }
+            .filter { v ->
+                v.length in 20..4096 &&
+                    Regex("^[A-Za-z0-9._~+/=%-]+$").matches(v)
+            }
+            .distinct()
 
     /** uaa-token → 账号：查用户信息补昵称与手机号，查不到用兜底名。 */
     private suspend fun buildCookieAccount(
