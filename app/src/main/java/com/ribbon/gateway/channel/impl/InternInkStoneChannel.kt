@@ -639,8 +639,20 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
         FreeGrant(
             received = data.optBoolean("has_received", false),
             packageId = data.optString("pkg_id"),
-            receivedAtMs = data.optLong("received_at", 0L),
+            receivedAtMs = parseGrantTime(data.optString("received_at")),
         )
+    }
+
+    /** 领取时间在响应里是 "yyyy-MM-dd HH:mm:ss" 文本，解析不出按 0（未知）。 */
+    private fun parseGrantTime(raw: String): Long {
+        if (raw.isEmpty()) return 0L
+        return runCatching {
+            java.time.LocalDateTime
+                .parse(raw.trim().replace(' ', 'T'))
+                .atZone(java.time.ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+        }.getOrDefault(0L)
     }
 
     /**
