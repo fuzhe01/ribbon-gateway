@@ -159,10 +159,10 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
             .build()
         val resp = runCatching { Http.client.newCall(req).executeCancellable() }.getOrNull()
             ?: return null
-        val text = runCatching { resp.readTextCancellable() }.getOrDefault("")
+        val bodyText = runCatching { resp.readTextCancellable() }.getOrDefault("")
         runCatching { resp.close() }
-        val json = runCatching { JSONObject(text) }.getOrNull() ?: run {
-            RLog.w(TAG, "SSO 换票响应不是 JSON：${text.take(120)}")
+        val json = runCatching { JSONObject(bodyText) }.getOrNull() ?: run {
+            RLog.w(TAG, "SSO 换票响应不是 JSON：${bodyText.take(120)}")
             return null
         }
         if (json.optInt("code", -1) != 0) {
