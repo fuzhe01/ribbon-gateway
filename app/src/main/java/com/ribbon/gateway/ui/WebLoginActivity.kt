@@ -1514,11 +1514,11 @@ class WebLoginActivity : android.app.Activity() {
     private fun tryCookieLoginAuto() {
         if (delivered || cookieDomain.isEmpty()) return
         val cookie = bestCookie(cookieDomain)
-        // 空 cookie 不进入探测：埋点型存储也会让捕获体非空，会把访客态当成登录态
-        if (cookie.isBlank()) return
+        // 空 cookie 只在有校验器时继续：凭据可能在 localStorage 段，由校验器判真伪
+        if (cookie.isBlank() && cookieValidator == null) return
         // localStorage 型渠道（麦吉）cookie 全是埋点、没有登录特征键：
         // 有校验器时继续往下走，凭据由 STORAGE 段供给、校验器判真伪。
-        if (!hasLoginHintKey(cookie) && cookieValidator == null) return
+        if (cookie.isNotEmpty() && !hasLoginHintKey(cookie) && cookieValidator == null) return
         // cookie 原文没变时跳过 dump；每 5 轮兜底一次，兜住 storage 单独变化的渠道
         if (cookieValidator != null && cookie == cookieAutoLastDumped) {
             cookieAutoSameRounds++
