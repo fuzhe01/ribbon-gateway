@@ -751,7 +751,10 @@ private fun InternAutomation(acc: Account?, accounts: List<Account>) {
             val g = ch.freeGrantStatus(acc)
             grant = g
             message = when {
-                g == null -> "查询失败：这个号可能不支持额度查询"
+                // API Key 账号上游不给这两个接口，说清楚而不是报「失败」
+                g == null && acc.extra.optString("cred_kind") == "api_key" ->
+                    "API Key 账号查不到领取状态，换网页登录的号来看"
+                g == null -> "上游没返回领取状态，稍后再试"
                 g.received -> "已领取" + if (g.packageId.isNotEmpty()) "（${g.packageId}）" else ""
                 else -> "有可领取的新人额度"
             }
@@ -786,7 +789,8 @@ private fun InternAutomation(acc: Account?, accounts: List<Account>) {
                 ChText(text = message, weight = FontWeight.Medium)
                 if (apiKeyOnly) {
                     ChText(
-                        text = "当前是 API Key 账号，领额度需要网页登录的账号",
+                        text = "API Key 能对话，但平台只给网页登录的会话开余额与领取接口，" +
+                            "同一个账号想知道剩多少墨点，加一个网页登录的号来看",
                         style = WbTheme.type.caption,
                         color = WbTheme.colors.textSecondary,
                     )
