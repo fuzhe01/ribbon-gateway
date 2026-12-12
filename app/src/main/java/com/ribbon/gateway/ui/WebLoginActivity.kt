@@ -2386,7 +2386,9 @@ class WebLoginActivity : android.app.Activity() {
         if (url.isEmpty()) return false
 
         if (urlCredKeys.isNotEmpty()) {
-            val hit = urlCredKeys.any { url.contains("$it=") }
+            // 只在同域跳回时取键：登录页的 redirect 参数里带着目标路径，不能算命中
+            val hit = urlCredKeys.any { url.contains("$it=") } &&
+                !url.contains("redirect=")
             if (hit && !delivered) {
                 appendDiag("URL 凭据命中：${url.take(120)}")
                 finishWithCaptured(url)
