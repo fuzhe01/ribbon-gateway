@@ -2020,8 +2020,7 @@ class WebLoginActivity : android.app.Activity() {
             // 主文档请求里带 code 时直接结算，兜住跳转不触发导航回调的情况
             if (urlCredKeys.isNotEmpty() && request?.isForMainFrame == true) {
                 val u = request.url?.toString().orEmpty()
-                if (u.isNotEmpty() && urlCredKeys.any { u.contains("$it=") } &&
-                    !u.contains("redirect=") && !delivered) {
+                if (u.isNotEmpty() && hasCredKey(u) && !delivered) {
                     android.os.Handler(android.os.Looper.getMainLooper()).post {
                         if (!delivered) {
                             appendDiag("请求嗅探命中 URL 凭据：${u.take(120)}")
@@ -2430,18 +2429,40 @@ class WebLoginActivity : android.app.Activity() {
         }
     }
 
+    /**
+     * URL 里是否带真实凭据参数。
+     *
+     * 只认 query 中该参数自己的值：登录页的 redirect 参数把目标地址整段编进去，
+     * 里面同样有 code=，不能算命中。
+     */
+    private fun hasCredKey(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val query = uri.rawQuery.orEmpty()
+        if (query.isEmpty()) return false
+        for (pair in query.split("&")) {
+            val key = pair.substringBefore('=').trim()
+            val value = pair.substringAfter('=', "")
+            if (key in urlCredKeys && value.isNotEmpty() && !value.contains("://")) return true
+        }
+        // code 落在 fragment 里的情况
+        val frag = uri.rawFragment.orEmpty()
+        if (frag.isNotEmpty()) {
+            for (pair in frag.split("&")) {
+                val key = pair.substringBefore('=').trim()
+                val value = pair.substringAfter('=', "")
+                if (key in urlCredKeys && value.isNotEmpty() && !value.contains("://")) return true
+            }
+        }
+        return false
+    }
+
     private fun intercept(url: String): Boolean {
         if (url.isEmpty()) return false
 
-        if (urlCredKeys.isNotEmpty()) {
-            // 只在同域跳回时取键：登录页的 redirect 参数里带着目标路径，不能算命中
-            val hit = urlCredKeys.any { url.contains("$it=") } &&
-                !url.contains("redirect=")
-            if (hit && !delivered) {
-                appendDiag("URL 凭据命中：${url.take(120)}")
-                finishWithCaptured(url)
-                return true
-            }
+        if (urlCredKeys.isNotEmpty() && hasCredKey(url) && !delivered) {
+            appendDiag("URL 凭据命中：${url.take(120)}")
+            finishWithCaptured(url)
+            return true
         }
 
         if (classifyCallback(url) == CallbackKind.SSO_HOP) {
