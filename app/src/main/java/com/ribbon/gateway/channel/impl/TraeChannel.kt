@@ -247,10 +247,8 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** SOLO 头：Cloud-IDE-JWT 而非 Bearer，加一整套设备指纹。 */
     private fun soloHeaders(account: Account, accept: String = "text/event-stream"): Map<String, String> {
         val uid = account.uid.ifEmpty { account.extra.optString("uid") }
-        val machineId = account.extra.optString("machine_id")
-            .ifEmpty { fallbackId("machine", uid) }
-        val deviceId = account.extra.optString("device_id")
-            .ifEmpty { fallbackId("device", uid) }
+        val machineId = machineIdOf(account, uid)
+        val deviceId = deviceIdOf(account, uid)
         return buildMap {
             put("Content-Type", "application/json")
             put("Accept", accept)
@@ -278,11 +276,36 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         }
     }
 
-    /** 账号没存设备指纹时按 uid 派生稳定值。 */
+    /**
+     * 账号没存设备指纹时按 uid 派生稳定值。
+     *
+     * Trae CN 的模型主机按 device_id 形状放行：必须是纯数字且不超过 16 位。
+     * 形状不对一律回 4011，与账号额度无关。
+     */
     private fun fallbackId(salt: String, uid: String): String {
-        val d = java.security.MessageDigest.getInstance("MD5")
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
             .digest("$salt:$uid".toByteArray(Charsets.UTF_8))
-        return d.joinToString("") { "%02x".format(it) }
+        if (salt == "device") {
+            // 纯数字，取 15 位
+            return digest.joinToString("") { b -> ((b.toInt() and 0xFF) % 10).toString() }.take(15)
+        }
+        // machine_id 长度不敏感，取 32 位 hex
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    /** 设备指纹形状不符时按 uid 重算，避免上游回 4011。 */
+    private fun machineIdOf(account: Account, uid: String): String {
+        val stored = account.extra.optString("machine_id")
+        if (stored.isNotEmpty()) return stored
+        return fallbackId("machine", uid)
+    }
+
+    private fun deviceIdOf(account: Account, uid: String): String {
+        val stored = account.extra.optString("device_id")
+        if (stored.isNotEmpty() && stored.all { it.isDigit() } && stored.length <= 16) {
+            return stored
+        }
+        return fallbackId("device", uid)
     }
 
     /**
@@ -513,10 +536,17 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     val bizCode = data?.optInt("code", 4011) ?: 4011
                     val msg = data?.optString("message")?.ifEmpty { data.optString("msg") }
                         ?.ifEmpty { "上游返回错误" } ?: "上游返回错误"
+                    val kind = classifyTrae(200, first.data)
+                    // 4011 是设备指纹不被接受：同账号所有模型都会这样，换号无用
+                    val reason = if (bizCode == 4011) {
+                        "TRAE 设备指纹不被接受（code=4011），同账号所有模型都会失败：$msg"
+                    } else {
+                        "TRAE code=$bizCode $msg"
+                    }
                     return@withContext ChatResult.Failed(
                         code = bizCode,
-                        kind = classifyTrae(200, first.data),
-                        message = "TRAE code=$bizCode $msg",
+                        kind = kind,
+                        message = reason,
                         raw = first.data,
                     )
                 }
@@ -543,7 +573,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         }
     }
 
-    /** 错误分类：TRAE 业务码优先（额度 1005/4008、模型限流 4011、参数 4001），其余走通用。 */
+    /** 错误分类：TRAE 业务码优先（额度 1005/4008、指纹 4011、参数 4001），其余走通用。 */
     private fun classifyTrae(httpCode: Int, text: String): ErrorKind {
         val o = runCatching { JSONObject(text) }.getOrNull()
         val biz = o?.let {
@@ -555,7 +585,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         } ?: -1
         return when (biz) {
             1005, 4008 -> ErrorKind.Quota
-            4011 -> ErrorKind.ModelRateLimited
+            // 4011 是设备指纹不被模型主机接受：同账号所有模型都返回它，
+            // 换号与换模型都没用，按参数问题处理不写冷却
+            4011 -> ErrorKind.ParamError
             4001 -> ErrorKind.ParamError
             else -> ErrorClassifier.classify(httpCode, text)
         }
