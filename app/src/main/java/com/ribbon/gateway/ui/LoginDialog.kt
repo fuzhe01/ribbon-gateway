@@ -368,9 +368,11 @@ private fun loginUrlOf(channel: Channel): String {
         "raccoon" -> "https://xiaohuanxiong.com/login?lang=zh"
         "xfyun" -> "https://agent.xfyun.cn/overview/"
         "meoo" -> "https://meoo.com"
-// 登录与换票都在 discovery-home，uaa-token 落在这个域；
-        // 「在线使用」只是跳到 discovery 的 chat 应用，不是登录点
-        "intern" -> "https://discovery-home.intern-ai.org.cn/"
+        // 「在线使用」的 SSO 入口：登录后跳回 discovery 的 chat 应用，
+        // uaa-token 落在 discovery.intern-ai.org.cn
+        "intern" -> "https://sso.openxlab.org.cn/login" +
+            "?redirect=https%3A%2F%2Fdiscovery.intern-ai.org.cn%2Fchat%2F" +
+            "&clientId=dagw07mkg1bazlxzoy31&source=discovery&lang=zh-CN"
         else -> ""
     }
     // vendor 是中文，不能拼域名
