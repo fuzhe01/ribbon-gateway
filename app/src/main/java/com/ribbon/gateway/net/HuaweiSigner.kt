@@ -52,11 +52,11 @@ object HuaweiSigner {
         val signedList = sortedKeys.joinToString(";")
 
         // canonical request 七段：method / uri / query / headers / 空行 / signed / payloadHash
-        // 尾斜杠在这里补
+        // 尾斜杠在这里补；路径原样参与签名，不做百分号编码
         val uri = (parsed.path ?: "/").let { if (it.endsWith("/")) it else "$it/" }
         val canonicalRequest = listOf(
             method.uppercase(),
-            Crypto.encodePath(uri),
+            uri,
             canonicalQuery(parsed.rawQuery ?: ""),
             headerLines,
             "",
