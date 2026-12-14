@@ -2242,7 +2242,10 @@ class WebLoginActivity : android.app.Activity() {
     private fun captureFingerprint(s: String): String = runCatching {
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(s.toByteArray(Charsets.UTF_8))
-            .take(8).joinToString("") { "%02x".format(it) }
+            .take(8).joinToString("") { b ->
+                val v = b.toInt() and 0xFF
+                "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+            }
     }.getOrDefault(s.length.toString())
 
     private fun cookieUsable(cookie: String, what: String, onValid: (Boolean) -> Unit) {
