@@ -236,8 +236,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
     /** 种子 → 稳定 UUID。 */
     private fun stableUuid(seed: String): String {
         val h = MessageDigest.getInstance("SHA-256")
-            .digest(seed.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .digest(seed.toByteArray(Charsets.UTF_8)).unsignedHex()
         return h.substring(0, 8) + "-" + h.substring(8, 12) + "-" + h.substring(12, 16) +
             "-" + h.substring(16, 20) + "-" + h.substring(20, 32)
     }
@@ -247,8 +246,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         val stored = account.extra.optString("machine_id")
         if (stored.isNotEmpty()) return stored
         val h = MessageDigest.getInstance("MD5")
-            .digest(("qwenwork-machine|" + account.uid).toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .digest(("qwenwork-machine|" + account.uid).toByteArray(Charsets.UTF_8)).unsignedHex()
         return h.substring(0, 8) + "-" + h.substring(8, 12) + "-" + h.substring(12, 16) +
             "-" + h.substring(16, 20) + "-" + h.substring(20, 32)
     }
@@ -749,8 +747,7 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         val claims = QwenworkCosy.jwtClaims(jwt)
         val identity = claims.first.ifEmpty { jwt }
         val uid = "qwen-" + MessageDigest.getInstance("SHA-256")
-            .digest(identity.toByteArray(Charsets.UTF_8))
-            .take(8).joinToString("") { "%02x".format(it) }
+            .digest(identity.toByteArray(Charsets.UTF_8)).unsignedHex().take(8)
         return Account(
             uid = uid,
             provider = id,
@@ -830,5 +827,11 @@ object QwenOfficeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         }
         return loginFromCookie(raw, "")
             ?: throw IllegalStateException("网页里还没有登录成功的凭据（访客态不算），请完成登录后重试")
+    }
+
+    /** 字节按无符号转 hex；`"%02x".format(byte)` 会把高位字节输出成 ffffffXX。 */
+    private fun ByteArray.unsignedHex(): String = joinToString("") { b ->
+        val v = b.toInt() and 0xFF
+        "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
     }
 }
