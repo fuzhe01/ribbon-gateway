@@ -1078,8 +1078,10 @@ class GatewayServer(
     }
 
     private fun writeJson(out: BufferedOutputStream, status: Int, json: JSONObject) {
+        // 上游业务码可能不是合法状态码，落盘前统一归一，避免写出非法的状态行
+        val code = com.ribbon.gateway.server.Forwarder.normalizeStatus(status)
         val payload = json.toString().toByteArray(Charsets.UTF_8)
-        val head = ("HTTP/1.1 $status ${statusText(status)}\r\n" +
+        val head = ("HTTP/1.1 $code ${statusText(code)}\r\n" +
             "Content-Type: application/json; charset=utf-8\r\n" +
             "Content-Length: ${payload.size}\r\nConnection: close\r\n\r\n")
             .toByteArray(Charsets.US_ASCII)
