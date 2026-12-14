@@ -184,7 +184,10 @@ object CookieCredential {
 
     private fun sha256Hex(s: String): String =
         MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
-            .take(6).joinToString("") { "%02x".format(it) }
+            .take(6).joinToString("") { b ->
+                val v = b.toInt() and 0xFF
+                "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+            }
 }
 
 /**
