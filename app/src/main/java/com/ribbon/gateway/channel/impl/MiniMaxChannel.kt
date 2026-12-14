@@ -259,12 +259,20 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
     }
 
-    /** base_resp.status_code / code 业务码优先；裸 403 判限流不判凭据失效。 */
+    /**
+     * base_resp.status_code / code 业务码优先；裸 403 判限流不判凭据失效。
+     *
+     * 1008 / insufficient_balance 是单个模型的余额用尽，其余模型仍可用，
+     * 因此归 ModelRateLimited 只冷却当前模型，不整号冷却。
+     */
     private fun classifyBiz(http: Int, text: String): ErrorKind {
         val o = runCatching { JSONObject(text) }.getOrNull()
         val biz = o?.optJSONObject("base_resp")?.optInt("status_code", -1)
             ?.takeIf { it >= 0 } ?: o?.optInt("code", -1)?.takeIf { it >= 0 } ?: -1
+        val modelOutOfBalance = biz == 1008 ||
+            "insufficient_balance" in text || "insufficient balance" in text
         return when {
+            modelOutOfBalance -> ErrorKind.ModelRateLimited
             biz == 402 || http == 402 -> ErrorKind.Quota
             biz == 2013 -> ErrorKind.ParamError
             biz == 429 || http == 429 -> ErrorKind.RateLimited
