@@ -100,12 +100,17 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         "Available tools are policy-filtered. Names are case-sensitive; call exactly as listed.\n"
 
     private fun sha256Hex(s: String): String =
-        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).toUnsignedHex()
 
     private fun md5Hex(s: String): String =
-        MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("MD5").digest(s.toByteArray(Charsets.UTF_8)).toUnsignedHex()
+
+    /** 字节按无符号转 hex；`"%02x".format(byte)` 会把高位字节输出成 ffffffXX。 */
+    private fun ByteArray.toUnsignedHex(): String =
+        joinToString("") { b ->
+            val v = b.toInt() and 0xFF
+            "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+        }
 
     /** 手机号打码成 155****2989 形态，不落明文。 */
     private fun maskPhone(p: String): String =
