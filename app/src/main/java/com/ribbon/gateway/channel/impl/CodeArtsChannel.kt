@@ -878,4 +878,51 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             CheckinResult.Failed(e.message ?: "未知错误")
         }
     }
+
+    /**
+     * 只读查询签到状态：拉活动列表找每日签到，不发领取请求。
+     * 活动按账号灰度下发，没下发时 active=false，界面据此隐藏入口。
+     */
+    override suspend fun checkinStatus(
+        account: Account,
+    ): com.ribbon.gateway.store.CheckinStatus? = withContext(Dispatchers.IO) {
+        try {
+            val cred = credentialOf(account)
+            val actUrl = SNAP + EP_ACTIVITIES + "?channel=IDE"
+            val actHeaders = HuaweiSigner.sign(cred, "GET", actUrl, ByteArray(0)) + SNAP_EXTRA
+            val actResp = Http.client.newCall(
+                Request.Builder().url(actUrl).headers(actHeaders.toHeaders()).get().build()
+            ).execute()
+            val actText = actResp.body?.string().orEmpty()
+            val actCode = actResp.code
+            actResp.close()
+            if (actCode !in 200..299) return@withContext null
+            val actRoot = runCatching { JSONObject(actText) }.getOrNull() ?: return@withContext null
+            if (actRoot.has("code") && actRoot.optInt("code", -1) != 0) return@withContext null
+            val items = actRoot.optJSONObject("data")?.optJSONArray("items")
+                ?: actRoot.optJSONArray("items")
+                ?: return@withContext null
+
+            var activity: JSONObject? = null
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: continue
+                if (item.optString("type") == "USER_LOGIN") {
+                    activity = item
+                    break
+                }
+            }
+            val status = activity?.optString("status").orEmpty()
+            // 活动在但 claimable=false 且状态落在已领集合里，说明今天已经签过
+            val claimed = activity != null &&
+                (status in CLAIMED_STATUSES || !activity.optBoolean("claimable", true))
+            com.ribbon.gateway.store.CheckinStatus(
+                active = activity != null,
+                todayCheckedIn = claimed,
+                atMs = TimeSource.millis(),
+            )
+        } catch (e: Exception) {
+            RLog.e("CodeArts", "查询签到状态失败", e)
+            null
+        }
+    }
 }
