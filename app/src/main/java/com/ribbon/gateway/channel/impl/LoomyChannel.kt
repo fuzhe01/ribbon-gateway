@@ -98,7 +98,10 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     private fun sessionIdOf(acc: Account, prefix: String): String {
         val h = java.security.MessageDigest.getInstance("MD5")
             .digest(("$prefix|${acc.uid}").toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .joinToString("") { b ->
+                val v = b.toInt() and 0xFF
+                "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+            }
         return "$prefix-$h"
     }
 
