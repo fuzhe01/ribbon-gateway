@@ -479,7 +479,12 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         }
     }
 
-    /** user content：文本合并 + image_url 块保留。 */
+    /**
+     * user content：文本合并 + image_url 块保留。
+     *
+     * 与图片共存时文本块不能带 type 字段，上游回 4001。这里统一重建成
+     * {"text": ...}，不沿用调用方给的原块。
+     */
     private fun buildUserContent(raw: Any?): JSONArray? {
         if (raw is String) return textParts(raw)
         if (raw !is JSONArray) return null
@@ -487,11 +492,14 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         val images = JSONArray()
         for (i in 0 until raw.length()) {
             val b = raw.optJSONObject(i) ?: continue
-            when (b.optString("type")) {
-                "text" -> text.append(b.optString("text", ""))
-                "image_url" -> images.put(JSONObject()
-                    .put("type", "image_url").put("image_url", b.opt("image_url")))
+            // 只按是否带 text/image_url 判块类型，不信 type 字段
+            val img = b.opt("image_url")
+            if (img != null && img != JSONObject.NULL) {
+                images.put(JSONObject().put("type", "image_url").put("image_url", img))
+                continue
             }
+            val t = b.optString("text", "")
+            if (t.isNotEmpty()) text.append(t)
         }
         val base = textParts(text.toString())
         if (images.length() == 0) return base
