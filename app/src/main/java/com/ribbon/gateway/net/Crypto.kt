@@ -11,15 +11,29 @@ object Crypto {
 
     /** SHA-256 哈希，返回小写 hex。 */
     fun sha256Hex(data: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(data)
-            .joinToString("") { "%02x".format(it) }
+        MessageDigest.getInstance("SHA-256").digest(data).toHex()
 
     /** HMAC-SHA256，返回小写 hex。 */
     fun hmacSha256Hex(key: ByteArray, data: ByteArray): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
-        return mac.doFinal(data).joinToString("") { "%02x".format(it) }
+        return mac.doFinal(data).toHex()
     }
+
+    /**
+     * 字节数组转小写 hex。
+     * 必须按无符号取值：`"%02x".format(byte)` 会把 Byte 当有符号数，0xba 输出成 ffffffba。
+     */
+    fun ByteArray.toHex(): String {
+        val out = StringBuilder(size * 2)
+        for (b in this) {
+            val v = b.toInt() and 0xFF
+            out.append(HEX_CHARS[v ushr 4]).append(HEX_CHARS[v and 0x0F])
+        }
+        return out.toString()
+    }
+
+    private const val HEX_CHARS = "0123456789abcdef"
 
     /**
      * 随机 hex 字符串。
@@ -29,7 +43,7 @@ object Crypto {
     fun randomHex(byteCount: Int): String {
         val bytes = ByteArray(byteCount)
         java.security.SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
+        return bytes.toHex()
     }
 
     /**
