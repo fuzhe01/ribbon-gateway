@@ -110,6 +110,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** 模型列表未拉取时的 function 兜底（上游当前主力分组）。 */
     private const val FUNCTION = "solo_coder"
 
+    /** 图像输入唯一可用的 function 分组。 */
+    private const val FN_CHAT_V3 = "chat_v3"
+
     // ── 各端点路径 ──────────────────────────────────────────────────
 
     private const val EP_OAUTH = "/cloudide/api/v3/trae/oauth/ExchangeToken"
@@ -213,12 +216,12 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
      * 字段名随上游版本变化，按常见几种写法都认一遍。
      */
     private fun configSupportsImage(c: JSONObject): Boolean {
+        // 多模态标记在 display_config 里，先查这一层
+        val disp = c.optJSONObject("display_config") ?: c.optJSONObject("DisplayConfig")
+        if (disp != null && flagIsTrue(disp.opt("multimodal"))) return true
+        if (disp != null && flagIsTrue(disp.opt("Multimodal"))) return true
         for (key in IMAGE_KEYS) {
-            val v = c.opt(key) ?: continue
-            if (v is Boolean && v) return true
-            if (v is Number && v.toInt() == 1) return true
-            if (v is String && (v.equals("true", true) || v == "1" ||
-                    v.contains("image", true) || v.contains("vision", true))) return true
+            if (flagIsTrue(c.opt(key))) return true
         }
         // 能力表里带 image / vision 也算
         for (key in LIST_KEYS) {
@@ -229,6 +232,15 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
         }
         return false
+    }
+
+    /** 能力标记的几种写法：布尔 true、数字 1、字符串 true/1/image/vision。 */
+    private fun flagIsTrue(v: Any?): Boolean = when (v) {
+        is Boolean -> v
+        is Number -> v.toInt() == 1
+        is String -> v.equals("true", true) || v == "1" ||
+            v.contains("image", true) || v.contains("vision", true)
+        else -> false
     }
 
     /** 上游表示图像输入的字段名。 */
@@ -328,8 +340,12 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     private fun transformBody(body: JSONObject, account: Account): JSONObject {
         val model = resolveModel(body.optString("model"), account)
         // function 分组：客户端显式给的优先，其次模型列表记录的映射，最后默认
-        val fn = body.optString("function").ifBlank {
+        var fn = body.optString("function").ifBlank {
             modelFunction[account.uid + "/" + model]?.takeIf { it.isNotBlank() } ?: FUNCTION
+        }
+        // 带图请求必须走 chat_v3：其他分组对 image_url 直接回 4001
+        if (hasImagePart(body.optJSONArray("messages")) && fn != FN_CHAT_V3) {
+            fn = FN_CHAT_V3
         }
         val out = JSONObject()
         out.put("model", model)
@@ -343,6 +359,22 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             if (body.has(k)) out.put(k, body.opt(k))
         }
         return out
+    }
+
+    /** 消息里是否带图片块。 */
+    private fun hasImagePart(messages: JSONArray?): Boolean {
+        if (messages == null) return false
+        for (i in 0 until messages.length()) {
+            val m = messages.optJSONObject(i) ?: continue
+            val content = m.opt("content")
+            if (content is JSONArray) {
+                for (j in 0 until content.length()) {
+                    val b = content.optJSONObject(j) ?: continue
+                    if (b.optString("type") == "image_url") return true
+                }
+            }
+        }
+        return false
     }
 
     /** OpenAI messages → SOLO messages（system/user/assistant/tool 四角色）。 */
