@@ -329,7 +329,10 @@ object InternInkStoneChannel : Channel, ChatChannel, CredentialChannel, ChannelW
     private fun sha256Hex(s: String): String =
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(s.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .joinToString("") { b ->
+                val v = b.toInt() and 0xFF
+                "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+            }
 
     // ── 对话 ──────────────────────────────────────────────────────────
 
