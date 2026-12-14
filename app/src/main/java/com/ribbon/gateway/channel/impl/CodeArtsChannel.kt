@@ -161,7 +161,14 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     private const val CALLBACK_PORT = 12800
 
     /** portal 授权的 client_id（同时也是 uri_scheme）。 */
-    private val OAUTH_CLIENT_ID: String = OAuthLoopback.OAUTH_CLIENT_ID
+    private const val OAUTH_CLIENT_ID = "codearts-agent"
+
+    /** 授权回调路径。 */
+    private const val OAUTH_CALLBACK_PATH = "/oauth/callback"
+
+    /** STS 换票端点。 */
+    private const val STS_TOKEN_ENDPOINT =
+        "https://sts.cn-north-4.myhuaweicloud.com/v1/oauth2/tokens"
 
     private const val LOGIN_PLUGIN_NAME = "snap_AIIDE"
 
@@ -200,7 +207,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
         val dpop = DPop.generateKeyPair()
         val ticketId = java.util.UUID.randomUUID().toString()
         val state = Crypto.randomHex(16)
-        val callbackUrl = "http://$LOCAL_HOST:$port" + OAuthLoopback.OAUTH_CALLBACK_PATH
+        val callbackUrl = "http://$LOCAL_HOST:$port" + OAUTH_CALLBACK_PATH
         // portal 授权参数集：theme/locale/uri_scheme/client_id/port/PKCE/ticket_id/
         // auth_callback_url/state/plugin 身份，逐个 pct 编码后拼接。
         val query = listOf(
@@ -271,19 +278,84 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     /** 授权码换 STS 凭据，再折成账号。 */
     private fun exchangeCode(code: String, session: LoginSession): Account? {
         val token = runCatching {
-            OAuthLoopback.exchangeAuthorizationCode(
-                code = code,
-                verifier = session.pkce.verifier,
-                port = session.port,
+            postToken(
+                body = formOf(
+                    "client_id" to OAUTH_CLIENT_ID,
+                    "code" to code,
+                    "code_verifier" to session.pkce.verifier,
+                    "grant_type" to "authorization_code",
+                    "redirect_uri" to "http://$LOCAL_HOST:${session.port}$OAUTH_CALLBACK_PATH",
+                ),
                 dpop = session.dpop,
-                provider = id,
             )
         }.getOrElse { e ->
             RLog.e("CodeArts", "STS 换票失败：" + (e.message ?: e.javaClass.simpleName))
             return null
         }
-        return accountFrom(OAuthLoopback.credentialFromToken(token, session.pkce, session.dpop))
+        return accountFrom(credentialFromToken(token, session.pkce, session.dpop))
     }
+
+    /**
+     * 换票响应折成凭据：AK / SK / ST / expires_at 与续期材料
+     * refresh_token、code_verifier、dpop_private_key_jwk。
+     */
+    private fun credentialFromToken(
+        token: JSONObject,
+        pkce: Pkce.Pair,
+        dpop: DPop.KeyPairJwk,
+    ): JSONObject {
+        val c = token.optJSONObject("credentials") ?: JSONObject()
+        return JSONObject()
+            .put("access_key_id", c.optString("access_key_id"))
+            .put("secret_access_key", c.optString("secret_access_key"))
+            .put("security_token", c.optString("security_token"))
+            .put("expires_at", c.optString("expiration"))
+            .put("refresh_token", token.optString("refresh_token"))
+            .put("code_verifier", pkce.verifier)
+            .put("dpop_private_key_jwk", dpop.privateKeyJwk)
+    }
+
+    /** 带 DPoP 证明的表单 POST 到 STS，返回解析后的 JSON。 */
+    private fun postToken(body: String, dpop: DPop.KeyPairJwk): JSONObject {
+        val req = Request.Builder()
+            .url(STS_TOKEN_ENDPOINT)
+            .headers(
+                mapOf(
+                    "DPoP" to DPop.sign(dpop, "POST", STS_TOKEN_ENDPOINT),
+                    "Content-Type" to "application/x-www-form-urlencoded",
+                ).toHeaders()
+            )
+            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+        val resp = runCatching { Http.client.newCall(req).execute() }.getOrElse { e ->
+            throw java.io.IOException("换票请求失败：" + (e.message ?: e.javaClass.simpleName))
+        }
+        val text = resp.body?.string().orEmpty()
+        val code = resp.code
+        resp.close()
+        val data = runCatching { JSONObject(text) }.getOrNull()
+        if (code !in 200..299 || data == null || data.optJSONObject("credentials") == null) {
+            val hint = data?.optString("error_code").orEmpty().ifEmpty {
+                data?.optString("error").orEmpty()
+            }
+            RLog.e("CodeArts", "换票失败 HTTP $code: ${text.take(200)}")
+            throw java.io.IOException("换票失败 HTTP $code $hint".trim())
+        }
+        return data
+    }
+
+    /** 表单拼接，键值都按 RFC 3986 编码。 */
+    private fun formOf(vararg pairs: kotlin.Pair<String, String>): String =
+        pairs.joinToString("&") { (k, v) -> enc(k) + "=" + enc(v) }
+
+    private fun enc(v: String): String =
+        java.net.URLEncoder.encode(v, "UTF-8")
+            .replace("+", "%20")
+            .replace("!", "%21")
+            .replace("'", "%27")
+            .replace("(", "%28")
+            .replace(")", "%29")
+            .replace("*", "%2A")
 
     /** ticket_id + secret 拉凭据，再折成账号。 */
     private suspend fun credentialByTicket(ticketId: String, secret: String): Account? {
@@ -411,7 +483,6 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             callbackPrefix = session.callbackPrefix,
             waitForCallback = true,
             expectState = session.state,
-            stateOverwrittenByUpstream = true,
         )
     }
 
