@@ -168,7 +168,10 @@ object QwenworkCosy {
         val src = payload + "\n" + blobKey + "\n" + ts + "\n" + body + "\n" + path
         val sig = MessageDigest.getInstance("MD5")
             .digest(src.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it) }
+            .joinToString("") { b ->
+                val v = b.toInt() and 0xFF
+                "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+            }
 
         val m = LinkedHashMap<String, String>()
         m["Accept"] = if (chat) "text/event-stream" else "application/json"
