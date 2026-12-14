@@ -149,7 +149,10 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     private fun sha256Prefix(s: String): String =
         java.security.MessageDigest.getInstance("SHA-256")
             .digest(s.toByteArray(Charsets.UTF_8))
-            .take(6).joinToString("") { "%02x".format(it) }
+            .take(6).joinToString("") { b ->
+                val v = b.toInt() and 0xFF
+                "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+            }
 
     /** accessToken 里误存了 cookie 时不当 Bearer 用。 */
     private fun looksLikeCookie(v: String): Boolean =
