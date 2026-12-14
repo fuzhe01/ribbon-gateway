@@ -302,7 +302,8 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             return digest.joinToString("") { b -> ((b.toInt() and 0xFF) % 10).toString() }.take(15)
         }
         // machine_id 长度不敏感，取 32 位 hex
-        return digest.joinToString("") { "%02x".format(it) }
+        return com.ribbon.gateway.net.Crypto.run { digest.toHex() }
+    }
     }
 
     /** 设备指纹形状不符时按 uid 重算，避免上游回 4011。 */
