@@ -84,6 +84,27 @@ class Forwarder {
     }
 
     /**
+     * 上游业务码归一成合法 HTTP 状态码。
+     *
+     * 渠道会把上游业务码（如 TRAE 的 4001/2001）当 code 带出来，直接写进状态行
+     * 会产出非法的 `HTTP/1.1 4001`，客户端解析即崩。只放行 100..599。
+     */
+    internal fun normalizeUpstreamStatus(code: Int): Int = normalizeStatus(code)
+
+    companion object {
+        /** 把任意业务码收敛成 100..599 内的合法 HTTP 状态码。 */
+        @JvmStatic
+        fun normalizeStatus(code: Int): Int {
+            if (code in 100..599) return code
+            return when {
+                code >= 4000 && code < 5000 -> 400
+                code >= 5000 && code < 6000 -> 502
+                else -> 502
+            }
+        }
+    }
+
+    /**
      * 判定一帧/一段 JSON 是否错误载荷：error 对象、非空 error_code、
      * 或无 choices 时的非 0 数字 code。返回 (kind, message, httpCode)，非错误返回 null。
      * httpCode 优先取载荷自带的 4xx/5xx 状态码，否则按分类反推。
@@ -112,7 +133,7 @@ class Forwarder {
             (o.opt("status") as? Number)?.toInt(),
             (o.opt("status_code") as? Number)?.toInt(),
         ).firstOrNull { it in 400..599 }
-        return Triple(kind, msg, embedded ?: httpCodeOf(kind))
+        return Triple(kind, msg, normalizeUpstreamStatus(embedded ?: httpCodeOf(kind)))
     }
 
     /**
@@ -356,8 +377,8 @@ class Forwarder {
                 )
             }
             is ChatResult.Failed -> {
-                // code=-1 表示没走到网络层（DNS/连接失败），对外映射成 502
-                val httpCode = if (result.code < 0) 502 else result.code
+                // code<0 表示没走到网络层（DNS/连接失败）；上游业务码归一成合法 HTTP 码
+                val httpCode = if (result.code < 0) 502 else normalizeUpstreamStatus(result.code)
                 // Retry-After 可能是秒数或 HTTP 日期，只认纯数字秒
                 val raSec = result.retryAfter?.trim()?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
                 return ForwardOutcome(false, httpCode, result.kind, result.message,
