@@ -367,7 +367,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             .ifEmpty {
                 "phone-" + java.security.MessageDigest.getInstance("SHA-256")
                     .digest(phone.toByteArray(Charsets.UTF_8))
-                    .take(8).joinToString("") { "%02x".format(it) }
+                    .take(8).joinToString("") { b ->
+                        val v = b.toInt() and 0xFF
+                        "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+                    }
             }
         val nick = d.optString("nickname").ifEmpty { maskPhone(phone) }
         Account(
@@ -646,7 +649,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val uid = jwtSub(token).ifEmpty {
             "raccoon-" + java.security.MessageDigest.getInstance("SHA-256")
                 .digest(token.toByteArray(Charsets.UTF_8))
-                .take(6).joinToString("") { "%02x".format(it) }
+                .take(6).joinToString("") { b ->
+                    val v = b.toInt() and 0xFF
+                    "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+                }
         }
         return Account(
             uid = uid,
