@@ -129,6 +129,9 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
     /** 已领取/已到账/已消耗 —— 都算「今天领过了」。 */
     private val CLAIMED_STATUSES = listOf("CLAIMED", "CONFIRMED", "CONSUMED")
 
+    /** 领取接口的业务码：40001 表示尚未到达权益刷新时间，即当天已领过。 */
+    private val ALREADY_CLAIMED_CODES = listOf(40001)
+
     /** 总额指标名。其余三类是它的分项拆解，不重复计入总额。 */
     private const val TOTAL_CREDIT_METRIC = "usageTotalPackageCredit"
 
@@ -839,6 +842,10 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             val claimRoot = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("领取响应不是 JSON")
             if (claimRoot.has("code") && claimRoot.optInt("code", -1) != 0) {
+                // 40001 是「今天已领过」，业务上属于成功而非失败
+                if (claimRoot.optInt("code", 0) in ALREADY_CLAIMED_CODES) {
+                    return@withContext CheckinResult.AlreadyClaimed
+                }
                 return@withContext CheckinResult.Failed(
                     claimRoot.optString("message").ifEmpty { "领取失败 code=" + claimRoot.optInt("code") })
             }
@@ -912,9 +919,8 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
                 }
             }
             val status = activity?.optString("status").orEmpty()
-            // 活动在但 claimable=false 且状态落在已领集合里，说明今天已经签过
-            val claimed = activity != null &&
-                (status in CLAIMED_STATUSES || !activity.optBoolean("claimable", true))
+            // 只认状态串：活动在但账号没资格时 claimable 也是 false，据此判「已签」会误报
+            val claimed = activity != null && status in CLAIMED_STATUSES
             com.ribbon.gateway.store.CheckinStatus(
                 active = activity != null,
                 todayCheckedIn = claimed,
