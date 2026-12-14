@@ -166,7 +166,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         val seed = account.uid.ifEmpty { account.extra.optString("uid") }
             .ifEmpty { "magpie-" + java.lang.Long.toHexString(TimeSource.millis()) }
         val d = MessageDigest.getInstance("MD5").digest("mavis-session|$seed".toByteArray(Charsets.UTF_8))
-        return "magpie-" + d.joinToString("") { "%02x".format(it) }
+        return "magpie-" + d.unsignedHex()
     }
 
     /** 时区偏移秒数，进 X-Mavis-Timezone-Offset。 */
@@ -1189,7 +1189,7 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             }
         }
         val d = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
-        return id + "-" + d.joinToString("") { "%02x".format(it) }.take(16)
+        return id + "-" + d.unsignedHex().take(16)
     }
 
     /** 金额字段兼容字符串与数字。 */
@@ -1203,4 +1203,10 @@ object MiniMaxChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
     private fun formatDate(ms: Long): String = runCatching {
         java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(ms))
     }.getOrDefault("")
+
+    /** 字节按无符号转 hex；`"%02x".format(byte)` 会把高位字节输出成 ffffffXX。 */
+    private fun ByteArray.unsignedHex(): String = joinToString("") { b ->
+        val v = b.toInt() and 0xFF
+        "0123456789abcdef"[v ushr 4].toString() + "0123456789abcdef"[v and 0x0F]
+    }
 }
