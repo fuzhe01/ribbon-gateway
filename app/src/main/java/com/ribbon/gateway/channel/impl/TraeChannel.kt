@@ -403,8 +403,16 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     nm.put("content", textParts(contentToText(m.opt("content")).ifEmpty { "(no output)" }))
                 }
                 else -> {
-                    val c = buildUserContent(m.opt("content")) ?: continue
-                    nm.put("content", c)
+                    // 图文不能混在同一条消息里，上游回 4001：拆成「图」与「文」两条
+                    val parts = splitUserContent(m.opt("content")) ?: continue
+                    if (parts.images.length() > 0) {
+                        out.put(JSONObject().put("role", "user").put("content", parts.images))
+                    }
+                    if (parts.text.isNotEmpty()) {
+                        out.put(JSONObject().put("role", "user")
+                            .put("content", textParts(parts.text) ?: JSONArray()))
+                    }
+                    continue
                 }
             }
             out.put(nm)
@@ -479,20 +487,22 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         }
     }
 
+    /** user content 拆出的两部分：图片块数组与纯文本。 */
+    private class UserParts(val text: String, val images: JSONArray)
+
     /**
-     * user content：文本合并 + image_url 块保留。
+     * user content 拆成图片块与文本两部分。
      *
-     * 与图片共存时文本块不能带 type 字段，上游回 4001。这里统一重建成
-     * {"text": ...}，不沿用调用方给的原块。
+     * 上游不接受同一条消息里图文共存，任何组合都回 4001，调用方需分成两条消息。
+     * 块类型按有无 image_url 判，不读 type 字段。
      */
-    private fun buildUserContent(raw: Any?): JSONArray? {
-        if (raw is String) return textParts(raw)
+    private fun splitUserContent(raw: Any?): UserParts? {
+        if (raw is String) return UserParts(raw, JSONArray())
         if (raw !is JSONArray) return null
         val text = StringBuilder()
         val images = JSONArray()
         for (i in 0 until raw.length()) {
             val b = raw.optJSONObject(i) ?: continue
-            // 只按是否带 text/image_url 判块类型，不信 type 字段
             val img = b.opt("image_url")
             if (img != null && img != JSONObject.NULL) {
                 images.put(JSONObject().put("type", "image_url").put("image_url", img))
@@ -501,11 +511,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val t = b.optString("text", "")
             if (t.isNotEmpty()) text.append(t)
         }
-        val base = textParts(text.toString())
-        if (images.length() == 0) return base
-        val out = base ?: JSONArray()
-        for (i in 0 until images.length()) out.put(images.get(i))
-        return out
+        return UserParts(text.toString(), images)
     }
 
     /**
