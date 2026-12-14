@@ -11,22 +11,22 @@ object Crypto {
 
     /** SHA-256 哈希，返回小写 hex。 */
     fun sha256Hex(data: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(data).toHex()
+        toHex(MessageDigest.getInstance("SHA-256").digest(data))
 
     /** HMAC-SHA256，返回小写 hex。 */
     fun hmacSha256Hex(key: ByteArray, data: ByteArray): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(key, "HmacSHA256"))
-        return mac.doFinal(data).toHex()
+        return toHex(mac.doFinal(data))
     }
 
     /**
      * 字节数组转小写 hex。
      * 必须按无符号取值：`"%02x".format(byte)` 会把 Byte 当有符号数，0xba 输出成 ffffffba。
      */
-    fun ByteArray.toHex(): String {
-        val out = StringBuilder(size * 2)
-        for (b in this) {
+    fun toHex(bytes: ByteArray): String {
+        val out = StringBuilder(bytes.size * 2)
+        for (b in bytes) {
             val v = b.toInt() and 0xFF
             out.append(HEX_CHARS[v ushr 4]).append(HEX_CHARS[v and 0x0F])
         }
@@ -43,7 +43,7 @@ object Crypto {
     fun randomHex(byteCount: Int): String {
         val bytes = ByteArray(byteCount)
         java.security.SecureRandom().nextBytes(bytes)
-        return bytes.toHex()
+        return toHex(bytes)
     }
 
     /**
