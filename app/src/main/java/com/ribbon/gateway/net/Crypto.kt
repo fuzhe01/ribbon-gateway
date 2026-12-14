@@ -68,13 +68,4 @@ object Crypto {
         }
         return sb.toString()
     }
-
-    /**
-     * 把路径按 `/` 分段，每段单独 [pctEncode] 后重新拼回。
-     *
-     * 路径里的 `/` 是分隔符，不该被编码；但每段内部可能有需要编码的字符。
-     * 整体编码会把 `/` 也编成 `%2F`，导致签名不匹配。
-     */
-    fun encodePath(path: String): String =
-        path.split('/').joinToString("/") { pctEncode(it) }
 }
