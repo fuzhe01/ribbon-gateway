@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -41,7 +42,6 @@ import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.ui.core.WbShapes
 import com.ribbon.gateway.ui.core.WbTheme
-import com.ribbon.gateway.ui.StLoginDialog
 import com.ribbon.gateway.channel.CreditPackage
 import com.ribbon.gateway.ui.screen.settings.StTextField
 
@@ -182,9 +182,11 @@ private fun AccountWorkbench(
         accounts = store.snapshot()
         onChanged()
     }
-    var loginChannel by remember(provider, uid) { mutableStateOf<Channel?>(null) }
 
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+    com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = listState.isScrollInProgress) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = WbTheme.dimens.pageMargin,
@@ -196,7 +198,7 @@ private fun AccountWorkbench(
         item(key = "head") {
             Column {
                 Spacer(Modifier.height(ChSpace.topInset))
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable(onClick = onBack), verticalAlignment = Alignment.CenterVertically) {
                     ChIconButton(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "返回",
@@ -351,7 +353,7 @@ private fun AccountWorkbench(
                 if (ch?.supportsCredits != false) {
                     ChRow(
                         title = "刷新积分",
-                        subtitle = acc.creditDetail?.atMs?.takeIf { it > 0 }
+                        value = acc.creditDetail?.atMs?.takeIf { it > 0 }
                             ?.let { "上次 " + chDate(it) },
                         trailing = {
                             ChTextButton(
@@ -454,7 +456,7 @@ private fun AccountWorkbench(
                 if (ch?.supportsRefresh == true) {
                     ChRow(
                         title = "续期凭据",
-                        subtitle = chExpiry(acc, now),
+                        value = chExpiry(acc, now),
                         trailing = {
                             ChTextButton(
                                 text = "续期",
@@ -520,24 +522,7 @@ private fun AccountWorkbench(
                         ChDivider()
                     }
                 }
-                if (acc.accessToken.isNotEmpty()) {
-                    ChRow(
-                        title = "复制 token",
-                        subtitle = "当前值 " + chMaskToken(acc.accessToken),
-                        onClick = {
-                            copyToClipboard(context, acc.accessToken)
-                            chToast(context, "已复制 token")
-                        },
-                    )
-                    ChDivider()
-                }
-                if (ch != null && ch.loginKind != Channel.LoginKind.NONE) {
-                    ChRow(
-                        title = "重新登录",
-                        onClick = { loginChannel = ch },
-                    )
-                    ChDivider()
-                }
+
                 ChRow(
                     title = "备注",
                     subtitle = acc.alias.ifEmpty { "给这个账号起个名字，方便和同渠道其他号区分" },
@@ -546,34 +531,16 @@ private fun AccountWorkbench(
                 ChDivider()
                 ChRow(
                     title = "优先级",
-                    subtitle = "数字越小越优先选号，当前 " + acc.priority,
+                    value = acc.priority.toString(),
                     onClick = { dialog = DetailAction.EditPriority },
-                )
-                ChDivider()
-                ChRow(
-                    title = "删除账号",
-                    danger = true,
-                    onClick = { dialog = DetailAction.Delete },
                 )
             }
         }
     }
+    }
 
     dialog?.let { dlg ->
         when (dlg) {
-            DetailAction.Delete -> ChDialog(
-                title = "删除账号",
-                message = "确定删除「" + acc.nickname + "」？",
-                confirmText = "删除",
-                danger = true,
-                onConfirm = {
-                    store.remove(acc.provider, acc.uid)
-                    dialog = null
-                    onChanged()
-                    onBack()
-                },
-                onDismiss = { dialog = null },
-            )
 
             DetailAction.EditAlias -> AliasDialog(
                 current = acc.alias,
@@ -607,20 +574,10 @@ private fun AccountWorkbench(
         }
     }
 
-    loginChannel?.let { c ->
-        StLoginDialog(
-            channel = c,
-            onDismiss = { loginChannel = null },
-            onDone = {
-                loginChannel = null
-                refresh()
-            },
-        )
-    }
+
 }
 
 private sealed class DetailAction {
-    data object Delete : DetailAction()
     data object EditPriority : DetailAction()
     data object EditAlias : DetailAction()
     data object CreateApiKey : DetailAction()
@@ -865,15 +822,15 @@ private fun PriorityDialog(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ChTextButton(text = "-10", onClick = { value = (value - 10).coerceAtLeast(0) })
-            ChTextButton(text = "-1", onClick = { value = (value - 1).coerceAtLeast(0) })
+            ChTextButton(text = "-10", modifier = Modifier.width(48.dp), onClick = { value = (value - 10).coerceAtLeast(0) })
+            ChTextButton(text = "-1", modifier = Modifier.width(48.dp), onClick = { value = (value - 1).coerceAtLeast(0) })
             ChText(
                 text = value.toString(),
                 style = WbTheme.type.title,
                 weight = FontWeight.Medium,
             )
-            ChTextButton(text = "+1", onClick = { value = (value + 1).coerceAtMost(999) })
-            ChTextButton(text = "+10", onClick = { value = (value + 10).coerceAtMost(999) })
+            ChTextButton(text = "+1", modifier = Modifier.width(48.dp), onClick = { value = (value + 1).coerceAtMost(999) })
+            ChTextButton(text = "+10", modifier = Modifier.width(48.dp), onClick = { value = (value + 10).coerceAtMost(999) })
         }
     }
 }

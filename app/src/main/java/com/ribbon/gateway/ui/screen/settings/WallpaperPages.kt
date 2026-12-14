@@ -1,0 +1,271 @@
+package com.ribbon.gateway.ui.screen.settings
+
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wallpaper.WallpaperKind
+import com.ribbon.gateway.ui.core.wallpaper.WallpaperPreferences
+import com.ribbon.gateway.ui.core.wallpaper.WallpaperSelection
+import com.ribbon.gateway.ui.core.wallpaper.WallpaperStore
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun WallpaperLibPage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val revision by WallpaperStore.revision.collectAsState()
+    val current = remember(context, revision) { WallpaperStore.current(context) }
+    val items = remember(context, revision) { WallpaperStore.libraryItems(context) }
+    var importing by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importing = true
+        error = null
+        scope.launch {
+            val result = withContext(Dispatchers.IO) { WallpaperStore.importWallpaper(context, uri) }
+            importing = false
+            result.onFailure { error = it.message ?: "导入失败" }
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(horizontal = WbTheme.dimens.pageMargin)) {
+        WallpaperPageHeader(
+            title = "壁纸",
+            onBack = onBack,
+            action = {
+                TextButton(
+                    onClick = { launcher.launch(arrayOf("image/*", "video/*")) },
+                    enabled = !importing,
+                ) {
+                    Text(if (importing) "导入中" else "导入")
+                }
+            },
+        )
+        if (error != null) {
+            StNote(error.orEmpty(), tone = StTone.BAD)
+        }
+        Spacer(Modifier.height(WbTheme.dimens.lg))
+        val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+        com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = gridState.isScrollInProgress) {
+        LazyVerticalGrid(
+            state = gridState,
+            columns = GridCells.Fixed(2),
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.md),
+            verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.md),
+        ) {
+            items(items, key = { it.file?.absolutePath ?: "default" }) { selection ->
+                WallpaperPreviewCard(
+                    selection = selection,
+                    selected = current.kind == selection.kind && current.file == selection.file,
+                    onClick = {
+                        if (selection.kind == WallpaperKind.NONE) {
+                            WallpaperStore.restoreDefault(context)
+                        } else {
+                            WallpaperStore.applySaved(context)
+                        }
+                    },
+                )
+            }
+        }
+        }
+        Spacer(Modifier.height(StSpace.bottomInset))
+    }
+}
+
+@Composable
+internal fun WallpaperAppearancePage(onBack: () -> Unit) {
+    val context = LocalContext.current
+    val revision by WallpaperPreferences.revision.collectAsState()
+    val appearance = remember(context, revision) { WallpaperPreferences.read(context) }
+    val dark = WbTheme.colors.isDark
+    val scrollState = rememberScrollState()
+    com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = scrollState.isScrollInProgress) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(scrollState)
+            .padding(horizontal = WbTheme.dimens.pageMargin),
+    ) {
+        WallpaperPageHeader("外观与配色", onBack)
+        StSection("外观") {
+            StSwitchRow(
+                title = "跟随壁纸取色",
+                hint = "",
+                checked = appearance.followColors,
+                onCheckedChange = { value ->
+                    WallpaperPreferences.update(context) { it.copy(followColors = value) }
+                },
+            )
+            StRowGap()
+            WallpaperSlider(
+                title = "壁纸遮罩",
+                value = if (dark) appearance.darkScrim else appearance.lightScrim,
+                range = 0f..0.70f,
+                onChange = { value ->
+                    WallpaperPreferences.update(context) {
+                        if (dark) it.copy(darkScrim = value)
+                        else it.copy(lightScrim = value)
+                    }
+                },
+            )
+        }
+        Spacer(Modifier.height(StSpace.bottomInset))
+    }
+    }
+}
+
+@Composable
+private fun WallpaperPageHeader(
+    title: String,
+    onBack: () -> Unit,
+    action: (@Composable () -> Unit)? = null,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(top = StSpace.xs, bottom = StSpace.sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack, modifier = Modifier.size(WbTheme.dimens.touchMin)) {
+            Icon(Icons.Filled.ArrowBack, contentDescription = "返回", tint = WbTheme.colors.textPrimary)
+        }
+        Spacer(Modifier.width(StSpace.xs))
+        Text(
+            title,
+            style = WbTheme.type.title,
+            color = WbTheme.colors.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f),
+        )
+        action?.invoke()
+    }
+}
+
+@Composable
+private fun WallpaperPreviewCard(
+    selection: WallpaperSelection,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val context = LocalContext.current
+    val bitmap by produceState<Bitmap?>(null, selection.file?.absolutePath, selection.file?.lastModified()) {
+        value = withContext(Dispatchers.IO) { WallpaperStore.preview(context, selection, 640) }
+    }
+    val shape = RoundedCornerShape(WbTheme.dimens.radiusCard)
+    Column(
+        Modifier.fillMaxWidth().clip(shape)
+            .background(WbTheme.colors.card)
+            .border(
+                if (selected) 2.dp else WbTheme.dimens.hairline,
+                if (selected) WbTheme.colors.accent else WbTheme.colors.cardBorder,
+                shape,
+            )
+            .clickable(onClick = onClick),
+    ) {
+        Box(Modifier.fillMaxWidth().aspectRatio(0.86f).background(Color(0xFF152027))) {
+            bitmap?.let {
+                Image(
+                    bitmap = it.asImageBitmap(),
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                )
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "当前壁纸",
+                    tint = WbTheme.colors.onAccent,
+                    modifier = Modifier.align(Alignment.TopEnd).padding(StSpace.sm)
+                        .background(WbTheme.colors.accentSolid, RoundedCornerShape(50)).padding(StSpace.xs),
+                )
+            }
+        }
+        Text(
+            when (selection.kind) {
+                WallpaperKind.NONE -> "默认"
+                WallpaperKind.IMAGE -> "图片"
+                WallpaperKind.GIF -> "GIF"
+                WallpaperKind.VIDEO -> "视频"
+            },
+            modifier = Modifier.padding(WbTheme.dimens.md),
+            style = WbTheme.type.label,
+            color = WbTheme.colors.textPrimary,
+        )
+    }
+}
+
+@Composable
+private fun WallpaperSlider(
+    title: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onChange: (Float) -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = WbTheme.dimens.lg, vertical = WbTheme.dimens.sm)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = WbTheme.type.body, color = WbTheme.colors.textPrimary, modifier = Modifier.weight(1f))
+            Text("${(value * 100).toInt()}%", style = WbTheme.type.caption, color = WbTheme.colors.textSecondary)
+        }
+        Slider(
+            value = value,
+            onValueChange = onChange,
+            valueRange = range,
+            colors = SliderDefaults.colors(
+                thumbColor = WbTheme.colors.accent,
+                activeTrackColor = WbTheme.colors.accent,
+                inactiveTrackColor = WbTheme.colors.accentSoft,
+            ),
+        )
+    }
+}

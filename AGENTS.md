@@ -17,7 +17,7 @@
 
 ### 0.1 登录一律是真登录，不许造假
 
-**要什么**：27 个渠道的 `loginKind` 必须与真源（旧项目或参考项目）的实现一致。
+**要什么**：12 个在册渠道的 `loginKind` 必须与真源（旧项目或参考项目）的实现一致。
 渠道类里必须真的实现对应协议，UI 必须真的调用它。
 
 **为什么**：用户明确说过「登录全是假的，没有一个渠道能登录，别再写假的功能给我了」。
@@ -94,7 +94,7 @@
 
 | 你在做什么 | 必读（按顺序） | 做完的判据 |
 |---|---|---|
-| **还没开工**，手上只有这个仓库 | [README.md](./README.md) → 本文件 → [PROJECT_STATUS.md](./PROJECT_STATUS.md) | 能说清「网关是什么、27 个渠道怎么接、真源在哪」 |
+| **还没开工**，手上只有这个仓库 | [README.md](./README.md) → 本文件 → [PROJECT_STATUS.md](./PROJECT_STATUS.md) | 能说清「网关是什么、12 个渠道怎么接、真源在哪」 |
 | **要加一个新渠道** | `channel/Channel.kt`（三接口）→ `channel/ChannelRegistry.kt` → 任意一个已有渠道的实现 | 渠道出现在 `ChannelsPage` 的列表里，登录入口能点 |
 | **要改某个渠道的登录** | `channel/auth/` 下对应的协议接口 → `ui/LoginDialog.kt` 的分支 → 该渠道文件 | 登录走的是真协议，存的账号有真实 uid / refresh_token |
 | **要改某个渠道的额度/签到** | 该渠道文件的 `credits()` / `checkin()` → `channel/Channel.kt` 的 `Credits` / `CheckinResult` | 返回值字段与真源一致，缺字段不编造 |
@@ -122,10 +122,10 @@
 | 7 | 对话报 400「model not found」 | 上游只认真实模型 id。用户可能写 `provider/model` 或友好名，`Router` 解析出的 `resolution.model` 必须写回 body | `server/GatewayServer.kt` |
 | 8 | 上游是 Anthropic / 非 OpenAI 协议，直发 OpenAI body 必然 400 | 渠道内自己转：`buildAnthropicBody`（OpenAI→上游）+ SSE 逐帧转回 OpenAI chunk，**不能**原样透传 | `MiniMaxChannel.kt` / `ZCodeChannel.kt` |
 | 9 | 轮询型登录界面永远停在「等待用户输入」，取消/过期不显示 | 轮询里**必须**捕获终止型错误并显示，不能 `runCatching` 吞掉 | `ui/LoginPanels.kt` 的 `DeviceCodeLoginPanel` |
-| 10 | 关了授权页后登录永远不完成 | poll 型渠道（`waitForCallback=false`）没有回调 URL，必须在**关闭路径**里调 `complete(null)` | `ui/LoginDialog.kt` 的 OAUTH 分支 |
+| 10 | 点「关闭」登录面板卡住不关 | poll 型渠道（`waitForCallback=false`）的换票只由面板的「完成登录」按钮触发；关闭路径里调 `complete(null)` 会让轮询型渠道卡在面板里 | `ui/LoginDialog.kt` 的 OAUTH 分支 |
 | 11 | 共用一个共享登录实现的渠道，一个能登一个不能登 | 共享层里按 `provider` 分派域名 / UA / 平台标识，**不能写死默认值**让所有渠道打同一个站 | `channel/auth/BuddyLogin.kt` |
 | 12 | 国际版账号请求打到国内域名，回 401 | 国/际站账号池不互通，每个渠道用自己的域名和自己的会话 cookie | 0.3 |
-| 13 | UI 现场生成的 PKCE / DPoP 与授权 URL 里的不是同一套，续期必废 | 会话（PKCE verifier、DPoP 密钥、ticket id、state）必须由**一次** `start()` 生成并落盘，UI 不要再生成一份 | `CodeArtsChannel.kt` |
+| 13 | UI 现场生成的 PKCE / DPoP 与授权 URL 里的不是同一套，续期必废 | 会话（PKCE verifier、DPoP 密钥、ticket id、state）必须由**一次** `start()` 生成并落盘，UI 不要再生成一份 | 各渠道的 OAuth 会话实现 |
 | 14 | 额度显示「已用光」，但账号其实还有额度 | `balance` / `remaining` 缺失**必须判失败**，不得回落到 0 —— 0 的语义是「已用光」 | 0.2 |
 | 15 | 改了代码重装，行为一点没变 | 看是否真的提交并推到了 CI；本机没有 JDK/SDK，**只能**靠 GitHub Actions 编译验证 | 第三节 |
 | 16 | 加了账号，第一个账号的数据变了 / 串号 | 一切按账号落盘的东西，文件名必须带账号；**不要用模块级变量存 per-account 状态** —— 同进程跑所有账号 | `store/AccountPool.kt` |
@@ -218,7 +218,7 @@ grep -n 'register(' channel/ChannelRegistry.kt
 
 ## 五、渠道怎么复刻
 
-27 个渠道，**每个渠道一个文件**：`channel/impl/XxxChannel.kt`。
+12 个在册渠道，**每个渠道一个文件**：`channel/impl/XxxChannel.kt`。
 
 ### 加渠道的两步
 
@@ -243,12 +243,12 @@ grep -n 'register(' channel/ChannelRegistry.kt
 
 | 文件 | 是什么 | 谁用 |
 |---|---|---|
-| [SmsProtocol.kt](./channel/auth/SmsProtocol.kt) | 发码 + 提交换账号 | AutoClaw、AutoClawCN、Loomy、Raccoon |
-| [OAuthProtocol.kt](./channel/auth/OAuthLoopback.kt) | `start()` 拿授权地址，`complete(payload)` 换票 | CodeArts、Trae、Dumate、MiniMax、QwenOffice、WorkBuddy |
-| [DeviceCodeProtocol.kt](./channel/auth/DeviceCodeProtocol.kt) | 生成码 + 轮询换账号 | MiniMax |
-| [CookieLoginChannel.kt](./channel/auth/CookieCredential.kt) | 从 cookie 换票（定义在 CookieCredential.kt 内） | 登录方式是 COOKIE 的渠道；SMS / OAUTH 渠道也常保留一份作兜底入口 |
+| [SmsProtocol.kt](./channel/auth/SmsProtocol.kt) | 发码 + 提交换账号 | AutoClaw、Loomy |
+| [OAuthProtocol.kt](./channel/auth/OAuthLoopback.kt) | `start()` 拿授权地址，`complete(payload)` 换票 | TRAE、Qoder、Dumate、千问办公、WorkBuddy、WorkBuddy 国际版 |
+| [DeviceCodeProtocol.kt](./channel/auth/DeviceCodeProtocol.kt) | 生成码 + 轮询换账号 | MiniMax Code |
+| [CookieLoginChannel.kt](./channel/auth/CookieCredential.kt) | 从 cookie 换票（定义在 CookieCredential.kt 内） | Raccoon、Xfyun、Meoo 等 COOKIE 渠道 |
 | [OAuthLoopback.kt](./channel/auth/OAuthLoopback.kt) | loopback 端口 / 回调前缀 / 换票通用件 | OAUTH 渠道 |
-| [Pkce.kt](./channel/auth/Pkce.kt) / [DPoP.kt](./channel/auth/DPoP.kt) | PKCE 与 DPoP 密钥 | CodeArts |
+| [Pkce.kt](./channel/auth/Pkce.kt) | PKCE 与 base64url 工具 | MiniMax / BrowserLogin |
 | [TraeLogin.kt](./channel/auth/TraeLogin.kt) / [BuddyLogin.kt](./channel/auth/BuddyLogin.kt) / [LoomyLogin.kt](./channel/auth/LoomyLogin.kt) | 渠道专属登录流程 | 对应渠道 |
 | [CookieCredential.kt](./channel/auth/CookieCredential.kt) | cookie 分段清洗 / 域名映射 / 通用兜底取 token | BROWSER 与 COOKIE 渠道 |
 

@@ -12,13 +12,17 @@ import com.ribbon.gateway.channel.ErrorClassifier
 import com.ribbon.gateway.channel.ErrorKind
 import com.ribbon.gateway.channel.ChannelCapabilities
 import com.ribbon.gateway.channel.ChannelWithCapabilities
+import com.ribbon.gateway.channel.RefreshCapability
+import com.ribbon.gateway.channel.RefreshFailure
 import com.ribbon.gateway.channel.auth.LoomyLogin
 import com.ribbon.gateway.channel.auth.SmsProtocol
 import com.ribbon.gateway.core.RLog
+import com.ribbon.gateway.core.TimeSource
 import com.ribbon.gateway.net.Http
 import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
@@ -39,7 +43,11 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
     override val capabilities = ChannelCapabilities(
         // 每日额度手动初始化（points/first-login），幂等：已领返回 alreadyProcessed
         checkin = CheckinCapability(daily = true, repeatable = false),
-        refresh = null,
+        refresh = RefreshCapability(
+            supported = true, oneShot = false,
+            lifespanMs = SESSION_EXTEND_MS, renewAtPercent = 50,
+            mode = RefreshCapability.RefreshMode.TOKEN,
+        ),
         supportsCredits = true,
         creditUnit = "积分",
         supportsStreaming = true,
@@ -54,6 +62,12 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     /** 主域名（含 /api/v1 前缀）。 */
     private const val BASE = "https://loomyad.xunfei.cn/api/v1"
+
+    /** 会话校验端点：确认 session 在上游仍然有效。 */
+    private const val SESSION_CHECK_URL = "https://loomy.xunfei.cn/api/workspace/auth/me"
+
+    /** 会话校验通过后本地到期时间顺延的时长。 */
+    private const val SESSION_EXTEND_MS = 30 * 24 * 3600_000L
 
     /** 业务成功码。注意是**字符串**，不是数字 0。 */
     private const val OK_CODE = "000000"
@@ -75,9 +89,6 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     /** 新手任务完成上报路径。 */
     private const val EP_TASK_COMPLETE = "/onboarding/tasks/complete"
-
-    /** 兑换码充值路径。 */
-    private const val EP_REDEEM = "/points/redemption-codes/redeem"
 
     /** 邀请码绑定状态/绑定路径。 */
     private const val EP_ACTIVATION = "/points/activation"
@@ -260,6 +271,7 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             Http.client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext CheckinResult.Failed("HTTP ${resp.code}")
+
                 }
                 val root = runCatching { JSONObject(resp.body?.string().orEmpty()) }.getOrNull()
                     ?: return@withContext CheckinResult.Failed("响应不是 JSON")
@@ -537,57 +549,8 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         return "任务完成 $doneCount/$totalCount，本轮领取 $claimed，失败 $failed"
     }
 
-    /** 兑换结果。 */
-    data class RedeemOutcome(
-        val ok: Boolean,
-        val points: Int,
-        val balance: Int,
-        val sender: String,
-        val message: String,
-    )
-
-    /** 兑换码充值。 */
-    suspend fun redeemCode(account: Account, code: String): RedeemOutcome =
-        withContext(Dispatchers.IO) {
-            val clean = code.trim().uppercase()
-            if (clean.isEmpty()) return@withContext RedeemOutcome(false, 0, 0, "", "兑换码为空")
-            try {
-                val body = JSONObject().put("code", clean).toString()
-                val req = Request.Builder()
-                    .url(BASE + EP_REDEEM)
-                    .headers(bizPostHeaders(account).toHeaders())
-                    .post(body.toRequestBody("application/json".toMediaType()))
-                    .build()
-                Http.client.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        return@withContext RedeemOutcome(false, 0, 0, "", "HTTP ${resp.code}")
-                    }
-                    val root = runCatching { JSONObject(text) }.getOrNull()
-                        ?: return@withContext RedeemOutcome(false, 0, 0, "", "响应不是 JSON")
-                    if (root.optString("code") != OK_CODE) {
-                        return@withContext RedeemOutcome(false, 0, 0, "",
-                            root.optString("desc").ifEmpty { "code=${root.optString("code")}" })
-                    }
-                    val d = root.optJSONObject("data")
-                        ?: return@withContext RedeemOutcome(false, 0, 0, "", "响应缺少 data 字段")
-                    val hasRequiredFields =
-                        d.has("points") || d.has("currentBalance") || d.has("senderName")
-                    if (!hasRequiredFields) {
-                        return@withContext RedeemOutcome(false, 0, 0, "", "响应 data 缺少必要字段")
-                    }
-                    RedeemOutcome(
-                        ok = true,
-                        points = numOrNull(d.opt("points"))?.toInt() ?: 0,
-                        balance = numOrNull(d.opt("currentBalance"))?.toInt() ?: 0,
-                        sender = d.optString("senderName"),
-                        message = "兑换成功",
-                    )
-                }
-            } catch (e: Exception) {
-                RedeemOutcome(false, 0, 0, "", "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
-            }
-        }
+    /** 每账号邀请码绑定互斥锁：同号并发不重复绑定。 */
+    private val inviteLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
 
     /** 邀请码绑定状态（activated / appliedInvitationCode）。 */
     suspend fun activationStatus(account: Account): JSONObject? = withContext(Dispatchers.IO) {
@@ -603,16 +566,34 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         val message: String,
     )
 
-    /** 绑定邀请码。 */
+    /** 绑定邀请码。每账号只能绑一个；已激活时不再 POST。 */
     suspend fun activateWithCode(account: Account, code: String): ActivationOutcome =
         withContext(Dispatchers.IO) {
             val clean = code.trim().uppercase()
             if (clean.isEmpty()) return@withContext ActivationOutcome(false, false, 0, "", "邀请码为空")
+            val lock = inviteLocks.computeIfAbsent(account.uid) { kotlinx.coroutines.sync.Mutex() }
+            lock.lock()
             try {
+                val latest = com.ribbon.gateway.ui.adapter.UiBridge.pool.get(id, account.uid) ?: account
+                // 锁内先查激活状态：已绑定则直接返回，不重复 POST
+                activationStatus(latest)?.let { st ->
+                    val d = st.optJSONObject("data") ?: st
+                    val already = d.optBoolean("alreadyActivated", false)
+                    val applied = d.optString("appliedInvitationCode")
+                    if (already || applied.isNotEmpty()) {
+                        return@withContext ActivationOutcome(
+                            ok = true,
+                            alreadyActivated = true,
+                            balance = numOrNull(d.opt("currentBalance"))?.toInt() ?: 0,
+                            appliedCode = applied,
+                            message = "该账号已绑定过邀请码",
+                        )
+                    }
+                }
                 val body = JSONObject().put("inviteCode", clean).toString()
                 val req = Request.Builder()
                     .url(BASE + EP_ACTIVATION)
-                    .headers(bizPostHeaders(account).toHeaders())
+                    .headers(bizPostHeaders(latest).toHeaders())
                     .post(body.toRequestBody("application/json".toMediaType()))
                     .build()
                 Http.client.newCall(req).execute().use { resp ->
@@ -644,6 +625,8 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
                 }
             } catch (e: Exception) {
                 ActivationOutcome(false, false, 0, "", "${e.javaClass.simpleName}: ${e.message.orEmpty()}")
+            } finally {
+                lock.unlock()
             }
         }
 
@@ -693,6 +676,28 @@ object LoomyChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
         when (val r = LoomyLogin.loginByCode(phone, code, msgId)) {
             is LoomyLogin.LoginResult.Ok -> r.account
             is LoomyLogin.LoginResult.Fail -> error(r.message)
+        }
+    }
+    /** 续期：上游没有换票接口，校验 session 仍有效后顺延本地到期时间。 */
+    override suspend fun refresh(account: Account): Account? = withContext(Dispatchers.IO) {
+        if (account.accessToken.isEmpty()) return@withContext null
+        val req = Request.Builder()
+            .url(SESSION_CHECK_URL)
+            .header("token", account.accessToken)
+            .header("Accept", "application/json")
+            .get().build()
+        val resp = try {
+            Http.client.newCall(req).execute()
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            throw RefreshFailure.Network(e.message ?: "续期网络错误")
+        }
+        resp.use {
+            if (it.code == 401 || it.code == 403) {
+                throw RefreshFailure.TokenExpired("登录已失效，请重新登录")
+            }
+            if (!it.isSuccessful) throw RefreshFailure.Other("会话校验 HTTP " + it.code)
+            val now = TimeSource.millis()
+            account.copy(expiresAtMs = now + SESSION_EXTEND_MS, issuedAtMs = now)
         }
     }
 }

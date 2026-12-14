@@ -29,6 +29,7 @@ import com.ribbon.gateway.data.StrategyPrefs
 import com.ribbon.gateway.server.GatewayServer
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbTheme
+import com.ribbon.gateway.ui.core.wallpaper.WallpaperStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -54,12 +55,17 @@ class MorePage : WbPage {
                 SettingsSub.Access -> AccessPage(onBack = back)
                 SettingsSub.KeepAlive -> KeepAliveScreen(onBack = back)
                 SettingsSub.DailyLog -> DailyLogPage(onBack = back)
+                SettingsSub.WallpaperLib -> WallpaperLibPage(onBack = back)
+                SettingsSub.WallpaperAppearance -> WallpaperAppearancePage(onBack = back)
             }
         }
     }
 }
 
-internal enum class SettingsSub { Strategy, Resilience, Access, KeepAlive, DailyLog }
+internal enum class SettingsSub {
+    Strategy, Resilience, Access, KeepAlive, DailyLog,
+    WallpaperLib, WallpaperAppearance,
+}
 
 @Composable
 internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
@@ -68,9 +74,12 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
     var networkOpen by remember { mutableStateOf(false) }
     var dialog by remember { mutableStateOf<StDialogSpec?>(null) }
     val refresh = version
-    val dayRequests = remember(refresh) {
-        runCatching { com.ribbon.gateway.data.DailyLogStore.rangeStats(1).requests }
-            .getOrDefault(0)
+    // 今日统计含全量合并，放后台算，切到设置页不在组合期阻塞。
+    val dayRequests by androidx.compose.runtime.produceState(0, refresh) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { com.ribbon.gateway.data.DailyLogStore.rangeStats(1).requests }
+                .getOrDefault(0)
+        }
     }
     androidx.compose.runtime.DisposableEffect(context) {
         val listener: () -> Unit = { version++ }
@@ -95,10 +104,12 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
     }
     val batteryOk = remember(refresh) { ignoringBatteryOptimizations(context) }
 
+    val scrollState = rememberScrollState()
+    com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = scrollState.isScrollInProgress) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = WbTheme.dimens.pageMargin),
     ) {
         Spacer(Modifier.height(StSpace.pageTop))
@@ -119,7 +130,7 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
             StRow(
                 title = "局域网端口",
                 hint = "监听端口 + 是否允许局域网访问",
-                value = (if (lan) "局域网可访问" else "仅本机访问") + " · 端口 " + port +
+                value = "端口 " + port + (if (lan) " · 局域网" else " · 仅本机") +
                     if (running && actualPort != port) " · 实际 " + actualPort else "",
                 onClick = { networkOpen = true },
             )
@@ -167,8 +178,24 @@ internal fun SettingsHome(onOpen: (SettingsSub) -> Unit) {
 
         }
 
+        StSection(title = "外观") {
+            StRow(
+                title = "壁纸",
+                hint = "",
+                value = if (WallpaperStore.current(context).isCustom) "自定义" else "默认",
+                onClick = { onOpen(SettingsSub.WallpaperLib) },
+            )
+            StRowGap()
+            StRow(
+                title = "外观与配色",
+                hint = "壁纸取色、表面和明暗遮罩",
+                onClick = { onOpen(SettingsSub.WallpaperAppearance) },
+            )
+        }
+
         StNote("设置改动立即生效；端口与局域网开关需要重启网关。")
         Spacer(Modifier.height(StSpace.bottomInset))
+    }
     }
 
     StDialogHost(spec = dialog, onDismiss = { dialog = null })

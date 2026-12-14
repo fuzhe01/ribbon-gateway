@@ -22,6 +22,7 @@ import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.net.SseParser
 import com.ribbon.gateway.store.Account
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Headers.Companion.toHeaders
@@ -205,7 +206,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta)
             }
             out
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             RLog.e("TRAE", "拉取模型列表失败", e)
             emptyList()
         }
@@ -612,7 +613,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     contentType = "text/event-stream",
                     headers = resp.headers.toMap(),
                 )
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 RLog.e("TRAE", "请求失败", e)
                 ChatResult.Failed(code = -1, kind = ErrorKind.Unknown, message = e.message ?: "网络错误")
             }
@@ -671,6 +672,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         private var buf = ByteArray(0)
         private var pos = 0
         private var terminated = false
+        private var completedNormally = false
         private var finished = false
 
         override fun read(): Int {
@@ -704,10 +706,17 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 if (text != null) return text.toByteArray(Charsets.UTF_8)
             }
             while (!terminated && events.hasNext()) {
-                val text = transform(events.next()) ?: continue
+                val event = events.next()
+                if (event.isDone) {
+                    terminated = true
+                    completedNormally = true
+                    finished = true
+                    return "data: [DONE]\n\n".toByteArray(Charsets.UTF_8)
+                }
+                val text = transform(event) ?: continue
                 return text.toByteArray(Charsets.UTF_8)
             }
-            if (!finished) {
+            if (completedNormally && !finished) {
                 finished = true
                 return "data: [DONE]\n\n".toByteArray(Charsets.UTF_8)
             }
@@ -771,6 +780,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
             "done" -> {
                 terminated = true
+                completedNormally = true
                 val data = runCatching { JSONObject(e.data) }.getOrNull()
                 val reason = data?.optString("finish_reason", "stop") ?: "stop"
                 chunk(JSONObject(), reason.ifEmpty { "stop" })
@@ -781,9 +791,14 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 val bizCode = data?.optInt("code", -1) ?: -1
                 val msg = data?.optString("message")?.ifEmpty { data.optString("msg") }
                     ?.ifEmpty { "trae error" } ?: "trae error"
+                val errorType = when (bizCode) {
+                    4008 -> "insufficient_quota"
+                    4011 -> "model_concurrency_limit_exceeded"
+                    else -> "upstream_error"
+                }
                 val err = JSONObject().put("error", JSONObject()
                     .put("message", "TRAE code=$bizCode $msg")
-                    .put("type", "upstream_error")
+                    .put("type", errorType)
                     .put("code", bizCode))
                 "data: $err\n\n"
             }
@@ -968,7 +983,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val total = o.optDouble("total_balance", -1.0)
                 .takeIf { it >= 0 } ?: remainSum
             Credits(total = total, unit = "积分", packages = packages)
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             RLog.e("TRAE", "查询积分失败", e)
             null
         }
@@ -1037,8 +1052,9 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val claimO = runCatching { JSONObject(claimText) }.getOrNull()
                 ?: return@withContext CheckinResult.Failed("响应非 JSON")
             val bizCode = claimO.optInt("code", -1)
+            // 9074 是「人数过多，稍后再试」的临时状态，按失败处理，不能记成未开通
             if (bizCode == 9074) {
-                return@withContext CheckinResult.NotEligible(
+                return@withContext CheckinResult.Failed(
                     claimO.optString("message").ifEmpty { "签到人数过多，请稍后再试" }
                 )
             }
@@ -1055,7 +1071,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             val gained = claimO.optDouble("credits", 0.0) +
                 claimO.optDouble("extra_credits", 0.0)
             CheckinResult.Claimed(credit = gained, unit = "积分")
-        } catch (e: Exception) {
+        } catch (e: CancellationException) { throw e } catch (e: Exception) {
             RLog.e("TRAE", "签到失败", e)
             CheckinResult.Failed(e.message ?: "未知错误")
         }
@@ -1085,7 +1101,7 @@ object TraeChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     streakDays = o.optInt("streak_days", 0),
                     atMs = TimeSource.millis(),
                 )
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
                 RLog.e("TRAE", "查询签到状态失败", e)
                 null
             }

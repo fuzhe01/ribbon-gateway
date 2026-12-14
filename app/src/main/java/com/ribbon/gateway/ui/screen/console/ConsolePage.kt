@@ -1,5 +1,6 @@
 package com.ribbon.gateway.ui.screen.console
 
+import com.ribbon.gateway.ui.screen.channels.creditsSortKey
 import com.ribbon.gateway.ui.screen.channels.isCredentialDead
 
 import android.content.ClipData
@@ -48,14 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.kyant.backdrop.Backdrop
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.vibrancy
-import com.kyant.backdrop.highlight.Highlight
-import com.kyant.backdrop.shadow.Shadow
+import com.ribbon.gateway.ui.core.WbGlassScrollEffects
 import com.ribbon.gateway.GatewayService
 import com.ribbon.gateway.server.RequestRecord
 import com.ribbon.gateway.channel.ChannelRegistry
@@ -81,6 +75,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 // 均耗时格式化与日志页共用同一个函数（LogTokens.kt），避免控制台再写一套格式。
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** 控制台账号聚合一趟遍历的结果：积分进度与账号健康各计数共用一次扫描。 */
 private data class ConsoleAgg(
@@ -91,6 +86,8 @@ private data class ConsoleAgg(
     val risk: Int,
     val dead: Int,
     val cooldown: Int,
+    val disabled: Int,
+    val expired: Int,
 )
 
 class ConsolePage(
@@ -115,7 +112,7 @@ class ConsolePage(
         val context = LocalContext.current
         val tokens = consoleTokens()
         val store = remember { AccountStore.get(context) }
-        val backdrop = rememberLayerBackdrop()
+        val scrollState = rememberScrollState()
         val reduceMotion = WbTheme.reduceMotion
         val offsetPx = with(LocalDensity.current) { tokens.gapSm.toPx() }
 
@@ -125,77 +122,110 @@ class ConsolePage(
             onDispose { GatewayService.stateListeners.remove(listener) }
         }
 
+        // 积分显示每 2 秒重读一次账号池版本：刷新积分的结果落池后，卡片数字在 2 秒内跟上。
         val now by produceState(initialValue = System.currentTimeMillis(), visible) {
-            while (true) {
-                if (visible) value = System.currentTimeMillis()
-                delay(15_000L)
+            if (!visible) return@produceState
+            while (visible) {
+                value = System.currentTimeMillis()
+                delay(CREDITS_TICK_MS)
             }
         }
 
-        val scope = rememberCoroutineScope()
-        val creditsGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
-        androidx.compose.runtime.DisposableEffect(scope) {
+            val creditsGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
+        androidx.compose.runtime.DisposableEffect(Unit) {
             onDispose { creditsGeneration.incrementAndGet() }
         }
 
-        val accounts = remember(now) { store.snapshot() }
+        // 账号池快照按 revision 失效：数据没变就复用同一份列表，不每次 tick 重建整组派生。
+        val poolRevision = remember(now) { store.pool.revision }
+        val accounts = remember(poolRevision) { store.snapshot() }
         // 额度只读池内缓存显示；进 Tab 不自动查上游，用户点刷新才查。
 
         val gateRev = gateTick
         val running = remember(gateRev, now) { GatewayService.isRunning }
         val starting = remember(gateRev, now) { GatewayService.isStarting }
         val startError = remember(gateRev, now) { GatewayService.lastError }
-        // 存储降级：写盘被跳过时改动只在内存，重启即丢。
-        // 读 store 而不是读静态量，是因为状态位在 AccountStore 实例上（@Volatile 字段）。
-        // 依赖 now：produceState 每 1.5s 更新一次，降级/恢复会在 1.5s 内自动反映到界面。
-        val storageDegraded = remember(now) { store.isStorageDegraded() }
+        // 存储降级：状态位在 AccountStore 实例上，读一次即可，不以 now key 周期重读。
+        val storageDegraded = remember(store) { store.isStorageDegraded() }
         val port = if (running && GatewayService.port > 0) GatewayService.port
         else NetworkPrefs.port(context)
         val localEndpoint = "127.0.0.1:" + port + "/v1"
-        val lanIp = remember(context, now) { com.ribbon.gateway.data.LanAddress.realIp() }
+        // 网卡枚举在 IO 线程做，可见时每 15s 复查一次（切换 WiFi/流量会换地址）。
+        val lanIp by produceState(initialValue = "", context) {
+            // 只查一次；网络切换后由页面重新进入或下拉刷新更新，避免每次切页都跑网卡枚举。
+            value = withContext(kotlinx.coroutines.Dispatchers.IO) {
+                com.ribbon.gateway.data.LanAddress.realIp()
+            }
+        }
         val lanEndpoint = if (lanIp.isEmpty()) "" else lanIp + ":" + port + "/v1"
-        val apiKey = remember(context, now) { ApiKeyStore.get(context) }
-        val noKey = remember(context, now) { ApiKeyStore.isNoKey(context) }
+        // API Key 来自 SharedPreferences：读一次 + 回前台时重读，不随 tick 轮询。
+        val apiKey = remember(context, visible) { ApiKeyStore.get(context) }
+        val noKey = remember(context, visible) { ApiKeyStore.isNoKey(context) }
 
-        // 账号聚合一趟算完：积分渠道数 / 已查询数 / 新鲜额度合计 / 可用数 / 风控 / 失效 / 冷却。
-        // 时间敏感字段随慢速 tick 刷新；账号实例不变时 remember 直接复用结果。
-        val agg = remember(accounts, now) {
+        // 账号聚合拆两段：与时间无关的计数只在账号数据变化时重算；
+        // 新鲜额度 / 风控 / 冷却这些随时间翻转的读数才跟 15s tick。
+        val staticAgg = remember(accounts) {
             var pointCount = 0
             var queriedCount = 0
-            var creditSum = 0.0
-            var usableCount = 0
-            var riskCount = 0
             var deadCount = 0
-            var coolCount = 0
+            var disabledCount = 0
             for (a in accounts) {
                 val registered = ChannelRegistry.byId(a.provider)
                 if (a.enabled && !a.authInvalid && registered?.creditUnit == "积分") {
                     pointCount++
                     if (a.credits >= 0.0) queriedCount++
-                    if (a.creditsCheckedAtMs > 0 && now - a.creditsCheckedAtMs < 6 * 3600_000L) {
-                        creditSum += a.credits.coerceAtLeast(0.0)
-                    }
                 }
-                // 可用 = isAvailable && isCredentialUsable && 渠道已注册，与网关同口径
-                if (a.isAvailable && store.isCredentialUsable(a) && registered != null) usableCount++
-                val risk = a.riskActive(now)
-                if (risk) riskCount++
+                // 失效判定读结构化标记（authInvalid/lastErrorKind），不随时间翻转。
                 if (isCredentialDead(a, now)) deadCount++
-                if (!risk && now < a.rateLimitedUntilMs) coolCount++
+                if (!a.enabled) disabledCount++
             }
             ConsoleAgg(
                 pointCount = pointCount,
                 queriedCount = queriedCount,
-                totalCredits = creditSum,
-                usable = usableCount,
-                risk = riskCount,
+                totalCredits = 0.0,
+                usable = 0,
+                risk = 0,
                 dead = deadCount,
+                cooldown = 0,
+                disabled = disabledCount,
+                expired = 0,
+            )
+        }
+        val agg = remember(accounts, staticAgg, now) {
+            var creditSum = 0.0
+            var riskCount = 0
+            var coolCount = 0
+            var usableNow = 0
+            var expiredCount = 0
+            var deadNow = 0
+            for (a in accounts) {
+                val registered = ChannelRegistry.byId(a.provider)
+                if (a.enabled && !a.authInvalid && registered?.creditUnit == "积分" &&
+                    a.creditsCheckedAtMs > 0 && now - a.creditsCheckedAtMs < 6 * 3600_000L) {
+                    creditSum += a.credits.coerceAtLeast(0.0)
+                }
+                // 互斥分类：停用 > 失效 > 过期 > 风控 > 冷却 > 可用，各项之和等于账号总数
+                when {
+                    !a.enabled -> Unit
+                    isCredentialDead(a, now) -> deadNow++
+                    registered == null || !store.isCredentialUsable(a) -> expiredCount++
+                    a.riskActive(now) -> riskCount++
+                    now < a.rateLimitedUntilMs -> coolCount++
+                    else -> usableNow++
+                }
+            }
+            staticAgg.copy(
+                totalCredits = creditSum,
+                usable = usableNow,
+                risk = riskCount,
+                dead = deadNow,
                 cooldown = coolCount,
+                expired = expiredCount,
             )
         }
         val unqueried = agg.pointCount - agg.queriedCount
-        // totalCredits 只在点刷新时从上游拉；显示查询时间供用户判断新鲜度
-        val creditsCheckedAt = remember(now) { store.lastCreditsCheckedAtMs() }
+        // totalCredits 只在点刷新时从上游拉；查询时间随账号数据变化更新
+        val creditsCheckedAt = remember(poolRevision) { store.lastCreditsCheckedAtMs() }
         // 「从没探测过」的判定：失败分类在 Account.lastErrorKind，
         // 没有任何错误分类且从没查到过额度 = 还没探测过。
         val allUnknown = accounts.isNotEmpty() &&
@@ -214,14 +244,13 @@ class ConsolePage(
         var creditsProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
 
         Box(Modifier.fillMaxSize()) {
-            Box(Modifier.fillMaxSize().layerBackdrop(backdrop)) {
-                CcAmbientBackdrop(tokens)
-            }
+            CcAmbientBackdrop(tokens)
 
+            WbGlassScrollEffects(scrolling = scrollState.isScrollInProgress) {
             Column(
                 Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(scrollState)
                     .padding(
                         start = tokens.pageMargin,
                         end = tokens.pageMargin,
@@ -265,7 +294,6 @@ class ConsolePage(
                             refreshAllCredits(
                                 context = context,
                                 store = store,
-                                scope = scope,
                                 generation = creditsGeneration.incrementAndGet(),
                                 isCurrent = { creditsGeneration.get() == it },
                                 onProgress = { d, t -> creditsProgress = d to t },
@@ -284,6 +312,8 @@ class ConsolePage(
                     allUnknown = allUnknown,
                     accountCount = accounts.size,
                     today = today,
+                disabledCount = agg.disabled,
+                expiredCount = agg.expired,
                     riskCount = agg.risk,
                     authCount = agg.dead,
                     cooldownCount = agg.cooldown,
@@ -295,8 +325,6 @@ class ConsolePage(
                     GuideImportCard(
                         tokens = tokens,
                         modifier = introModifier(3, reduceMotion, offsetPx),
-                        hasAccounts = false,
-                        accountCount = 0,
                         onOpenChannels = onOpenChannels,
                     )
                 } else if (!hasRequested) {
@@ -330,7 +358,15 @@ class ConsolePage(
                     )
                 }
 
-                val (flowRows, flowExtra) = remember(now) { buildInFlightRows(store) }
+                // 在途/最近请求按数据版本 key：请求计数或缓冲条数没变就复用上次的行，
+                // 账号昵称表只在账号数据变化时重建（传给 buildInFlightRows 的 store 内部读快照）。
+                val recordsVersion = remember(now) {
+                    GatewayService.totalRequests * 1_000_003L +
+                        (GatewayService.records.size + GatewayService.failedRecords.size) * 31L
+                }
+                val (flowRows, flowExtra) = remember(recordsVersion, poolRevision) {
+                    buildInFlightRows(store)
+                }
                 if (flowRows.isNotEmpty()) {
                     Spacer(Modifier.height(tokens.cardGap))
                     WbCard(
@@ -342,15 +378,17 @@ class ConsolePage(
                             portLabel = currentPortLabel(context),
                             modifier = Modifier.fillMaxWidth(),
                             extra = flowExtra,
+                            active = visible,
                         )
                     }
                 }
 
-                val recent = remember(now) { GatewayService.records.toList().take(5) }
+                val recent = remember(recordsVersion) { GatewayService.records.toList().take(5) }
                 if (recent.isNotEmpty()) {
                     Spacer(Modifier.height(tokens.cardGap))
                     RecentCard(tokens, introModifier(7, reduceMotion, offsetPx), recent)
                 }
+            }
             }
         }
 
@@ -631,6 +669,8 @@ private fun OverviewCard(
     riskCount: Int,
     authCount: Int,
     cooldownCount: Int,
+    disabledCount: Int,
+    expiredCount: Int,
     onOpenChannels: () -> Unit,
 ) {
     WbCard(modifier = modifier, material = WbCardMaterial.Translucent) {
@@ -683,11 +723,11 @@ private fun OverviewCard(
         if (accountCount > 0 && !allUnknown) {
             CcDivider(tokens, Modifier.padding(vertical = tokens.gapMd))
             CcText(
-                text = "可用 " + usable + " · 风控 " + riskCount + " · 失效 " + authCount +
-                    " · 冷却 " + cooldownCount,
+                text = "可用 " + usable + " · 停用 " + disabledCount + " · 风控 " + riskCount +
+                    " · 失效 " + authCount + " · 冷却 " + cooldownCount + " · 过期 " + expiredCount,
                 style = tokens.caption,
                 color = tokens.textTertiary,
-                maxLines = 1,
+                maxLines = 2,
             )
             // 不重复展示「今日 N 请求 · 失败 · 均耗时」「累计 N 请求 · 命中」：
             // 四格已有今日请求/缓存命中；要看明细去日志页统计视图。
@@ -706,7 +746,7 @@ private fun OverviewCard(
                     CcText(
                         text = "去渠道页 ›",
                         style = tokens.caption,
-                        color = tokens.accent,
+                        color = tokens.textPrimary,
                         weight = FontWeight.Medium,
                         maxLines = 1,
                         modifier = Modifier.padding(start = tokens.gapSm),
@@ -721,12 +761,9 @@ private fun OverviewCard(
 private fun GuideImportCard(
     tokens: ConsoleTokens,
     modifier: Modifier,
-    hasAccounts: Boolean,
-    accountCount: Int,
     onOpenChannels: () -> Unit,
 ) {
     WbCard(modifier = modifier, material = WbCardMaterial.Translucent) {
-        if (!hasAccounts) {
             CcText(
                 text = "导入账号",
                 style = tokens.label,
@@ -753,39 +790,10 @@ private fun GuideImportCard(
                 CcText(
                     text = "›",
                     style = tokens.label,
-                    color = tokens.accent,
+                    color = tokens.textPrimary,
                     modifier = Modifier.padding(start = tokens.gapXs),
                 )
             }
-        } else {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = tokens.touchMin),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CcText(
-                    text = "已导入 " + accountCount + " 个账号",
-                    style = tokens.caption,
-                    color = tokens.textSecondary,
-                    maxLines = 1,
-                    modifier = Modifier.weight(1f),
-                )
-                CcText(
-                    text = "去渠道页",
-                    style = tokens.caption,
-                    color = tokens.accent,
-                    weight = FontWeight.Medium,
-                    maxLines = 1,
-                    modifier = Modifier
-                        // 热区≥44dp：heightIn 在 clickable 之前。
-                        .heightIn(min = tokens.touchMin)
-                        .clip(WbShapes.continuous(tokens.radiusButton))
-                        .wbJellyClickable { onOpenChannels() }
-                        .padding(horizontal = tokens.gapSm, vertical = tokens.gapSm),
-                )
-            }
-        }
     }
 }
 
@@ -899,7 +907,7 @@ private fun GuideClientCard(
                 CcText(
                     text = if (modelsExpanded) "收起模型列表" else "查看模型列表",
                     style = tokens.caption,
-                    color = tokens.accent,
+                    color = tokens.textPrimary,
                     weight = FontWeight.Medium,
                     maxLines = 1,
                     modifier = Modifier
@@ -912,7 +920,7 @@ private fun GuideClientCard(
                 CcText(
                     text = "›",
                     style = tokens.caption,
-                    color = tokens.accent,
+                    color = tokens.textPrimary,
                     modifier = Modifier.padding(start = tokens.gapXs),
                 )
                 CcText(
@@ -926,7 +934,10 @@ private fun GuideClientCard(
             if (modelsExpanded) {
                 // 展开区用限高 LazyColumn：几百个模型时只组合可见行，不整列表全部组合
                 val sorted = remember(modelKeys) { modelKeys.sorted() }
+                val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+                WbGlassScrollEffects(scrolling = listState.isScrollInProgress) {
                 androidx.compose.foundation.lazy.LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(max = 360.dp),
@@ -937,6 +948,7 @@ private fun GuideClientCard(
                         }
                         GuideModelRow(tokens, key)
                     }
+                }
                 }
             }
         }
@@ -982,7 +994,7 @@ private fun GuideCopyChip(
     CcText(
         text = text,
         style = tokens.caption,
-        color = tokens.accent,
+        color = tokens.textPrimary,
         weight = FontWeight.Medium,
         maxLines = 1,
         modifier = Modifier
@@ -1128,24 +1140,38 @@ private fun recentLabel(r: RequestRecord): String {
     return if (providerLabel.isEmpty()) niceName else providerLabel + " · " + niceName
 }
 
-private const val CREDITS_BATCH = 5
+/** 积分卡片的重读间隔：只重读账号池版本，不发网络请求。 */
+private const val CREDITS_TICK_MS = 2_000L
 
-private const val CREDITS_BATCH_GAP_MS = 350L
+/** 全渠道刷新积分的并发数。 */
+private const val CREDITS_WORKERS = 12
 
-private const val CREDITS_BATCH_TIMEOUT_MS = 30_000L
+/** 同渠道相邻两个号之间的间隔。 */
+private const val CREDITS_STAGGER_MS = 300L
+
+/** 同渠道相邻两个号的发出间隔，避免瞬时打满上游。 */
+
+/** 整轮刷新的兜底时限（分钟）；到点把没结算的号记为失败并收尾。 */
+private const val CREDITS_ALL_TIMEOUT_MIN = 20L
 
 private fun refreshAllCredits(
     context: Context,
     store: AccountStore,
-    scope: kotlinx.coroutines.CoroutineScope,
     generation: Long,
     isCurrent: (Long) -> Boolean,
     onProgress: (Int, Int) -> Unit,
     onDone: () -> Unit,
 ) {
-    val targets = store.snapshot().filter { a ->
+    // 刷新顺序与渠道页一致：渠道按积分总和从高到低，渠道内账号按积分从高到低
+    val snapshot = store.snapshot()
+    val channelCreditSum = snapshot.groupBy { it.provider }
+        .mapValues { (_, list) -> list.filter { it.credits >= 0 }.sumOf { it.credits } }
+    val targets = snapshot.filter { a ->
         a.enabled && com.ribbon.gateway.channel.ChannelRegistry.of(a)?.supportsCredits != false
-    }
+    }.sortedWith(
+        compareByDescending<Account> { channelCreditSum[it.provider] ?: -1.0 }
+            .thenByDescending { creditsSortKey(it) }
+    )
     if (targets.isEmpty()) {
         if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow("没有可刷新积分的账号")) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, "没有可刷新积分的账号", Toast.LENGTH_SHORT)
         onDone()
@@ -1153,6 +1179,7 @@ private fun refreshAllCredits(
     }
 
     val total = targets.size
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
     // 与卡片大数字同一口径：只累加积分渠道的新鲜额度。
     fun pointSum(): Double = store.snapshot().filter {
         it.enabled && !it.authInvalid &&
@@ -1163,8 +1190,7 @@ private fun refreshAllCredits(
     val before = pointSum()
     val ok = java.util.concurrent.atomic.AtomicInteger(0)
     val fail = java.util.concurrent.atomic.AtomicInteger(0)
-    // 每个账号按 provider/uid 记 started/settled：同渠道多号与跨渠道同 uid 都不会互相顶掉
-    val started = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    // 每个账号按 provider/uid 记 settled：同渠道多号与跨渠道同 uid 都不会互相顶掉
     val settled = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     val done = java.util.concurrent.atomic.AtomicInteger(0)
     val finished = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -1177,7 +1203,7 @@ private fun refreshAllCredits(
         if (current && settled.size < total) return
         if (!finished.compareAndSet(false, true)) return
         if (!current) {
-            onDone()
+            main.post { onDone() }
             return
         }
         // 0 结果（既没成功也没失败）不能显示成功
@@ -1192,8 +1218,10 @@ private fun refreshAllCredits(
             gained > 0.0001 -> "积分已刷新，新增 " + formatCredits(gained)
             else -> "积分已刷新，共 " + formatCredits(after)
         }
-        if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(msg)) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, msg, Toast.LENGTH_SHORT)
-        onDone()
+        main.post {
+            if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(msg)) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, msg, Toast.LENGTH_SHORT)
+            onDone()
+        }
     }
 
     // 单账号幂等结算：超时与正常回调谁先到都算一次，后到的不重复计数
@@ -1201,50 +1229,47 @@ private fun refreshAllCredits(
         if (!settled.add(keyOf(a))) return
         if (success) ok.incrementAndGet() else fail.incrementAndGet()
         val d = done.incrementAndGet()
-        if (isCurrent(generation)) onProgress(d, total)
+        main.post { if (isCurrent(generation)) onProgress(d, total) }
         if (settled.size >= total) finish()
     }
 
-    fun runBatch(from: Int) {
-        if (!isCurrent(generation)) {
-            finish()
-            return
-        }
-        if (from >= total) {
-            finish()
-            return
-        }
-
-        val end = minOf(from + CREDITS_BATCH, total)
-        val batch = targets.subList(from, end)
-        val remain = java.util.concurrent.atomic.AtomicInteger(batch.size)
-        val advanced = java.util.concurrent.atomic.AtomicBoolean(false)
-
-        fun advance() {
-            if (!advanced.compareAndSet(false, true)) return
-            scope.launch {
-                delay(CREDITS_BATCH_GAP_MS)
-                runBatch(end)
+    // 每个渠道一个号同时跑：渠道内串行且相邻两号隔 CREDITS_STAGGER_MS，渠道间并发
+    fun submitAll() {
+        val groups = targets.groupBy { it.provider }.values.toList()
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(
+            minOf(CREDITS_WORKERS, groups.size.coerceAtLeast(1))
+        )
+        Thread {
+            try {
+                groups.forEach { list ->
+                    workers.execute {
+                        try {
+                            for ((i, a) in list.withIndex()) {
+                                if (!isCurrent(generation)) break
+                                if (i > 0 && runCatching { Thread.sleep(CREDITS_STAGGER_MS) }.isFailure) break
+                                val info = runCatching { store.refreshCreditsBlocking(a) }.getOrNull()
+                                settle(a, info != null)
+                            }
+                        } catch (t: Throwable) {
+                            list.forEach { a -> settle(a, false) }
+                        }
+                    }
+                }
+            } finally {
+                workers.shutdown()
+                runCatching {
+                    workers.awaitTermination(CREDITS_ALL_TIMEOUT_MIN, java.util.concurrent.TimeUnit.MINUTES)
+                }
+                // 兜底：没结算的号统一记一次失败（settle 幂等，回调随后到达不会重复计）
+                targets.forEach { a -> settle(a, false) }
+                finish()
             }
-        }
-
-        batch.forEach { a ->
-            if (!started.add(keyOf(a))) return@forEach
-            store.refreshCredits(a) { info ->
-                settle(a, info != null)
-                if (remain.decrementAndGet() <= 0) advance()
-            }
-        }
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            // 超时：本批未结算的号统一记一次失败（settle 幂等，回调随后到达不会重复计）
-            batch.forEach { a -> settle(a, false) }
-            advance()
-        }, CREDITS_BATCH_TIMEOUT_MS)
+        }.start()
     }
 
     onProgress(0, total)
     try {
-        runBatch(0)
+        submitAll()
     } catch (t: Throwable) {
         // 异常中断：剩余账号按失败结算后收尾，不悬挂进度
         targets.forEach { a -> settle(a, false) }
@@ -1307,17 +1332,21 @@ private fun copyText(context: Context, label: String, text: String) {
     if (!com.ribbon.gateway.ui.core.WbToastBridge.tryShow(label + " 已复制")) com.ribbon.gateway.ui.core.WbToastBridge.showSystemToast(context, label + " 已复制", Toast.LENGTH_SHORT)
 }
 
+private var playedIntro = false
+
 @Composable
 private fun introModifier(index: Int, reduceMotion: Boolean, offsetPx: Float): Modifier {
-    val progress = remember { Animatable(if (reduceMotion) 1f else 0f) }
+    // 只在进程内首次组合时播放一次入场；再次切回控制台直接呈现，避免重复逐卡动画。
+    val progress = remember { Animatable(if (reduceMotion || playedIntro) 1f else 0f) }
     LaunchedEffect(Unit) {
         if (!reduceMotion && progress.value < 1f) {
-            delay(index * 60L)
+            delay(index * 40L)
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
             )
         }
+        playedIntro = true
     }
     return Modifier.graphicsLayer {
         alpha = progress.value

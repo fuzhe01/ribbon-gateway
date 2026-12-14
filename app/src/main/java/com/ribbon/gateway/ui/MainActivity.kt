@@ -3,6 +3,17 @@ package com.ribbon.gateway.ui
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -11,10 +22,20 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.ribbon.gateway.ui.core.WbTheme
 import com.ribbon.gateway.ui.core.WbAppRoot
 import com.ribbon.gateway.ui.core.WbTabItem
 import com.ribbon.gateway.ui.screen.channels.ChannelsPage
@@ -23,6 +44,7 @@ import com.ribbon.gateway.ui.screen.console.ModelsPage
 import com.ribbon.gateway.ui.screen.logs.LogsPage
 import com.ribbon.gateway.ui.screen.settings.MorePage
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
@@ -40,7 +62,7 @@ class MainActivity : ComponentActivity() {
         // 只有桌面入口恢复网关；开机恢复由 BootReceiver 按开关处理。
         com.ribbon.gateway.GatewayService.start(applicationContext, manual = false)
         setContent {
-            RibbonTheme {
+            RibbonTheme(dark = true) {
                 val scope = rememberCoroutineScope()
                 val pagerState = rememberPagerState(pageCount = { 5 })
                 // 关闭动效时直接跳页，不跑滚动动画；rememberUpdatedState 避免闭包捕获旧值
@@ -71,8 +93,10 @@ class MainActivity : ComponentActivity() {
                         WbTabItem(Icons.Filled.Settings, "设置", MorePage()),
                     )
                 }
+                // 直接进入主界面，不播放任何开屏动画
                 WbAppRoot(
                     tabs = pages,
+                    darkTheme = true,
                     pagerState = pagerState,
                     wallpaper = {
                         // 浅色主题用提亮版壁纸；该 lambda 在 WbTheme 内执行，能读到当前 isDark

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,9 +43,11 @@ import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.store.GroupMember
+import com.ribbon.gateway.data.ModelPrefs
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.store.RoutingGroup
 import com.ribbon.gateway.data.RoutingGroups
+import com.ribbon.gateway.ui.core.WbGlassScrollEffects
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +57,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class RoutingGroupsPage : WbPage {
 
@@ -98,8 +102,11 @@ private fun GroupListScreen(
     val context = LocalContext.current
     var creating by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
 
+    WbGlassScrollEffects(scrolling = listState.isScrollInProgress) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = WbTheme.dimens.pageMargin,
@@ -197,6 +204,7 @@ private fun GroupListScreen(
             }
         }
     }
+    }
 
     if (creating) {
         ChDialog(
@@ -293,8 +301,11 @@ private fun GroupDetailScreen(
     val currentMembers = group.members.associateBy { it.key }
     // previewed 是模型 key 字符串列表，直接当 map 键
     val ordered = previewed.mapNotNull { currentMembers[it] }
+    val listState = rememberLazyListState()
 
+    WbGlassScrollEffects(scrolling = listState.isScrollInProgress) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
             start = WbTheme.dimens.pageMargin,
@@ -354,7 +365,7 @@ private fun GroupDetailScreen(
                             ChText(
                                 text = "路由策略：" + RoutingGroups.strategyName(group.routeStrategy),
                                 style = WbTheme.type.body,
-                                color = WbTheme.colors.accent,
+                                color = WbTheme.colors.textPrimary,
                                 maxLines = 1,
                             )
                             RoutingGroups.STRATEGIES
@@ -500,6 +511,7 @@ private fun GroupDetailScreen(
             }
         }
     }
+    }
 
     capPicker?.let { picker ->
         val member = group.members.firstOrNull { it.key == picker.member.key }
@@ -569,14 +581,14 @@ private fun GroupDetailScreen(
                         text = text,
                         modifier = Modifier.weight(1f),
                         style = WbTheme.type.body,
-                        color = if (selected) WbTheme.colors.accent else WbTheme.colors.textPrimary,
+                        color = WbTheme.colors.textPrimary,
                         maxLines = 1,
                     )
                     if (selected) {
                         ChText(
                             text = "已选",
                             style = WbTheme.type.micro,
-                            color = WbTheme.colors.accent,
+                            color = WbTheme.colors.textPrimary,
                             maxLines = 1,
                         )
                     }
@@ -665,7 +677,7 @@ private fun StrategyOption(
             ChText(
                 text = name,
                 style = WbTheme.type.body,
-                color = if (selected) WbTheme.colors.accent else WbTheme.colors.textPrimary,
+                color = WbTheme.colors.textPrimary,
                 maxLines = 1,
             )
             Spacer(Modifier.height(WbTheme.dimens.xxs))
@@ -705,7 +717,7 @@ private fun MemberCard(
                 text = (index + 1).toString(),
                 modifier = Modifier.width(WbTheme.dimens.lg),
                 style = WbTheme.type.label,
-                color = WbTheme.colors.accent,
+                color = WbTheme.colors.textPrimary,
                 weight = FontWeight.SemiBold,
                 maxLines = 1,
             )
@@ -845,6 +857,9 @@ private fun MemberCard(
     }
 }
 
+/** 单个渠道拉取模型表的上限；到点用本地缓存继续显示。 */
+private const val MODEL_FETCH_TIMEOUT_MS = 8_000L
+
 @Composable
 private fun AddMembersDialog(
     store: AccountStore,
@@ -883,11 +898,11 @@ private fun AddMembersDialog(
                 // 并发度 6：不是无限。同一上游的多台号同时打太多会触发风控，
                 // 反而更慢甚至封号；6 足够让常见十余个渠道在一轮内完成。
                 val groups = accounts.groupBy { it.provider }.entries.toList()
-                val sem = Semaphore(6)
+                val sem = Semaphore(12)
                 val results = coroutineScope {
                     groups.map { entry ->
                         async(Dispatchers.IO) {
-                            sem.withPermit { loadOneChannel(entry.key, entry.value, store) }
+                            sem.withPermit { loadOneChannel(context, entry.key, entry.value, store) }
                         }
                     }.awaitAll()
                 }
@@ -983,70 +998,89 @@ private fun AddMembersDialog(
             return@ChDialog
         }
 
-        for (entryOfChannel in channels) {
-            val chName = entryOfChannel.first
-            val models = entryOfChannel.second
-            val provider = providerOf(chName)
-            val isOpen = expandedChannel == chName
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    // 热区≥44dp：heightIn 在 clickable 之前。
-                    .heightIn(min = WbTheme.dimens.touchMin)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) { expandedChannel = if (isOpen) null else chName }
-                    .padding(vertical = WbTheme.dimens.sm),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                ChChevron(modifier = Modifier.width(WbTheme.dimens.lg), down = isOpen)
-                ChText(
-                    text = chName + " · " + models.size + " 个模型",
-                    modifier = Modifier.weight(1f),
-                    style = WbTheme.type.caption,
-                    color = WbTheme.colors.textSecondary,
-                    maxLines = 1,
-                )
-            }
-            if (isOpen) {
-                for ((model, entry) in models) {
-                    val already = group.members.any {
-                        it.provider == provider && it.model == model
+        val selectedKeys = remember(group.members) {
+            group.members.mapTo(hashSetOf()) { it.key }
+        }
+        val chosenKeys = remember(pending) {
+            pending.mapTo(hashSetOf()) { it.key }
+        }
+        val pickerState = rememberLazyListState()
+        WbGlassScrollEffects(scrolling = pickerState.isScrollInProgress) {
+        LazyColumn(Modifier.fillMaxWidth().height(360.dp), state = pickerState) {
+            channels.forEach { entryOfChannel ->
+                val chName = entryOfChannel.first
+                val models = entryOfChannel.second
+                val provider = providerOf(chName)
+                val isOpen = expandedChannel == chName
+                item(key = "channel:$provider") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = WbTheme.dimens.touchMin)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                            ) { expandedChannel = if (isOpen) null else chName }
+                            .padding(vertical = WbTheme.dimens.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ChChevron(modifier = Modifier.width(WbTheme.dimens.lg), down = isOpen)
+                        ChText(
+                            text = chName + " · " + models.size + " 个模型",
+                            modifier = Modifier.weight(1f),
+                            style = WbTheme.type.caption,
+                            color = WbTheme.colors.textSecondary,
+                            maxLines = 1,
+                        )
                     }
-                    val chosen = pending.any { it.provider == provider && it.model == model }
-                    ModelPickRow(
-                        displayName = entry.name,
-                        rawId = model,
-                        rate = rateText(entry),
-                        already = already,
-                        chosen = chosen,
-                        onClick = {
-                            if (!already) {
-                                val m = GroupMember(provider, model, priority = 100, weight = 1)
-                                pending = if (chosen) {
-                                    pending.filterNot { it.provider == provider && it.model == model }
-                                } else {
-                                    pending + m
+                }
+                if (isOpen) {
+                    val entries = models.entries.toList()
+                    items(count = entries.size, key = { "model:$provider/${entries[it].key}" }) { index ->
+                        val (model, entry) = entries[index]
+                        val key = "$provider/$model"
+                        val already = key in selectedKeys
+                        val chosen = key in chosenKeys
+                        ModelPickRow(
+                            displayName = entry.name,
+                            rawId = model,
+                            rate = ModelPrefs.rateLabel(
+                                entry.credits, entry.isFree,
+                                ModelPrefs.isFreeQuota(context, "$provider/$model"),
+                            ).ifEmpty { null },
+                            already = already,
+                            chosen = chosen,
+                            onClick = {
+                                if (!already) {
+                                    val member = GroupMember(provider, model, priority = 100, weight = 1)
+                                    pending = if (chosen) {
+                                        pending.filterNot { it.key == key }
+                                    } else {
+                                        pending + member
+                                    }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
+                    }
+                }
+            }
+            if (failures.isNotEmpty()) {
+                item(key = "failures") {
+                    Column {
+                        Spacer(Modifier.height(WbTheme.dimens.md))
+                        ChText(
+                            text = "以下渠道没读到模型：" +
+                                    failures.joinToString("；") { it.first + " " + it.second } +
+                                    "\n\n可先在「渠道」页点「刷新」确认账号可用，再回来重试；" +
+                                    "凭据失效的号需要重新登录。",
+                            style = WbTheme.type.micro,
+                            color = WbTheme.colors.warn,
+                            maxLines = 8,
+                        )
+                    }
                 }
             }
         }
-
-        if (failures.isNotEmpty()) {
-            Spacer(Modifier.height(WbTheme.dimens.md))
-            ChText(
-                text = "以下渠道没读到模型：" +
-                        failures.joinToString("；") { it.first + " " + it.second } +
-                        "\n\n可先在「渠道」页点「刷新」确认账号可用，再回来重试；" +
-                        "凭据失效的号需要重新登录。",
-                style = WbTheme.type.micro,
-                color = WbTheme.colors.warn,
-                maxLines = 8,
-            )
         }
     }
 }
@@ -1111,7 +1145,7 @@ private fun ModelPickRow(
             ChText(
                 text = "已选",
                 style = WbTheme.type.micro,
-                color = WbTheme.colors.accent,
+                color = WbTheme.colors.textPrimary,
                 maxLines = 1,
             )
         }
@@ -1128,13 +1162,7 @@ private val CAP_OUTPUT = listOf(
     64000 to "64K", 128000 to "128K", 256000 to "256K",
 )
 
-private fun rateText(entry: ModelCatalog.Entry?): String? {
-    if (entry == null) return null
-    if (entry.isFree) return "免费"
-    val c = entry.credits
-    if (c.isEmpty()) return null
-    return if (c == "x0" || c == "x0.0" || c == "x0.00") "免费" else c
-}
+
 
 /**
  * 成员级编辑的统一出口，返回是否落盘成功；组不存在或写盘失败返回 false，
@@ -1157,6 +1185,7 @@ private fun saveMembers(
  * @return (成功: (渠道名, 模型表)?, 失败: (渠道名, 原因)?) —— 二者必有一个非 null
  */
 private suspend fun loadOneChannel(
+    ctx: android.content.Context,
     provider: String,
     list: List<com.ribbon.gateway.store.Account>,
     store: com.ribbon.gateway.store.AccountStore,
@@ -1173,69 +1202,51 @@ private suspend fun loadOneChannel(
             if (ch == null) {
                 fail = "未注册该渠道"
             } else {
-                val fresh = ModelCatalog.isFresh(provider)
-                val cached = if (fresh) ModelCatalog.entriesOf(provider) else emptyMap()
-                if (cached.isNotEmpty()) {
-                    models.putAll(cached)
-                    
-                } else {
-                    var fetched: List<String> = emptyList()
-                    var lastErr: String? = null
-                    var anySucceeded = false
-                    val catalogTicket = ModelCatalog.beginFetch(provider)
-                    for (a in list) {
-                        // 凭据不可用或已标失效的号在发请求前跳过，避免无关失败污染 lastErr
-                        if (a.authInvalid || !store.isCredentialUsable(a)) continue
-                        val r = runCatching {
-                            store.fetchAndCacheModels(a, catalogTicket)
-                        }
-                        if (r.isSuccess) {
-                            anySucceeded = true
-                            val got = r.getOrNull().orEmpty()
-                            if (got.isNotEmpty()) {
-                                fetched = got
-                                break
+                var lastErr: String? = null
+                var anySucceeded = false
+                // 目录为空或已过期时向上游拉一次；拉完统一读目录，不在这里自己拼名字
+                if (!ModelCatalog.isFresh(provider) || ModelCatalog.entriesOf(provider).isEmpty()) {
+                    // 网络拉取设上限：某个号卡在读超时也不能拖住整个弹窗，
+                    // 到点就用本地已缓存的模型继续显示。
+                    withTimeoutOrNull(MODEL_FETCH_TIMEOUT_MS) {
+                        for (a in list) {
+                            // 凭据不可用或已标失效的号在发请求前跳过，避免无关失败污染 lastErr
+                            if (a.authInvalid || !store.isCredentialUsable(a)) continue
+                            val r = runCatching {
+                                store.fetchAndCacheModels(a)
                             }
-                        } else {
-                            lastErr = r.exceptionOrNull()?.let {
-                                it.message ?: it.javaClass.simpleName
-                            }
-                        }
-                    }
-                    if (fetched.isNotEmpty()) {
-                        // 新接口 fetchModels 直接给模型 id 列表（元数据由 ModelCatalog 拉取时补），
-                        // 这里只需把 id 铺进本地展示用的 models 表。
-                        ModelCatalog.putIds(catalogTicket, fetched)
-                        for (id in fetched) {
-                            if (id.isNotEmpty()) {
-                                models[id] = ModelCatalog.Entry(
-                                    name = ModelCatalog.prettyName(id))
-                            }
-                        }
-                        if (models.isNotEmpty()) {
-                            
-                        }
-                    } else {
-                        val stale = ModelCatalog.entriesOf(provider)
-                        if (stale.isNotEmpty()) {
-                            models.putAll(stale)
-                        } else {
-                            list.forEach { a ->
-                                a.knownModels?.forEach { mid ->
-                                    models.putIfAbsent(
-                                        mid,
-                                        ModelCatalog.Entry(mid, "", false),
-                                    )
+                            if (r.isSuccess) {
+                                anySucceeded = true
+                                if (r.getOrNull().orEmpty().isNotEmpty()) break
+                            } else {
+                                lastErr = r.exceptionOrNull()?.let {
+                                    it.message ?: it.javaClass.simpleName
                                 }
                             }
                         }
-                        if (models.isEmpty()) {
-                            fail = when {
-                                lastErr != null -> lastErr
-                                anySucceeded -> "上游没有返回任何模型"
-                                else -> "所有账号都没拉到模型"
-                            }
+                    }
+                }
+                // 与模型页同一份真源：渠道并集；下线标记的模型与模型页一样不列
+                ModelCatalog.entriesOf(provider).forEach { (id, e) ->
+                    if (!ModelPrefs.isModelGone(ctx, "$provider/$id")) models[id] = e
+                }
+                // 各账号 knownModels 并入，避免少列上游实际存在的模型
+                list.forEach { a ->
+                    a.knownModels.forEach { mid ->
+                        if (mid.isNotEmpty() && !ModelPrefs.isModelGone(ctx, "$provider/$mid")) {
+                            models.putIfAbsent(
+                                mid,
+                                ModelCatalog.entryOf(provider, mid)
+                                    ?: ModelCatalog.Entry(ModelCatalog.prettyName(mid)),
+                            )
                         }
+                    }
+                }
+                if (models.isEmpty()) {
+                    fail = when {
+                        lastErr != null -> lastErr
+                        anySucceeded -> "上游没有返回任何模型"
+                        else -> "所有账号都没拉到模型"
                     }
                 }
             }

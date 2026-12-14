@@ -111,7 +111,7 @@ internal fun toneColor(tone: ChTone): Color = when (tone) {
     ChTone.OK -> WbTheme.colors.ok
     ChTone.WARN -> WbTheme.colors.warn
     ChTone.BAD -> WbTheme.colors.bad
-    ChTone.ACCENT -> WbTheme.colors.accent
+    ChTone.ACCENT -> WbTheme.colors.textPrimary
     ChTone.NEUTRAL -> WbTheme.colors.textSecondary
 }
 
@@ -144,12 +144,14 @@ internal fun ChCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     padding: Dp = WbTheme.dimens.cardPadding,
+    sampleBackdrop: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     com.ribbon.gateway.ui.core.components.WbCard(
         modifier = modifier,
         onClick = onClick,
         contentPadding = padding,
+        sampleBackdrop = sampleBackdrop,
         content = content,
     )
 }
@@ -392,24 +394,17 @@ internal fun ChRow(
                 color = if (danger) WbTheme.colors.bad else WbTheme.colors.textPrimary,
                 maxLines = 2,
             )
-            if (!subtitle.isNullOrEmpty()) {
-                Spacer(Modifier.height(WbTheme.dimens.xxs))
-                ChText(
-                    text = subtitle,
-                    style = WbTheme.type.caption,
-                    color = WbTheme.colors.textTertiary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            // 副标题统一不显示，行内只保留标题与右侧信息
         }
         if (value != null) {
             ChText(
                 text = value,
-                modifier = Modifier.padding(start = WbTheme.dimens.sm),
+                // 与标题平分剩余宽度，过长时省略，不把标题挤没
+                modifier = Modifier.weight(1f, fill = false).padding(start = WbTheme.dimens.sm),
                 style = WbTheme.type.label,
                 color = WbTheme.colors.textSecondary,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (trailing != null) {
@@ -508,10 +503,11 @@ internal fun rememberNow(intervalMs: Long = 15_000L, active: Boolean = true): Lo
         intervalMs,
         active,
     ) {
-        if (active) value = System.currentTimeMillis()
-        while (true) {
+        if (!active) return@produceState
+        value = System.currentTimeMillis()
+        while (active) {
             delay(intervalMs)
-            if (active) value = System.currentTimeMillis()
+            value = System.currentTimeMillis()
         }
     }
     return now
@@ -651,8 +647,6 @@ internal fun chErrorText(t: Throwable, action: String): String {
     return action + "：" + why + "，请检查网络后重试"
 }
 
-internal fun chMaskToken(t: String): String =    if (t.length <= 8) t.take(2) + "…" else t.take(4) + "…" + t.takeLast(4)
-
 internal fun chHits(acc: Account): Int =
     runCatching { com.ribbon.gateway.GatewayService.accountHits[acc.uid] ?: 0 }.getOrDefault(0)
 
@@ -681,7 +675,7 @@ internal fun rememberImportLauncher(
     return rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         chToast(context, "正在解析")
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             val r = runCatching {
                 com.ribbon.gateway.data.AccountTransfer.import(context, store, uri)
             }.getOrElse { e ->
@@ -711,7 +705,7 @@ internal fun rememberExportLauncher(
     return rememberLauncherForActivityResult(CreateZipDocumentContract()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         chToast(context, "正在导出")
-        scopeCtx.launch {
+        scopeCtx.launch(Dispatchers.IO) {
             val n = runCatching {
                 val chosen = latestScope()
                 val includeDisabled = chosen == ExportScope.ALL

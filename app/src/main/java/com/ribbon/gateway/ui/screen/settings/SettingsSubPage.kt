@@ -31,10 +31,12 @@ internal fun StSubScaffold(
     onBack: (() -> Unit)?,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val scrollState = rememberScrollState()
+    com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = scrollState.isScrollInProgress) {
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = WbTheme.dimens.pageMargin),
     ) {
         if (onBack != null) {
@@ -56,6 +58,7 @@ internal fun StSubScaffold(
         content()
 
         Spacer(Modifier.height(StSpace.bottomInset))
+    }
     }
 }
 
@@ -81,7 +84,7 @@ private fun StBackRow(onBack: () -> Unit) {
             Text(
                 text = "‹",
                 style = WbTheme.type.heading,
-                color = WbTheme.colors.accent,
+                color = WbTheme.colors.textPrimary,
                 fontWeight = FontWeight.SemiBold,
             )
         }
@@ -89,7 +92,7 @@ private fun StBackRow(onBack: () -> Unit) {
             text = "设置",
             modifier = Modifier.padding(start = StSpace.xs),
             style = WbTheme.type.label,
-            color = WbTheme.colors.accent,
+            color = WbTheme.colors.textPrimary,
         )
     }
 }

@@ -14,7 +14,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
-import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
@@ -34,16 +33,17 @@ fun GlassSurface(
     val colors = com.ribbon.gateway.ui.core.WbTheme.colors
     val fill = tint ?: colors.cardTranslucent
     val edge = colors.cardSpecular
+    // 是否执行折射只看滚动状态，绝不切换可组合结构，避免切页或停滚动时整树重建。
+    val refractEnabled = com.ribbon.gateway.ui.core.LocalGlassEffectsEnabled.current
     if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         Box(
             modifier.drawBackdrop(
                 backdrop = backdrop,
                 shape = { shape },
                 effects = {
-                    if (size.width.isFinite() && size.height.isFinite() &&
+                    if (refractEnabled && size.width.isFinite() && size.height.isFinite() &&
                         size.width > 0f && size.height > 0f) {
                         vibrancy()
-                        blur(9.dp.toPx())
                         runCatching { lens(refract.toPx() * 0.55f, refract.toPx() * 0.42f) }
                     }
                 },

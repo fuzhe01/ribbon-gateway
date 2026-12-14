@@ -17,6 +17,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.Alignment
@@ -73,6 +74,14 @@ private val LensStretchSpeed = 600.dp
 private val LensArriveDistance = 4.dp
 private val LensArriveSpeed = 60.dp
 private val LensDragSlop = 7.dp
+
+private data class NavMotorInput(
+    val pageOffset: Float,
+    val pressedIndex: Int?,
+    val dragPosition: Float?,
+    val live: Boolean,
+    val pressing: Boolean,
+)
 
 private class NavLensMotor {
     var posValue by mutableFloatStateOf(0f)
@@ -281,14 +290,14 @@ fun GlassBottomBar(
 
             launch {
                 snapshotFlow {
-                    listOf(
-                        pageOffset(),
-                        pressedIdx.value?.toFloat() ?: -1f,
-                        dragPos.value ?: -1f,
-                        if (live()) 1f else 0f,
-                        if (pressing.value) 1f else 0f,
+                    NavMotorInput(
+                        pageOffset = pageOffset(),
+                        pressedIndex = pressedIdx.value,
+                        dragPosition = dragPos.value,
+                        live = live(),
+                        pressing = pressing.value,
                     )
-                }.collect { motor.wake.trySend(Unit) }
+                }.distinctUntilChanged().collect { motor.wake.trySend(Unit) }
             }
 
             var last = 0L
@@ -321,10 +330,11 @@ fun GlassBottomBar(
                 .drawBackdrop(
                     backdrop = pageBackdrop,
                     shape = { barShape },
+                    // 滑动中降低折射成本，静止后恢复完整观感
                     effects = {
                         vibrancy()
                         blur(blurPx)
-                        runCatching { lens(lensHeightPx, lensAmountPx) }
+                        if (!live()) runCatching { lens(lensHeightPx, lensAmountPx) }
                     },
                     highlight = { Highlight(alpha = if (isDark) 1f else 1f) },
                     shadow = { if (isDark) Shadow() else Shadow(alpha = 0.20f) },
@@ -353,11 +363,12 @@ fun GlassBottomBar(
                     .drawBackdrop(
                         backdrop = pageBackdrop,
                         shape = { indicatorShape },
+                        // 指示器尺寸每帧变化，无法复用上一帧采样；滑动中只保留单次模糊。
                         effects = {
                             val rise = motor.liftValue.coerceIn(0f, LensRiseCeiling)
                             vibrancy()
                             blur(8.dp.toPx() * 1.35f)
-                            runCatching {
+                            if (!live()) runCatching {
                                 lens(lensHeightPx * 0.67f, lensAmountPx * 0.5f * (1f + rise))
                             }
                         },
@@ -421,7 +432,8 @@ fun GlassBottomBar(
                                         pressedIdx.value = i
                                     }
                                 }
-                                onTap(targetIdx)
+                                // 点击已由各个 tab 的 selectable onClick 触发，这里只处理拖动
+                                if (dragging) onTap(targetIdx)
                             } finally {
                                 pressing.value = false
                                 dragPos.value = null
@@ -436,7 +448,8 @@ fun GlassBottomBar(
                 items.forEachIndexed { i, (icon, label) ->
                     val selected = i == (pressedNow ?: selectedIndex)
                     val tint by animateColorAsState(
-                        targetValue = if (selected) accent else inactiveTint,
+                        targetValue = if (selected) com.ribbon.gateway.ui.core.WbTheme.colors.textPrimary
+                        else inactiveTint,
                         animationSpec = tween(200), label = "tint$i",
                     )
                     val scale by animateFloatAsState(

@@ -25,7 +25,10 @@ import com.ribbon.gateway.net.executeCancellable
 import com.ribbon.gateway.net.readTextCancellable
 import com.ribbon.gateway.store.Account
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Headers.Companion.toHeaders
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -689,7 +692,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             if (before.optBoolean("hasIssued", false)) {
                 return@withContext CheckinResult.AlreadyClaimed
             }
-            val beforePoints = numOf(before, "totalPoints") ?: 0.0
+            val beforePoints = numOf(before, "totalPoints")
 
             webPost(account, WEB + EP_CHECKIN_CLAIM, JSONObject(), ChannelErrors.CHECKIN)
                 ?: return@withContext CheckinResult.Failed(
@@ -703,7 +706,7 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             }
             val afterPoints = numOf(after, "totalPoints") ?: beforePoints
             CheckinResult.Claimed(
-                credit = (afterPoints - beforePoints).coerceAtLeast(0.0),
+                credit = if (beforePoints != null && afterPoints != null) (afterPoints - beforePoints).coerceAtLeast(0.0) else 0.0,
                 unit = "积分",
             )
         }
@@ -873,8 +876,9 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         val sourceProgress: Map<String, TaskProgress> = emptyMap(),
     ) {
         /** 可自动上报：未完成且在白名单里。 */
+        /** 可上报：未完成。成长计划是纯上报，无任务类型限制。 */
         val automatable: Boolean
-            get() = done < repeat && taskType in AUTOMATABLE_TYPES
+            get() = done < repeat
 
         /** 上报用进度最高的终端，同进度优先 web。 */
         val reportSource: String
@@ -884,14 +888,6 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             )?.key ?: sources.firstOrNull() ?: "web"
 
         companion object {
-            /** 可自动上报的任务类型白名单。 */
-            val AUTOMATABLE_TYPES = setOf(
-                "QUERY_INPUT", "USE_SKILL", "CREATE_SCHEDULED_TASK",
-                "FIRST_CREATE_SCHEDULED_TASK", "CODE_MODE",
-                "MEDIA_SUITE_CREATION", "SUITE",
-                "PC_PUSH", "MOBILE_PUSH",
-            )
-
             /** 查询任务时遍历的终端。 */
             val DEVICES = listOf("web", "pc", "android", "ios")
         }
@@ -910,79 +906,114 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
     var lastTaskError: String = ""
         private set
 
+    /** 任务查询缓存：25 秒内复用；写操作成功后定点更新对应账号。 */
+    private data class TaskCacheEntry(val fetchedAtMs: Long, val tasks: List<ActivityTask>)
+
+    private val taskCache = java.util.concurrent.ConcurrentHashMap<String, TaskCacheEntry>()
+
+    private const val TASK_CACHE_TTL_MS = 25_000L
+
+    /** 一轮 4 端并行查询的总超时。 */
+    private const val TASKS_FETCH_TIMEOUT_MS = 30_000L
+
+    /** 强制失效某账号任务缓存，下次查询直打上游。 */
+    fun invalidateTaskCache(uid: String) {
+        taskCache.remove(uid)
+    }
+
     /**
      * 拉取成长计划任务。
      *
-     * 遍历 web / pc / android / ios，按 task_id 合并。
+     * web / pc / android / ios 并行请求，按 task_id 合并；命中短缓存直接返回。
      */
     suspend fun fetchActivityTasks(account: Account): List<ActivityTask>? =
         withContext(Dispatchers.IO) {
+            val cached = taskCache[account.uid]
+            if (cached != null && TimeSource.millis() - cached.fetchedAtMs < TASK_CACHE_TTL_MS) {
+                return@withContext cached.tasks
+            }
             val merged = LinkedHashMap<Int, ActivityTask>()
             var succeeded = 0
             val errors = mutableListOf<String>()
-            for (dev in ActivityTask.DEVICES) {
-                val url = WEB + EP_TASKS + "?device=" + dev
-                val r = activityCall(account, url, null)
-                if (r == null) {
-                    errors.add(dev + ": " + lastTaskError)
-                    continue
-                }
-                succeeded++
-                val groups = r.optJSONArray("groups") ?: continue
-                for (i in 0 until groups.length()) {
-                    val g = groups.optJSONObject(i) ?: continue
-                    val gname = g.optString("group_name")
-                    val gcode = g.optString("group_code")
-                    val tasks = g.optJSONArray("tasks") ?: continue
-                    for (j in 0 until tasks.length()) {
-                        val t = tasks.optJSONObject(j) ?: continue
-                        val tid = t.optInt("task_id", 0)
-                        if (tid == 0) continue
-                        val done = t.optInt("completed_count", 0)
-                        val repeat = t.optInt("repeat_count", 1)
-                        val progress = TaskProgress(done, repeat)
-                        val old = merged[tid]
-                        if (old == null) {
-                            merged[tid] = ActivityTask(
-                                taskId = tid,
-                                title = t.optString("title"),
-                                subTitle = t.optString("sub_title"),
-                                groupName = gname.ifEmpty { gcode },
-                                groupCode = gcode,
-                                taskType = t.optString("task_type"),
-                                rewardPoints = t.optInt("reward_points", 0),
-                                rewardDraws = t.optInt("reward_count", 0),
-                                done = done,
-                                repeat = repeat,
-                                sources = setOf(dev),
-                                sourceProgress = mapOf(dev to progress),
-                            )
-                        } else {
-                            val best = if (done > old.done) {
-                                old.copy(done = done, repeat = repeat)
-                            } else {
-                                old
-                            }
-                            merged[tid] = best.copy(
-                                rewardPoints = maxOf(old.rewardPoints, t.optInt("reward_points", 0)),
-                                rewardDraws = maxOf(old.rewardDraws, t.optInt("reward_count", 0)),
-                                sources = old.sources + dev,
-                                sourceProgress = old.sourceProgress + (dev to progress),
-                            )
+            // 4 端并行，各自独立错误隔离；总超时取消协程（异常向上传播，不伪装成功）
+            kotlinx.coroutines.withTimeout(TASKS_FETCH_TIMEOUT_MS) {
+                val results = kotlinx.coroutines.coroutineScope {
+                    ActivityTask.DEVICES.map { dev ->
+                        this.async {
+                            dev to activityCall(account, WEB + EP_TASKS + "?device=" + dev, null)
                         }
+                    }.let { kotlinx.coroutines.awaitAll(*it.toTypedArray()) }
+                }
+                // 按固定 device 顺序合并，无并发 map 竞态
+                for ((dev, r) in results) {
+                    if (r == null) {
+                        errors.add(dev + ": " + lastTaskError)
+                        continue
                     }
+                    succeeded++
+                    mergeDeviceTasks(merged, dev, r)
                 }
             }
             lastTaskError = if (succeeded == 0) errors.joinToString("；") else ""
-            if (succeeded == 0) null else merged.values.toList()
+            if (succeeded == 0) return@withContext null
+            val tasks = merged.values.toList()
+            taskCache[account.uid] = TaskCacheEntry(TimeSource.millis(), tasks)
+            tasks
         }
 
-    /** 上报一个任务，并回查进度确认真的增加。 */
+    /** 把单端响应的 groups/tasks 合并进总表。 */
+    private fun mergeDeviceTasks(merged: LinkedHashMap<Int, ActivityTask>, dev: String, r: JSONObject) {
+        val groups = r.optJSONArray("groups") ?: return
+        for (i in 0 until groups.length()) {
+            val g = groups.optJSONObject(i) ?: continue
+            val gname = g.optString("group_name")
+            val gcode = g.optString("group_code")
+            val tasks = g.optJSONArray("tasks") ?: continue
+            for (j in 0 until tasks.length()) {
+                val t = tasks.optJSONObject(j) ?: continue
+                val tid = t.optInt("task_id", 0)
+                if (tid == 0) continue
+                val done = t.optInt("completed_count", 0)
+                val repeat = t.optInt("repeat_count", 1)
+                val progress = TaskProgress(done, repeat)
+                val old = merged[tid]
+                if (old == null) {
+                    merged[tid] = ActivityTask(
+                        taskId = tid,
+                        title = t.optString("title"),
+                        subTitle = t.optString("sub_title"),
+                        groupName = gname.ifEmpty { gcode },
+                        groupCode = gcode,
+                        taskType = t.optString("task_type"),
+                        rewardPoints = t.optInt("reward_points", 0),
+                        rewardDraws = t.optInt("reward_count", 0),
+                        done = done,
+                        repeat = repeat,
+                        sources = setOf(dev),
+                        sourceProgress = mapOf(dev to progress),
+                    )
+                } else {
+                    val best = if (done > old.done) {
+                        old.copy(done = done, repeat = repeat)
+                    } else {
+                        old
+                    }
+                    merged[tid] = best.copy(
+                        rewardPoints = maxOf(old.rewardPoints, t.optInt("reward_points", 0)),
+                        rewardDraws = maxOf(old.rewardDraws, t.optInt("reward_count", 0)),
+                        sources = old.sources + dev,
+                        sourceProgress = old.sourceProgress + (dev to progress),
+                    )
+                }
+            }
+        }
+    }
+
+    /** 上报一个任务：上游业务成功即完成，进度定点 +1（上限 repeat）。 */
     suspend fun completeTask(account: Account, task: ActivityTask): TaskCompletion =
         withContext(Dispatchers.IO) {
             if (!task.automatable) {
-                val why = if (task.done >= task.repeat) "任务已完成" else "该任务类型不在自动白名单"
-                return@withContext TaskCompletion(task.taskId, false, false, why)
+                return@withContext TaskCompletion(task.taskId, false, false, "任务已完成")
             }
             // 写操作前预检活动状态：未开放/未开始/已结束都不上报
             activityInactiveReason(account)?.let { why ->
@@ -1000,20 +1031,22 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
                     task.taskId, true, false, "上游风控拦下了这次上报：" + blocked,
                 )
             }
-            val current = fetchActivityTasks(account)
-                ?.firstOrNull { it.taskId == task.taskId }
-                ?: return@withContext TaskCompletion(
-                    task.taskId, true, false, "上报已接受，但回查未找到该任务",
-                )
-            if (current.done <= task.done || current.done > current.repeat) {
-                return@withContext TaskCompletion(
-                    task.taskId, true, false,
-                    "上报已接受，但进度未从 " + task.done + " 增加（当前 " +
-                        current.done + "/" + current.repeat + "）",
-                )
+            // 上游业务成功即完成；进度按定义 +1 更新缓存，不二次回查
+            taskCache.computeIfPresent(account.uid) { _, entry ->
+                entry.copy(tasks = entry.tasks.map { t ->
+                    if (t.taskId == task.taskId) t.copy(done = minOf(t.repeat, t.done + 1)) else t
+                })
             }
-            TaskCompletion(task.taskId, true, true)
+            TaskCompletion(task.taskId, true, true, rewardHint(task))
         }
+
+    /** 上报完成提示：只说任务定义里的奖励，不编造实际中奖。 */
+    private fun rewardHint(task: ActivityTask): String {
+        val parts = mutableListOf<String>()
+        if (task.rewardPoints > 0) parts.add(task.rewardPoints.toString() + " 积分")
+        if (task.rewardDraws > 0) parts.add(task.rewardDraws.toString() + " 次抽奖")
+        return if (parts.isEmpty()) "上报完成" else "上报完成 · 奖励 " + parts.joinToString(" + ")
+    }
 
     /** 活动不可写的原因；可写或状态取不到时返回 null（不拦）。 */
     private fun activityInactiveReason(account: Account): String? {
@@ -1095,4 +1128,129 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
             null
         }
     }
+
+    // ── 抽奖 ────────────────────────────────────────────────────────
+
+    /** 单次抽奖奖品。prizeValue 是积分/权益数量，上游未给时为 -1。 */
+    data class LotteryResult(
+        val prizeName: String,
+        val prizeType: String,
+        val prizeValue: Int,
+        val remaining: Int,
+    )
+
+    /** 抽奖单抽结果。 */
+    sealed class LotteryOutcome {
+        /** 抽中。 */
+        data class Won(val prize: LotteryResult) : LotteryOutcome()
+
+        /** 剩余次数已用完。 */
+        data class Exhausted(val remaining: Int) : LotteryOutcome()
+
+        /** 上游风控拦下或活动不可写。 */
+        data class Blocked(val reason: String) : LotteryOutcome()
+
+        /** 请求失败或响应不合预期。 */
+        data class Failed(val reason: String) : LotteryOutcome()
+    }
+
+    /** 批量抽奖结果：won 保留每次真实奖品，失败即停不伪装。 */
+    data class LotteryBatch(
+        val won: List<LotteryResult>,
+        val remaining: Int,
+        val message: String = "",
+    )
+
+    private const val EP_DRAW = "/api/dumate/activity/growth-plan/draw"
+
+    private const val EP_DRAW_STATUS = "/api/dumate/activity/growth-plan/draw/status"
+
+    /** 批量抽奖单次上限与间隔。 */
+    private const val DRAW_MAX_PER_BATCH = 20
+
+    private const val DRAW_INTERVAL_MS = 1200L
+
+    /** 每账号抽奖互斥锁：同号并发只发一次抽奖请求序列。 */
+    private val drawLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    /** 查剩余抽奖次数；取不到返回 -1。 */
+    suspend fun drawRemaining(account: Account): Int = withContext(Dispatchers.IO) {
+        val r = activityCall(account, WEB + EP_DRAW_STATUS + "?source=web", null)
+        if (r == null || !r.has("remaining_draws")) return@withContext -1
+        r.optInt("remaining_draws", -1)
+    }
+
+    /** 单抽一次；次数、奖品、剩余全部来自上游响应。 */
+    suspend fun drawLottery(account: Account): LotteryOutcome = withContext(Dispatchers.IO) {
+        val lock = drawLocks.computeIfAbsent(account.uid) { kotlinx.coroutines.sync.Mutex() }
+        lock.withLock { drawLotteryLocked(account) }
+    }
+
+    /** 抽奖本体；调用方已持有该账号互斥锁。 */
+    private fun drawLotteryLocked(account: Account): LotteryOutcome {
+        activityInactiveReason(account)?.let { return LotteryOutcome.Blocked(it) }
+        val resp = activityCall(account, WEB + EP_DRAW, JSONObject()
+            .put("source", "web")
+            .put("x-bce-request-id", java.util.UUID.randomUUID().toString()))
+            ?: return LotteryOutcome.Failed(lastTaskError.ifEmpty { "抽奖请求失败" })
+        riskBlocked(resp)?.let { return LotteryOutcome.Blocked("上游风控拦下了这次抽奖：" + it) }
+        if (!resp.has("remaining_draws")) {
+            return LotteryOutcome.Failed("抽奖响应缺少 remaining_draws：" + resp.toString().take(150))
+        }
+        val remaining = resp.optInt("remaining_draws", -1)
+        val prizeName = resp.optString("prize_name")
+        if (prizeName.isEmpty()) {
+            return LotteryOutcome.Failed("抽奖响应缺少 prize_name：" + resp.toString().take(150))
+        }
+        val prize = LotteryResult(
+            prizeName = prizeName,
+            prizeType = resp.optString("prize_type"),
+            prizeValue = if (resp.isNull("prize_value")) -1 else resp.optInt("prize_value", -1),
+            remaining = remaining,
+        )
+        // 任务奖励随抽奖消耗变化，清掉该账号任务缓存
+        taskCache.remove(account.uid)
+        return LotteryOutcome.Won(prize)
+    }
+
+    /**
+     * 批量抽奖：剩余次数来自 draw/status 上游值，抽到用完或失败即停；
+     * 任一次失败时已中的奖品如实返回，message 带原因。
+     */
+    suspend fun drawLotteryAll(account: Account, max: Int = DRAW_MAX_PER_BATCH): LotteryBatch =
+        withContext(Dispatchers.IO) {
+            val lock = drawLocks.computeIfAbsent(account.uid) { kotlinx.coroutines.sync.Mutex() }
+            lock.withLock {
+                val left0 = drawRemaining(account)
+                if (left0 < 0) {
+                    return@withLock LotteryBatch(emptyList(), -1, "查询剩余次数失败：" + lastTaskError)
+                }
+                if (left0 == 0) return@withLock LotteryBatch(emptyList(), 0, "抽奖次数已用完")
+                val won = mutableListOf<LotteryResult>()
+                var left = left0
+                var message = ""
+                while (left > 0 && won.size < max) {
+                    when (val r = drawLotteryLocked(account)) {
+                        is LotteryOutcome.Won -> {
+                            won.add(r.prize)
+                            left = r.prize.remaining
+                        }
+                        is LotteryOutcome.Exhausted -> {
+                            left = 0
+                            message = "抽奖次数已用完"
+                        }
+                        is LotteryOutcome.Blocked -> {
+                            message = r.reason
+                            return@withLock LotteryBatch(won.toList(), left, message)
+                        }
+                        is LotteryOutcome.Failed -> {
+                            message = r.reason
+                            return@withLock LotteryBatch(won.toList(), left, message)
+                        }
+                    }
+                    if (left > 0 && won.size < max) delay(DRAW_INTERVAL_MS)
+                }
+                LotteryBatch(won.toList(), left, message)
+            }
+        }
 }

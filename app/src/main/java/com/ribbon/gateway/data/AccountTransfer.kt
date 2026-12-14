@@ -25,12 +25,68 @@ object AccountTransfer {
     /** 同一 SAF URI 的导入/导出在进程内互斥，避免读写交叉。 */
     private val uriLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
 
-    /** 最近一次导出失败的原因，供界面显示具体问题。 */
-    @Volatile
-    var lastExportError: String = ""
-
     private fun uriLock(uri: Uri): Any =
         uriLocks.computeIfAbsent(uri.toString()) { Any() }
+
+    /** 最近一次导出的真实失败原因（异常类型 + 消息）；成功或尚未导出为空串。 */
+    @Volatile
+    var lastExportError: String = ""
+        private set
+
+    /** 打开目标写入流：优先 rwt 截断，provider 不支持时回退标准 w。 */
+    private fun openWriteStream(ctx: Context, uri: Uri): java.io.OutputStream {
+        val first = runCatching { ctx.contentResolver.openOutputStream(uri, "rwt") }
+        val stream = first.getOrNull()
+            ?: runCatching { ctx.contentResolver.openOutputStream(uri, "w") }.getOrNull()
+        return stream
+            ?: throw first.exceptionOrNull()
+                ?: java.io.IOException("无法打开导出输出流")
+    }
+
+    /** 读取 SAF 目标当前长度；provider 不报 statSize 时重读内容计数。 */
+    private fun targetLength(ctx: Context, uri: Uri): Long {
+        val statSize = runCatching {
+            ctx.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } ?: -1L
+        }.getOrDefault(-1L)
+        if (statSize >= 0L) return statSize
+        val input = ctx.contentResolver.openInputStream(uri)
+            ?: throw java.io.IOException("无法打开导出长度校验流")
+        return input.use { source ->
+            val buffer = ByteArray(8192)
+            var total = 0L
+            while (true) {
+                val count = source.read(buffer)
+                if (count < 0) break
+                total += count
+            }
+            total
+        }
+    }
+
+    /** 覆盖写入并校验长度；w 回退留下旧尾部时再用 rwt 重写一次。 */
+    private fun writeVerified(ctx: Context, uri: Uri, sourceFile: java.io.File) {
+        val expected = sourceFile.length()
+        openWriteStream(ctx, uri).use { output ->
+            sourceFile.inputStream().use { it.copyTo(output) }
+            output.flush()
+        }
+        if (targetLength(ctx, uri) == expected) return
+
+        val retry = runCatching {
+            val output = ctx.contentResolver.openOutputStream(uri, "rwt")
+                ?: throw java.io.IOException("无法以截断模式重写给定文件")
+            output.use { stream ->
+                sourceFile.inputStream().use { it.copyTo(stream) }
+                stream.flush()
+            }
+            targetLength(ctx, uri)
+        }.getOrElse { error ->
+            throw java.io.IOException("导出长度校验失败，截断重写未完成", error)
+        }
+        if (retry != expected) {
+            throw java.io.IOException("导出长度校验失败：目标 $retry 字节，应为 $expected 字节")
+        }
+    }
 
     /** 导入结果。 */
     data class ImportResult(
@@ -40,6 +96,8 @@ object AccountTransfer {
         val failed: Int,
         val channels: Map<String, Int> = emptyMap(),
         val error: String = "",
+        /** 包里凭据不比现有账号新的条数：跳过不覆盖。 */
+        val skipped: Int = 0,
     )
 
     /** 限长读入整个流，超过上限抛 IOException。 */
@@ -162,10 +220,8 @@ object AccountTransfer {
             return ImportResult(0, 0, 0, 0, emptyMap(), "文件里没有账号条目")
         }
 
-        var added = 0
-        var updated = 0
         var failed = 0
-        val channels = mutableMapOf<String, Int>()
+        val pending = LinkedHashMap<String, Account>()
 
         // 拿 pool 做实际写入。AccountStore 只是 UI 兼容层，真正落盘在 AccountPool。
         val app = ctx.applicationContext as? com.ribbon.gateway.RibbonApp
@@ -179,43 +235,44 @@ object AccountTransfer {
                 failed++
                 continue
             }
-            // 坏票（含控制字符）不入池
             val at = cleanImportToken(parsed.accessToken)
             val rt = cleanImportToken(parsed.refreshToken)
-            if (at == null || rt == null) {
+            if (at == null || rt == null || (at.isEmpty() && rt.isEmpty())) {
                 failed++
                 continue
             }
             val acc = parsed.copy(accessToken = at, refreshToken = rt)
-            // 旧版 CodeArts 用 STS AK 前 16 位当 uid，同一个华为云账号每次换票都换一个，
-            // 导入时按新规则（IAM 用户名）重算，把历史重复号收敛到同一条。
+            // 按渠道规则重算 uid：旧规则生成的重复号在导入时收敛到同一条
             val canonical = canonicalUidOf(acc)
-            val existing = pool.get(acc.provider, canonical)
-                ?: if (canonical != acc.uid) pool.get(acc.provider, acc.uid) else null
-            if (existing != null) {
-                // 只在池内最新记录上合并凭据字段；本机开关、优先级与运行态全部保留
-                val merged = pool.update(acc.provider, existing.uid) { cur ->
-                    cur.copy(
-                        uid = canonical,
-                        nickname = acc.nickname.ifEmpty { cur.nickname },
-                        accessToken = acc.accessToken,
-                        refreshToken = acc.refreshToken,
-                        expiresAtMs = acc.expiresAtMs,
-                        issuedAtMs = acc.issuedAtMs,
-                        refreshExpiresAtMs = acc.refreshExpiresAtMs,
-                        enterpriseId = acc.enterpriseId.ifEmpty { cur.enterpriseId },
-                        // 本机备注优先：用户改过的名字不被包里的旧值顶掉
-                        label = cur.label.ifEmpty { acc.label },
-                        alias = cur.alias.ifEmpty { acc.alias },
-                        extra = if (acc.extra.length() > 0) acc.extra else cur.extra,
-                    )
-                }
-                if (merged != null) updated++ else failed++
-            } else {
-                pool.put(acc.copy(uid = canonical))
-                added++
+            pending[acc.provider + "/" + canonical] = acc.copy(uid = canonical)
+        }
+        // 不可续期的凭据不顶掉可续期的；都能续期或都不能续期时按签发时间取新
+        val writable = pending.values.filter { acc ->
+            val cur = pool.get(acc.provider, acc.uid) ?: return@filter true
+            val curRenewable = cur.refreshToken.isNotEmpty()
+            val accRenewable = acc.refreshToken.isNotEmpty()
+            when {
+                curRenewable && !accRenewable -> false
+                !curRenewable && accRenewable -> true
+                acc.issuedAtMs != cur.issuedAtMs -> acc.issuedAtMs > cur.issuedAtMs
+                else -> acc.expiresAtMs >= cur.expiresAtMs
             }
-            channels[acc.provider] = (channels[acc.provider] ?: 0) + 1
+        }
+        val skipped = pending.size - writable.size
+        val added = writable.count { pool.get(it.provider, it.uid) == null }
+        val updated = writable.size - added
+        val channels = writable.groupingBy { it.provider }.eachCount()
+        pool.putAll(writable) { cur, acc ->
+            cur.copy(
+                nickname = acc.nickname.ifEmpty { cur.nickname },
+                accessToken = acc.accessToken,
+                refreshToken = acc.refreshToken,
+                expiresAtMs = acc.expiresAtMs,
+                issuedAtMs = acc.issuedAtMs,
+                refreshExpiresAtMs = acc.refreshExpiresAtMs,
+                enterpriseId = acc.enterpriseId.ifEmpty { cur.enterpriseId },
+                extra = if (acc.extra.length() > 0) acc.extra else cur.extra,
+            )
         }
 
         // 导入的号统一挂上自动续期调度，并把 knownModels 灌进模型目录供裸名路由。
@@ -235,6 +292,7 @@ object AccountTransfer {
             updated = updated,
             failed = failed,
             channels = channels,
+            skipped = skipped,
         )
         }
     }
@@ -280,6 +338,7 @@ object AccountTransfer {
         includeDisabled: Boolean = false,
     ): Int {
         return synchronized(uriLock(uri)) {
+        lastExportError = ""
         val accounts = store.snapshot().filter { acc ->
             (provider == null || acc.provider == provider) &&
                 (includeDisabled || acc.enabled)
@@ -346,19 +405,14 @@ object AccountTransfer {
             if (staged.length() <= 0L) {
                 throw java.io.IOException("导出打包失败，临时 zip 为空")
             }
-            // 拷入目标；失败时恢复原件，不留半截 zip
+            // 拷入目标并核对长度；失败时恢复原件，不留半截 zip 或旧 ZIP 尾部
             try {
-                ctx.contentResolver.openOutputStream(uri, "rwt")?.use { output ->
-                    staged.inputStream().use { it.copyTo(output) }
-                    // 部分 provider（厂商文件管理器）不做隐式 flush，缓冲没落盘会留 0 字节文件
-                    output.flush()
-                } ?: throw java.io.IOException("无法打开导出输出流")
+                writeVerified(ctx, uri, staged)
             } catch (writeError: Exception) {
                 if (hadOriginal) {
                     val restored = runCatching {
-                        ctx.contentResolver.openOutputStream(uri, "rwt")?.use { output ->
-                            backup.inputStream().use { it.copyTo(output) }
-                        } != null
+                        writeVerified(ctx, uri, backup)
+                        true
                     }.getOrDefault(false)
                     if (!restored) {
                         throw java.io.IOException(
@@ -377,6 +431,7 @@ object AccountTransfer {
                 throw java.io.IOException("导出写入失败" + cleanupText, writeError)
             }
             backup.delete()
+            lastExportError = ""
             // 写完回读一次：provider 静默丢弃写入时这里能立刻发现
             val firstByte = runCatching {
                 ctx.contentResolver.openInputStream(uri)?.use { it.read() } ?: -1
@@ -386,6 +441,8 @@ object AccountTransfer {
             }
             return accounts.size
         } catch (e: Exception) {
+            // 透出真实异常类型与消息，不写凭据内容
+            lastExportError = e.javaClass.simpleName + ": " + (e.message ?: "未知错误")
             RLog.e("Transfer", "导出失败", e)
             lastExportError = e.message.orEmpty()
             return -1

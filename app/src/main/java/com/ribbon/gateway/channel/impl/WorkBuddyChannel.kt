@@ -43,6 +43,8 @@ open class WorkBuddyBase(
     private val base: String,
     private val modelPaths: List<String>,
     private val extraModelIds: List<String> = emptyList(),
+    /** 国际站没有模型清单接口，用实测可用 id 与已知倍率补齐。 */
+    private val modelRates: Map<String, String> = emptyMap(),
     private val requireSystemFirst: Boolean,
     refreshLifespanMs: Long,
     refreshMode: RefreshCapability.RefreshMode,
@@ -319,7 +321,8 @@ open class WorkBuddyBase(
             biz == 11140 -> ErrorKind.PolicyBlocked
             biz == 11128 -> ErrorKind.ClientFingerprint
             biz == 6004 || biz == 14003 -> ErrorKind.ModelRateLimited
-            biz == 11102 -> ErrorKind.ModelGone
+            // 模型存在但当前账号类型无权限：只冷却/剔除该模型，不封禁整号。
+            biz == 11158 || biz == 11102 -> ErrorKind.ModelGone
             biz == 11101 -> ErrorKind.ParamError
             httpCode == 401 -> ErrorKind.AuthInvalid
             httpCode == 403 || httpCode == 429 -> ErrorKind.RateLimited
@@ -473,11 +476,33 @@ open class WorkBuddyBase(
         for (extra in extraModelIds) {
             if (!hiddenModel(extra, null)) ids.add(extra)
         }
-        if (meta.isNotEmpty()) {
-            com.ribbon.gateway.data.ModelCatalog.put(
-                com.ribbon.gateway.data.ModelCatalog.beginFetch(id), meta.values.toList())
+        for ((mid, rate) in modelRates) {
+            if (hiddenModel(mid, null)) continue
+            ids.add(mid)
+            if (rate.isNotEmpty()) {
+                meta.putIfAbsent(mid, JSONObject().put("id", mid)
+                    .put("name", prettyModelName(mid)).put("credits", rate))
+            }
         }
-        ids.toList()
+        // default-model 是国际版唯一自动入口；auto 仅保留为路由别名，不单独展示。
+        if (defaultModel == "default-model") {
+            ids.remove("auto")
+            meta.remove("auto")
+        }
+        // ids 与目录写入集合严格一致：agents / extra ids 也必须有目录项。
+        val rows = ids.map { mid ->
+            meta[mid] ?: JSONObject()
+                .put("id", mid)
+                .put("name", prettyModelName(mid))
+        }
+        if (rows.isNotEmpty()) {
+            com.ribbon.gateway.data.ModelCatalog.put(
+                com.ribbon.gateway.data.ModelCatalog.beginFetch(id), rows)
+        }
+        if (defaultModel == "default-model") {
+            com.ribbon.gateway.data.ModelCatalog.removeAlias(id, "auto")
+        }
+        rows.map { it.optString("id") }
     }
 
     /** 模型接口 GET：code=0 取 data，失败返回 null 并记错误。 */
@@ -519,10 +544,31 @@ open class WorkBuddyBase(
         }
     }
 
+    /** 没有上游显示名时把 id 还原成可读名称。 */
+    private fun prettyModelName(id: String): String {
+        val brands = mapOf("gpt" to "GPT", "glm" to "GLM", "hy4" to "Hy4", "kimi" to "Kimi",
+            "deepseek" to "DeepSeek", "minimax" to "MiniMax", "step" to "Step",
+            "space" to "Space", "auto" to "Auto", "fast" to "Fast", "balanced" to "Balanced")
+        val parts = id.split('-')
+        val sb = StringBuilder()
+        for (p in parts) {
+            val low = p.lowercase()
+            val hit = brands.entries.firstOrNull { low == it.key || low.startsWith(it.key) }
+            val piece = when {
+                hit != null && low == hit.key -> hit.value
+                hit != null -> hit.value + p.substring(hit.key.length)
+                p.contains('.') || p.all { it.isDigit() } -> p
+                else -> p.replaceFirstChar { it.uppercase() }
+            }
+            if (sb.isNotEmpty()) sb.append('-')
+            sb.append(piece)
+        }
+        return sb.toString()
+    }
+
     /** 内部路由名与图像/视频模型不进列表。 */
-    private fun hiddenModel(id: String, m: JSONObject?): Boolean {
-        val low = id.lowercase()
-        if (low in setOf("auto", "default", "deep-model", "nes-gf")) return true
+    private fun hiddenModel(id: String, m: JSONObject?): Boolean {        val low = id.lowercase()
+        if (low in setOf("default", "deep-model", "nes-gf")) return true
         if (listOf("codewise-", "nes-", "completion-").any { low.startsWith(it) }) return true
         if (listOf("image", "video", "seedance").any { low.contains(it) }) return true
         if (m == null) return false
@@ -563,6 +609,7 @@ open class WorkBuddyBase(
             val accounts = inner.optJSONArray("Accounts") ?: return@withContext null
             var total = 0.0
             val packages = mutableListOf<CreditPackage>()
+            var sawRemaining = false
             for (i in 0 until accounts.length()) {
                 val item = accounts.getJSONObject(i)
                 // 包名优先 SubProductName（产品名），回退 PackageName / PackageCode
@@ -588,6 +635,7 @@ open class WorkBuddyBase(
                     !(expiredAt > 0 && TimeSource.millis() >= expiredAt) &&
                     !(deductionEnd > 0 && TimeSource.millis() >= deductionEnd)
                 val remaining = preciseNum(item, "CycleCapacityRemain")
+                sawRemaining = sawRemaining || item.has("CycleCapacityRemain")
                 val amount = preciseNum(item, "CycleCapacitySize")
                 if (active && remaining > 0) total += remaining
                 packages.add(
@@ -600,7 +648,9 @@ open class WorkBuddyBase(
                     )
                 )
             }
-            Credits(total = Math.round(total * 100) / 100.0, unit = "积分", packages = packages)
+            // 一项余额都没取到时返回 null（未知），不能当成「已用光」
+            if (!sawRemaining) null
+            else Credits(total = Math.round(total * 100) / 100.0, unit = "积分", packages = packages)
         } catch (e: Exception) {
             RLog.e("WorkBuddy", "查询积分失败", e)
             null
@@ -627,9 +677,13 @@ open class WorkBuddyBase(
             val statusResp = Http.client.newCall(statusReq).execute()
             val statusText = statusResp.body?.string().orEmpty()
             statusResp.close()
-            val statusO = runCatching { JSONObject(statusText) }.getOrNull() ?: return@withContext null
-            if (statusO.optInt("code") != 0) return@withContext null
-            val statusData = statusO.optJSONObject("data") ?: return@withContext null
+            val statusO = runCatching { JSONObject(statusText) }.getOrNull()
+                ?: return@withContext CheckinResult.Failed("签到状态响应非 JSON")
+            if (statusO.optInt("code") != 0) {
+                return@withContext CheckinResult.Failed("查签到状态失败，业务码 " + statusO.optInt("code"))
+            }
+            val statusData = statusO.optJSONObject("data")
+                ?: return@withContext CheckinResult.Failed("签到状态响应缺少 data")
 
             // 活动状态响应字段：active / today_checked_in / streak_days /
             // daily_credit / week_checkin_days / week_progress / total_credits
@@ -908,7 +962,12 @@ object WorkBuddyIntlChannel : WorkBuddyBase(
         "hy4flash", "hy4flash-free", "hy4std",
         "deepseek-v4.1-flash", "kimi-k2.5", "kimi-k2.8-preview",
         "minimax-m3.1-flash", "space-bunny",
+        // 用真实国际版账号逐个实测确认存在（含免费号无权限的 GPT 系列）
+        "auto", "default-model", "fast-model", "balanced-model",
+        "hy4", "glm-5.3-flash", "kimi-k3", "kimi-k3.1-pro",
+        "gpt-6-astra", "gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra",
     ),
+    // 国际站没有模型清单与倍率接口，倍率不臆造，只由上游返回时展示。
     requireSystemFirst = true,
     refreshLifespanMs = 31_536_000_000L,
     refreshMode = RefreshCapability.RefreshMode.FIXED,

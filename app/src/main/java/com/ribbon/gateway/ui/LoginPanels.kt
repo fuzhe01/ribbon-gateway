@@ -61,12 +61,17 @@ fun BrowserLoginPanel(
     errorText: String = "",
     /** 授权 URL 的 state，WebView 回调归属校验用。 */
     expectState: String = "",
-    /** 上游会重写 state：校验放宽为包含/后缀匹配。 */
-    stateOverwrittenByUpstream: Boolean = false,
     /** true = poll 型：只开网页，禁止 hook/自动点击/头捕获，关页由渠道自己轮询换票。 */
     pollOnly: Boolean = false,
 ) {
-    var status by remember { mutableStateOf("正在打开内置浏览器") }
+    var status by remember {
+        mutableStateOf(
+            if (pollOnly) "点「打开浏览器」，在系统浏览器里登录并授权，再回来点「完成登录」"
+            else "正在打开内置浏览器"
+        )
+    }
+    // 清登录态会清空内置浏览器所有站点的 Cookie，第一次点只提示，第二次才执行
+    var clearArmed by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
     com.ribbon.gateway.ui.core.components.WbDialog(
@@ -104,7 +109,6 @@ fun BrowserLoginPanel(
                         title = channel.displayName,
                         callbackPrefix = callbackPrefix,
                         expectState = expectState,
-                        stateOverwrittenByUpstream = stateOverwrittenByUpstream,
                         onResult = { result ->
                             if (result != null) {
                                 status = "正在完成登录"
@@ -148,33 +152,26 @@ fun BrowserLoginPanel(
                 }
             },
         )
-        if (pollOnly) {
+        if (!pollOnly) {
             ChTextButton(
-                text = "复制授权链接",
+                text = if (clearArmed) "确认清除登录态" else "清除登录态",
                 onClick = {
-                    runCatching {
-                        val cm = context.getSystemService(
-                            android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(
-                            android.content.ClipData.newPlainText("授权链接", url))
-                        status = "链接已复制，可粘到任意浏览器打开"
+                    if (!clearArmed) {
+                        clearArmed = true
+                        status = "会清空内置浏览器所有站点的登录态，再点一次确认"
+                        return@ChTextButton
                     }
+                    clearArmed = false
+                    runCatching {
+                        val cm = android.webkit.CookieManager.getInstance()
+                        cm.removeAllCookies(null)
+                        cm.flush()
+                    }
+                    runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
+                    status = "已清除内置浏览器的登录态，可以重新登录"
                 },
             )
         }
-        ChTextButton(
-            text = "清除登录态",
-            onClick = {
-                runCatching {
-                    val cm = android.webkit.CookieManager.getInstance()
-                    cm.removeAllCookies(null)
-                    cm.flush()
-                }
-                runCatching { android.webkit.WebStorage.getInstance().deleteAllData() }
-                status = "已清除内置浏览器的登录态，可以重新登录"
-            },
-        )
     }
 }
 

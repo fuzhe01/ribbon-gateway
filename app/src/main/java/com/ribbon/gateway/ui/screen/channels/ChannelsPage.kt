@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.ribbon.gateway.channel.Channel
@@ -48,6 +49,9 @@ import com.ribbon.gateway.data.RoutingGroups
 import androidx.compose.material3.Icon
 import com.ribbon.gateway.ui.core.components.WbCard
 import com.ribbon.gateway.ui.core.WbTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class ChannelsPage(
     // 瞬时注入信号的读取器：控制台「余额未获取」弹窗点某账号时，MainActivity 把 uid 写进
@@ -161,7 +165,6 @@ class ChannelsPage(
                 onOpenLoomyRedeem = { openAutomation = "loomy" },
                 onOpenXfyunTasks = { openAutomation = "xfyun" },
                 onOpenAutoClawTasks = { openAutomation = "autoclaw-cn" },
-                onOpenRenewalLog = { openRenewalLog = openChannel },
             )
 
             openRouting -> routingPage.Content()
@@ -181,13 +184,15 @@ class ChannelsPage(
 
 
 private const val CREDITS_UI_TIMEOUT_MS = 90_000L
+/** 积分刷新并发数：同一渠道最多同时查几个号。 */
+private const val CREDITS_REFRESH_WORKERS = 4
+
+/** 同渠道相邻两个号的发出间隔，避免瞬时打满上游。 */
+private const val CREDITS_SAME_PROVIDER_GAP_MS = 300L
 private const val CHECKIN_UI_TIMEOUT_MS = 90_000L
 
 @Composable
 private fun RoutingGroupsEntry(onOpen: () -> Unit, revision: Int = 0) {
-    // 每次组合读最新摘要：从路由组页返回时不再靠 revision 才刷新
-    val groups = RoutingGroups.all()
-    val enabled = groups.count { it.enabled }
     WbCard(
         onClick = onOpen,
         contentPadding = WbTheme.dimens.md,
@@ -202,17 +207,6 @@ private fun RoutingGroupsEntry(onOpen: () -> Unit, revision: Int = 0) {
                     text = "路由组",
                     style = WbTheme.type.body,
                     weight = FontWeight.Medium,
-                    maxLines = 1,
-                )
-                Spacer(Modifier.height(WbTheme.dimens.xxs))
-                ChText(
-                    text = when {
-                        groups.isEmpty() -> "还没有路由组 · 点这里创建"
-                        enabled == groups.size -> groups.size.toString() + " 个组 · 全部启用"
-                        else -> groups.size.toString() + " 个组 · " + enabled + " 个启用"
-                    },
-                    style = WbTheme.type.caption,
-                    color = WbTheme.colors.textTertiary,
                     maxLines = 1,
                 )
             }
@@ -260,6 +254,7 @@ private fun ChannelListScreen(
             "解析 " + r.total + " 个\n新增 " + r.added + " 个" +
                     (if (r.updated > 0) "\n更新凭据 " + r.updated + " 个" else "") +
                     (if (r.failed > 0) "\n解析失败 " + r.failed + " 条" else "") +
+                    (if (r.skipped > 0) "\n跳过旧凭据 " + r.skipped + " 个" else "") +
                     "\n\n渠道分布：\n" + chText
         }
     }
@@ -296,9 +291,9 @@ private fun ChannelListScreen(
                 "任何拿到文件的人都能直接使用这些账号。\n\n" +
                 "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。"
         } else if (n < 0) {
-            val why = com.ribbon.gateway.data.AccountTransfer.lastExportError
-            if (why.isNotEmpty()) "文件没能写入：\n\n" + why
-            else "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。"
+            // 真实失败原因（异常类型 + 消息），不再笼统归到权限/空间
+            com.ribbon.gateway.data.AccountTransfer.lastExportError
+                .ifEmpty { "文件没能写入，请重试" }
         } else {
             "没有符合条件可导出的账号。"
         }
@@ -314,6 +309,7 @@ private fun ChannelListScreen(
     val sortedChannels = remember(channels, channelStats) {
         channels.sortedByDescending { channelStats[it.id]?.creditSum ?: -1.0 }
     }
+    com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = listState.isScrollInProgress) {
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -429,15 +425,7 @@ private fun ChannelListScreen(
             }
         }
 
-        item(key = "footer") {
-            ChText(
-                text = "账号包按渠道自动归档；导入不会覆盖已有账号的开关与优先级。",
-                modifier = Modifier.padding(top = WbTheme.dimens.md),
-                style = WbTheme.type.micro,
-                color = WbTheme.colors.textTertiary,
-                maxLines = 3,
-            )
-        }
+    }
     }
 
     importResult?.let { msg ->
@@ -455,10 +443,9 @@ private fun ChannelListScreen(
         val countEnabled = accounts.count { it.enabled }
         ChDialog(
             title = "导出账号",
-            message = "共 " + totalAccounts + " 个账号。选一个范围，点「选择位置并导出」。\n\n" +
-                "导出文件没有加密，里面的登录凭据是明文的。",
+            message = null,
             confirmText = "选择位置并导出",
-            discardText = null,
+            discardText = "取消",
             onConfirm = {
                 exportPickOpen = false
                 // 文件名纯 ASCII：中文标题在个别文件管理器上会被拒收或改写。
@@ -473,7 +460,7 @@ private fun ChannelListScreen(
             onDismiss = { exportPickOpen = false },
             content = {
                 ChSelectRow(
-                    label = "全部账号 · 含停用",
+                    label = "全部账号",
                     count = totalAccounts,
                     selected = exportScope == ExportScope.ALL,
                     onSelect = { exportScope = ExportScope.ALL },
@@ -495,6 +482,7 @@ private fun ChannelListScreen(
             message = "将删除 " + orphanAccounts.size + " 个账号：" + names +
                 "\n\n它们的渠道实现已移除，删掉不影响其它账号。",
             confirmText = "删除这些账号",
+            danger = true,
             onConfirm = {
                 orphanAccounts.forEach { store.remove(it.provider, it.uid) }
                 orphanConfirm = false
@@ -530,14 +518,12 @@ private fun ChannelDetailScreen(
     onOpenLoomyRedeem: () -> Unit = {},
     onOpenXfyunTasks: () -> Unit = {},
     onOpenAutoClawTasks: () -> Unit = {},
-    onOpenRenewalLog: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val now = rememberNow(active = active)
     val channel = remember(channelId) { ChannelRegistry.byId(channelId) }
 
     var accounts by remember(revision) { mutableStateOf(store.snapshot()) }
-    var sortMode by androidx.compose.runtime.saveable.rememberSaveable(channelId) { mutableStateOf(0) }
     var checkinLabel by remember(channelId) { mutableStateOf("签到") }
     var checkinBusy by remember(channelId) { mutableStateOf(false) }
     var creditsBusy by remember(channelId) { mutableStateOf(false) }
@@ -546,11 +532,9 @@ private fun ChannelDetailScreen(
         mutableStateOf<Map<String, com.ribbon.gateway.ui.core.components.WbRefreshState>>(emptyMap())
     }
     var dialog by remember { mutableStateOf<DetailDialog?>(null) }
-    // null = 没开登录弹窗；Boolean = 是否强制走 API Key 面板
-    var loginChannel by remember { mutableStateOf<Pair<Channel, Boolean>?>(null) }
 
     val mine = accounts.filter { it.provider == channelId }
-    val shown = remember(accounts, sortMode) { applySort(accounts, channelId, sortMode) }
+    val shown = remember(accounts) { applySort(accounts, channelId) }
     val callbackGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val creditsQueryGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
     val manualCheckinGeneration = remember { java.util.concurrent.atomic.AtomicLong(0L) }
@@ -565,6 +549,7 @@ private fun ChannelDetailScreen(
         checkinLabel = checkinButtonLabel(store, channelId)
     }
 
+    // 进页补查没有额度快照的号：逐个串行，同渠道间隔 2s；切页或手动刷新即停止。
     LaunchedEffect(channelId, revision, mine.size) {
         val generation = creditsQueryGeneration.incrementAndGet()
         val pageGeneration = callbackGeneration.get()
@@ -575,10 +560,15 @@ private fun ChannelDetailScreen(
                     !it.creditFailed &&
                     ChannelRegistry.of(it)?.supportsCredits != false
         }
-        pending.forEach { acc ->
-            store.fetchCredits(acc, background = true) {
-                if (isCurrent()) accounts = store.snapshot()
+        var lastProvider = ""
+        for (acc in pending) {
+            if (!isCurrent()) return@LaunchedEffect
+            if (acc.provider == lastProvider) delay(CREDITS_SAME_PROVIDER_GAP_MS)
+            lastProvider = acc.provider
+            withContext(Dispatchers.IO) {
+                runCatching { store.refreshCreditsBlocking(acc, silent = true) }
             }
+            if (isCurrent()) accounts = store.snapshot()
         }
     }
 
@@ -589,14 +579,14 @@ private fun ChannelDetailScreen(
                 "已导出 " + n + " 个账号。\n\n" +
                     "这个文件里的登录凭据是明文的，" +
                     "任何拿到文件的人都能直接使用这些账号。\n\n" +
-                    "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。"
+                    "请只保存在自己信任的位置，用完及时删除，不要发给别人或传到公开网盘。",
             )
         } else if (n < 0) {
-            val why = com.ribbon.gateway.data.AccountTransfer.lastExportError
+            // 真实失败原因（异常类型 + 消息）
             DetailDialog.Info(
                 "导出失败",
-                if (why.isNotEmpty()) "文件没能写入：\n\n" + why
-                else "文件没能写入。请检查存储权限、目标位置和剩余空间后重试。",
+                com.ribbon.gateway.data.AccountTransfer.lastExportError
+                    .ifEmpty { "文件没能写入，请重试" },
             )
         } else {
             DetailDialog.Info("导出完成", "没有可导出的账号")
@@ -611,13 +601,15 @@ private fun ChannelDetailScreen(
             r.error.ifEmpty {
                 "解析 " + r.total + " 个 · 新增 " + r.added + " 个" +
                         (if (r.updated > 0) " · 更新 " + r.updated + " 个" else "") +
-                        (if (r.failed > 0) " · 失败 " + r.failed + " 条" else "")
+                        (if (r.failed > 0) " · 失败 " + r.failed + " 条" else "") +
+                        (if (r.skipped > 0) " · 跳过旧凭据 " + r.skipped + " 个" else "")
             },
         )
     }
 
     val detailState = androidx.compose.foundation.lazy.rememberLazyListState()
 
+    com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = detailState.isScrollInProgress) {
     LazyColumn(
         state = detailState,
         modifier = Modifier.fillMaxSize(),
@@ -672,14 +664,7 @@ private fun ChannelDetailScreen(
             DetailActionBar(
                 showCheckin = checkinEntryVisible(channel, accounts),
                 checkinLabel = checkinLabel,
-                sortLabel = sortLabel(sortMode),
-                sortActive = sortMode != 0,
-                showLogin = channel != null && channel.loginKind != Channel.LoginKind.NONE,
-                // 判据与列表页卡片一致（ChannelCards 的 ChannelCard：有账号 且 渠道支持续期）。
-                // 只判 mine.isNotEmpty() 会让不支持续期的渠道也显示
-                // 「续期设置」，点进去是一句「此渠道不支持续期」——入口通向死页面。
-                showRenewalLog = mine.isNotEmpty() && channel?.supportsRefresh == true,
-                allDisabled = mine.isNotEmpty() && mine.none { it.enabled },
+
                 refreshBusy = creditsBusy,
                 refreshDone = creditsProgress.first,
                 refreshTotal = creditsProgress.second,
@@ -802,33 +787,7 @@ private fun ChannelDetailScreen(
                         }, CHECKIN_UI_TIMEOUT_MS)
                     }
                 },
-                onLogin = { channel?.let { loginChannel = it to false } },
-                onSort = { sortMode = (sortMode + 1) % 5 },
-                onRenewalLog = { onOpenRenewalLog(channelId) },
-                onToggleAll = {
-                    val allDisabled = mine.isNotEmpty() && mine.none { it.enabled }
-                    val n = mine.size
-                    if (n == 0) {
-                        chToast(context, "该渠道没有账号")
-                    } else {
-                        dialog = DetailDialog.Confirm(
-                            title = if (!allDisabled) {
-                                "全部停用 " + n + " 个账号"
-                            } else {
-                                "全部启用 " + n + " 个账号"
-                            },
-                            message = if (!allDisabled) {
-                                "停用后这些账号不再参与选号，该渠道将没有可用账号。可以随时再启用。"
-                            } else {
-                                "启用后这些账号会立刻参与选号。"
-                            },
-                            onConfirm = {
-                                store.setProviderEnabled(channelId, allDisabled)
-                                accounts = store.snapshot()
-                            },
-                        )
-                    }
-                },
+
             )
         }
 
@@ -851,7 +810,7 @@ private fun ChannelDetailScreen(
         // 它们各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
         if (channelId == "raccoon" || channel?.supportsActivityAutomation == true ||
             channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun" ||
-            channelId == "intern" || channelId == "buddy") {
+            channelId == "buddy") {
             item(key = "activity-tasks-entry") {
                 ChCard(onClick = {
                     when (channelId) {
@@ -868,7 +827,6 @@ private fun ChannelDetailScreen(
                             "loomy" -> "积分与邀请"
                             "xfyun" -> "一次性奖励"
                             "autoclaw-cn" -> "一次性任务"
-                            "intern" -> "新人免费额度"
                             else -> "活动任务"
                         },
                         subtitle = when (channelId) {
@@ -876,23 +834,9 @@ private fun ChannelDetailScreen(
                             "loomy" -> "兑换码充值、邀请码绑定与新手任务"
                             "xfyun" -> "客户端下载奖励，每个号只能领一次"
                             "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
-                            "intern" -> "新人墨点礼包，每个号只能领一次"
                             "buddy" -> "伙伴旅行与奖励领取"
                             else -> "成长计划任务自动完成"
                         },
-                        trailing = { ChChevron() },
-                    )
-                }
-            }
-        }
-
-        // API Key 增号：已有 key 的渠道不必重新网页登录
-        if (channel?.supportsApiKeyLogin == true) {
-            item(key = "api-key-entry") {
-                ChCard(onClick = { channel?.let { loginChannel = it to true } }) {
-                    ChRow(
-                        title = "添加 API Key",
-                        subtitle = "粘贴已有的 Key 直接建号，不必重新登录",
                         trailing = { ChChevron() },
                     )
                 }
@@ -905,8 +849,6 @@ private fun ChannelDetailScreen(
                     text = when {
                         mine.isEmpty() ->
                             "这个渠道还没有账号\n\n点右上角「导入」添加，或点「登录」"
-                        sortMode == 4 ->
-                            "这个渠道的额度都确认为 0\n\n点「刷新」重新查询，或再点排序切回全部"
                         else -> "没有账号"
                     }
                 )
@@ -950,6 +892,8 @@ private fun ChannelDetailScreen(
                             dialog = DetailDialog.Confirm(
                                 title = "删除账号",
                                 message = "确定删除「" + acc.nickname + "」？",
+                                confirmText = "删除",
+                                danger = true,
                                 onConfirm = {
                                     store.remove(acc.provider, acc.uid)
                                     accounts = store.snapshot()
@@ -962,9 +906,11 @@ private fun ChannelDetailScreen(
                         pendingCredit = acc.creditDetail == null && !acc.creditFailed &&
                             ChannelRegistry.of(acc)?.supportsCredits != false,
                         refreshState = creditStates[acc.provider + "/" + acc.uid],
+                        checkinState = checkinStateOf(acc),
                 )
             }
         }
+    }
     }
 
     dialog?.let { d ->
@@ -980,7 +926,8 @@ private fun ChannelDetailScreen(
             is DetailDialog.Confirm -> ChDialog(
                 title = d.title,
                 message = d.message,
-                confirmText = "确定",
+                confirmText = d.confirmText,
+                danger = d.danger,
                 onConfirm = {
                     d.onConfirm()
                     dialog = null
@@ -990,17 +937,6 @@ private fun ChannelDetailScreen(
         }
     }
 
-    loginChannel?.let { (ch, forceApiKey) ->
-        StLoginDialog(
-            channel = ch,
-            onDismiss = { loginChannel = null },
-            onDone = {
-                loginChannel = null
-                accounts = store.snapshot()
-            },
-            forceApiKey = forceApiKey,
-        )
-    }
 }
 
 private sealed class DetailDialog {
@@ -1009,6 +945,8 @@ private sealed class DetailDialog {
         val title: String,
         val message: String,
         val onConfirm: () -> Unit,
+        val confirmText: String = "确定",
+        val danger: Boolean = false,
     ) : DetailDialog()
 }
 
@@ -1039,18 +977,11 @@ internal fun DetailHeader(
                 weight = FontWeight.SemiBold,
                 maxLines = 1,
             )
-            if (subtitle.isNotEmpty()) {
-                ChText(
-                    text = subtitle,
-                    style = WbTheme.type.micro,
-                    color = WbTheme.colors.textTertiary,
-                    maxLines = 1,
-                )
-            }
+            // 标题下不显示副标题，保持页面头部干净
         }
         if (showImportExport) {
-            ChTextButton(text = "导出", onClick = onExport)
             ChTextButton(text = "导入", tone = ChTone.ACCENT, onClick = onImport, bold = true)
+            ChTextButton(text = "导出", onClick = onExport)
         }
     }
 }
@@ -1059,21 +990,14 @@ internal fun DetailHeader(
 private fun DetailActionBar(
     showCheckin: Boolean,
     checkinLabel: String,
-    sortLabel: String,
-    sortActive: Boolean,
-    showLogin: Boolean,
-    showRenewalLog: Boolean,
-    allDisabled: Boolean,
+
     refreshBusy: Boolean,
     refreshDone: Int,
     refreshTotal: Int,
     checkinBusy: Boolean,
     onRefresh: () -> Unit,
     onCheckin: () -> Unit,
-    onLogin: () -> Unit,
-    onSort: () -> Unit,
-    onRenewalLog: () -> Unit,
-    onToggleAll: () -> Unit,
+
 ) {
     Row(
         Modifier
@@ -1098,26 +1022,7 @@ private fun DetailActionBar(
                 onClick = onCheckin,
             )
         }
-        if (showLogin) {
-            ChTextButton(text = "登录", onClick = onLogin)
-        }
-        ChTextButton(
-            text = sortLabel,
-            onClick = onSort,
-            tone = if (sortActive) ChTone.ACCENT else ChTone.NEUTRAL,
-        )
-        // 这两个参数自 task-15 删 showAutomation 起就没被读过，是摆设参数：
-        // 调用点一直在传，函数体一次没读。补渲染而不是删参数——
-        // 调用点传的「有账号才显示续期入口」表达的是真实设计意图，
-        // 且列表页卡片上的同名按钮是活的（ChannelCards 的 ChannelCard）。
-        if (showRenewalLog) {
-            ChTextButton(text = "续期设置", onClick = onRenewalLog)
-        }
-        ChTextButton(
-            text = if (allDisabled) "全部启用" else "全部停用",
-            onClick = onToggleAll,
-            tone = if (allDisabled) ChTone.ACCENT else ChTone.NEUTRAL,
-        )
+
     }
 }
 
@@ -1131,7 +1036,7 @@ internal fun EmptyBlock(text: String) {
     ) {
         ChText(
             text = text,
-            style = WbTheme.type.label,
+            style = WbTheme.type.label.copy(textAlign = TextAlign.Center),
             color = WbTheme.colors.textSecondary,
             maxLines = 6,
             overflow = TextOverflow.Ellipsis,
@@ -1149,7 +1054,9 @@ private fun refreshCredits(
     onAccountResult: (Account, com.ribbon.gateway.channel.Credits?) -> Unit,
     onDone: () -> Unit,
 ): Boolean {
+    // 刷新顺序与列表显示一致：积分从高到低
     val targets = mine.filter { ChannelRegistry.of(it)?.supportsCredits != false }
+        .sortedByDescending { creditsSortKey(it) }
     if (mine.isEmpty()) {
         chToast(context, "该渠道没有账号")
         onDone()
@@ -1166,25 +1073,36 @@ private fun refreshCredits(
     val done = java.util.concurrent.atomic.AtomicInteger(0)
     val main = android.os.Handler(android.os.Looper.getMainLooper())
     onProgress(0, targets.size)
-    // 单线程顺序刷新，同渠道连发间隔 1s 防上游限流（与 fetchAllCredits 同口径）
+    // 最多 4 个号并发，同渠道相邻两个号错开 300ms 发出：比逐个串行快，又不会瞬时打满上游
     val started = runCatching {
         Thread {
+            val workers = java.util.concurrent.Executors.newFixedThreadPool(CREDITS_REFRESH_WORKERS)
+            val gate = java.util.concurrent.Semaphore(CREDITS_REFRESH_WORKERS)
             var lastProvider = ""
             for (a in targets) {
                 if (a.provider == lastProvider) {
-                    runCatching { Thread.sleep(1000L) }
+                    runCatching { Thread.sleep(CREDITS_SAME_PROVIDER_GAP_MS) }
                 }
                 lastProvider = a.provider
-                main.post { onAccountStart(a) }
-                val info = runCatching { store.refreshCreditsBlocking(a) }.getOrNull()
-                if (info != null) ok.incrementAndGet() else bad.incrementAndGet()
-                val finished = done.incrementAndGet()
-                main.post {
-                    onAccountResult(a, info)
-                    onProgress(finished, targets.size)
-                    onChanged()
+                if (runCatching { gate.acquire() }.isFailure) return@Thread
+                workers.execute {
+                    try {
+                        main.post { onAccountStart(a) }
+                        val info = runCatching { store.refreshCreditsBlocking(a) }.getOrNull()
+                        if (info != null) ok.incrementAndGet() else bad.incrementAndGet()
+                        val finished = done.incrementAndGet()
+                        main.post {
+                            onAccountResult(a, info)
+                            onProgress(finished, targets.size)
+                            onChanged()
+                        }
+                    } finally {
+                        gate.release()
+                    }
                 }
             }
+            workers.shutdown()
+            runCatching { workers.awaitTermination(15, java.util.concurrent.TimeUnit.MINUTES) }
             main.post {
                 val msg = when {
                     bad.get() == 0 -> "积分已刷新 " + ok.get() + " 个"
@@ -1215,13 +1133,18 @@ private fun startCheckin(
         chToast(context, "该渠道没有可用账号")
         return false
     }
-    val known = enabledOnes.mapNotNull { it.checkinInfo }
-    val pending = known.count { !it.checkedInToday && it.active }
-    if (known.isNotEmpty() && pending == 0) {
-        chToast(
-            context,
-            "今天都已经签过了 " + known.count { it.checkedInToday } + " 个账号，明天再来",
-        )
+    // 没有签到快照的账号也算待签：还没查过的号不能因为别的号签了就被当成「都已签过」
+    val pending = enabledOnes.count { acc ->
+        val ci = acc.checkinInfo
+        ci == null || (!ci.checkedInToday && ci.active)
+    }
+    val done = enabledOnes.count { it.checkinInfo?.checkedInToday == true }
+    if (pending == 0 && done > 0) {
+        chToast(context, "今天都已经签过了 " + done + " 个账号，明天再来")
+        return false
+    }
+    if (pending == 0) {
+        chToast(context, "该渠道 " + enabledOnes.size + " 个账号今天没有可参与的签到")
         return false
     }
     onLabelChange("签到中")
@@ -1233,16 +1156,17 @@ private fun startCheckin(
             onLabelChange(checkinButtonLabel(store, channelId))
             if (!isCurrent()) return@checkinAll
             onAccountsChanged()
-            if (s.claimed > 0) {
-                // 只刷本渠道本次新领取的号，不动其他账号
-                store.fetchAllCredits(
-                    provider = channelId,
-                    onlyKeys = s.claimedKeys.toSet(),
-                    onProgress = { _, _ -> },
-                ) {
-                    if (isCurrent()) onAccountsChanged()
-                }
-            }
+            // 签到结束后用并发刷新本渠道全部账号的积分，新领的积分才会显示出来
+            refreshCredits(
+                context = context,
+                store = store,
+                mine = enabledOnes,
+                onChanged = { if (isCurrent()) onAccountsChanged() },
+                onProgress = { _, _ -> },
+                onAccountStart = { },
+                onAccountResult = { _, _ -> },
+                onDone = { },
+            )
             // lastCheckinReasons 是 provider -> (uid -> 原因)，这里只取本渠道的原因值
             val reasons = store.lastCheckinReasons[channelId]?.values?.toList().orEmpty()
             chToast(context, checkinSummaryText(s, reasons, channelId))
@@ -1251,36 +1175,10 @@ private fun startCheckin(
     return true
 }
 
-internal fun sortLabel(mode: Int): String = when (mode) {
-    1 -> "积分↓"
-    2 -> "积分↑"
-    3 -> "状态"
-    4 -> "只看有额度"
-    else -> "排序"
-}
 
-internal fun applySort(accounts: List<Account>, provider: String, mode: Int): List<Account> {
-    var mine = accounts.filter { it.provider == provider }
-    if (mode == 4) mine = mine.filter { it.credits != 0.0 }
-    return when (mode) {
-        1 -> mine.sortedByDescending { creditsSortKey(it) }
-        2 -> {
-            val (hasQuota, noQuota) = mine.partition { it.credits > 0 }
-            hasQuota.sortedBy { it.credits } + noQuota.sortedByDescending { it.priority }
-        }
-        3 -> mine.sortedBy {
-            when {
-                it.riskActive(System.currentTimeMillis()) ||
-                    isCredentialDead(it, System.currentTimeMillis()) -> 0
-                System.currentTimeMillis() < it.rateLimitedUntilMs -> 1
-                it.enabled -> 2
-                else -> 3
-            }
-        }
-        else -> mine
-    }
-}
-
+/** 渠道详情账号列表：固定按积分从高到低。 */
+internal fun applySort(accounts: List<Account>, provider: String): List<Account> =
+    accounts.filter { it.provider == provider }.sortedByDescending { creditsSortKey(it) }
 internal fun creditsSortKey(a: Account): Double = when {
     a.credits > 0 -> a.credits
     a.credits == 0.0 -> -1.0
@@ -1292,10 +1190,13 @@ internal fun checkinButtonLabel(store: AccountStore, provider: String): String {
     val mine = store.snapshot().filter {
         it.provider == provider && it.enabled && !isCredentialDead(it, now)
     }
-    val known = mine.mapNotNull { it.checkinInfo }
-    if (known.isEmpty()) return "签到"
-    val pending = known.count { !it.checkedInToday && it.active }
-    val done = known.count { it.checkedInToday }
+    if (mine.isEmpty()) return "签到"
+    // 没有签到快照的账号也算待签，避免别的号签完后按钮提前显示「已签」
+    val pending = mine.count { acc ->
+        val ci = acc.checkinInfo
+        ci == null || (!ci.checkedInToday && ci.active)
+    }
+    val done = mine.count { it.checkinInfo?.checkedInToday == true }
     return when {
         pending > 0 -> "签到"
         done > 0 -> "已签"
@@ -1377,14 +1278,14 @@ internal fun ChSelectRow(
         ChText(
             text = label,
             style = WbTheme.type.body,
-            color = if (selected) WbTheme.colors.accent else WbTheme.colors.textPrimary,
+            color = WbTheme.colors.textPrimary,
             maxLines = 1,
             modifier = Modifier.weight(1f),
         )
         ChText(
             text = count.toString(),
             style = WbTheme.type.caption,
-            color = if (selected) WbTheme.colors.accent else WbTheme.colors.textTertiary,
+            color = if (selected) WbTheme.colors.textPrimary else WbTheme.colors.textTertiary,
             maxLines = 1,
         )
     }

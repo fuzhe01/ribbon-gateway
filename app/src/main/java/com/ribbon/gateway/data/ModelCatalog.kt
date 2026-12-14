@@ -1,7 +1,9 @@
 package com.ribbon.gateway.data
 
+import kotlinx.coroutines.ThreadContextElement
 import org.json.JSONObject
-import com.ribbon.gateway.core.TimeSource
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 
 /**
  * 模型目录缓存：列出模型 key、查展示信息、登记异步拉取结果。
@@ -22,28 +24,59 @@ object ModelCatalog {
         val supportsImages: Boolean = false,
     )
 
-    data class FetchTicket(val provider: String, val generation: Long)
+    data class FetchTicket(
+        val provider: String,
+        val generation: Long,
+        internal val accountUid: String? = null,
+    )
 
-    /** 跨重启保留的能力位。模型列表只存 id，能力位单独落盘。 */
-    private data class Flags(
+    private data class FetchAccount(val provider: String, val uid: String)
+
+    /** 渠道 fetchModels 签名固定，账号身份随协程调度传递，供 beginFetch 绑定贡献者。 */
+    private val fetchAccount = ThreadLocal<FetchAccount?>()
+
+    private class AccountFetchContext(
+        private val account: FetchAccount,
+    ) : ThreadContextElement<FetchAccount?>,
+        AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<AccountFetchContext>
+
+        override fun updateThreadContext(context: CoroutineContext): FetchAccount? {
+            val previous = fetchAccount.get()
+            fetchAccount.set(account)
+            return previous
+        }
+
+        override fun restoreThreadContext(context: CoroutineContext, oldState: FetchAccount?) {
+            if (oldState == null) fetchAccount.remove() else fetchAccount.set(oldState)
+        }
+    }
+
+    fun accountContext(provider: String, uid: String): CoroutineContext =
+        AccountFetchContext(FetchAccount(provider, uid))
+
+    private val lock = Any()
+    private val entries = mutableMapOf<String, Entry>()
+
+    /** provider/uid → 该账号最近一次真实上游集合；空 uid 是导入等非账号贡献。 */
+    private val contributions = mutableMapOf<String, MutableMap<String, Entry>>()
+
+    /** 各渠道最近一次拉取成功的时刻（毫秒）。用于 [isFresh] 判 TTL。 */
+    private val fetchedAt = mutableMapOf<String, Long>()
+
+    /** 落盘目录；null 表示未 attach，能力位只留内存。 */
+    private var dir: java.io.File? = null
+
+    /** 已落盘的能力位：`provider/model` → 标记。启动时读回，补齐只有 id 的模型。 */
+    private val persisted = mutableMapOf<String, FlagSet>()
+
+    private data class FlagSet(
         val images: Boolean = false,
         val tools: Boolean = false,
         val reasoning: Boolean = false,
     )
 
-    private val lock = Any()
-    private val entries = mutableMapOf<String, Entry>()
-
-    /** 落盘目录；null 表示未 attach，能力位只留内存。 */
-    private var dir: java.io.File? = null
-
-    /** 已落盘的能力位：`provider/model` → 标记。 */
-    private val persisted = mutableMapOf<String, Flags>()
-
-    /** 各渠道最近一次拉取成功的时刻（毫秒）。用于 [isFresh] 判 TTL。 */
-    private val fetchedAt = mutableMapOf<String, Long>()
-
-    /** 各渠道当前拉取序号；旧序号的响应不再入库。 */
+    /** 拉取序号按 provider/uid 隔离；provider 级序号用于拒绝旧的无账号写回。 */
     private val fetchGenerations = mutableMapOf<String, Long>()
 
     /** 模型表缓存有效期；过期只标「可能已变」，旧列表仍可用。 */
@@ -58,35 +91,35 @@ object ModelCatalog {
         entries["$provider/$model"]
     }
 
-    /** 开始拉取某渠道的模型表；每次递增该渠道序号，旧 ticket 结果会被拒绝。 */
+    /** 开始真实上游拉取；账号上下文存在时，本轮只替换该账号自己的贡献。 */
     fun beginFetch(provider: String): FetchTicket = synchronized(lock) {
-        val next = (fetchGenerations[provider] ?: 0L) + 1L
-        fetchGenerations[provider] = next
-        FetchTicket(provider, next)
+        val account = fetchAccount.get()?.takeIf { it.provider == provider }
+        val providerNext = (fetchGenerations[provider] ?: 0L) + 1L
+        fetchGenerations[provider] = providerNext
+        val key = if (account == null) provider else "${account.provider}/${account.uid}"
+        val next = (fetchGenerations[key] ?: 0L) + 1L
+        fetchGenerations[key] = next
+        FetchTicket(provider, next, account?.uid)
     }
 
-    /** 当前序号是否仍是该渠道最新拉取；供池内模型写回校验。 */
+    /** 当前序号是否仍是同一贡献者最新拉取。 */
     fun isCurrent(ticket: FetchTicket): Boolean = synchronized(lock) {
-        fetchGenerations[ticket.provider] == ticket.generation
+        fetchGenerations[generationKey(ticket)] == ticket.generation
     }
 
-    /** 写入拉取结果：按本轮集合替换该渠道条目。 */
-    fun put(ticket: FetchTicket, models: List<JSONObject>): Boolean {
+    private fun generationKey(ticket: FetchTicket): String =
+        ticket.accountUid?.let { "${ticket.provider}/$it" } ?: ticket.provider
+
+    /** 真实上游结果：账号上下文内替换该账号 fresh 集合，再重建渠道并集。 */
+    fun put(ticket: FetchTicket, models: List<JSONObject>, replace: Boolean = false): Boolean {
         synchronized(lock) {
-            if (fetchGenerations[ticket.provider] != ticket.generation) return false
+            if (!isCurrent(ticket)) return false
             val fresh = LinkedHashMap<String, Entry>()
-            val flags = LinkedHashMap<String, Flags>()
             for (m in models) {
                 val id = m.optString("id")
                 if (id.isEmpty()) continue
                 val raw = m.optString("name", id)
-                // 上游没声明能力位时按模型 id 推断，避免多模态模型被当成纯文本
-                val inferred = inferFlags(id)
-                val images = m.optBoolean("supports_images", false) || inferred.images
-                val tools = m.optBoolean("supports_tools", false)
-                val reasoning = m.optBoolean("supports_reasoning", false)
                 fresh[id] = Entry(
-                    // 渠道没给友好名（回传原样 id）时统一走 prettyName
                     name = if (raw.isBlank() || raw == id || raw == id.substringAfterLast('/')) {
                         prettyName(id)
                     } else raw,
@@ -94,67 +127,97 @@ object ModelCatalog {
                     isFree = m.optBoolean("free", false),
                     maxInputTokens = m.optInt("max_input_tokens", 0),
                     maxOutputTokens = m.optInt("max_output_tokens", 0),
-                    supportsReasoning = reasoning,
-                    supportsTools = tools,
-                    supportsImages = images,
-                )
-                flags[id] = Flags(images = images, tools = tools, reasoning = reasoning)
+                    supportsReasoning = m.optBoolean("supports_reasoning", false),
+                    supportsTools = m.optBoolean("supports_tools", false),
+                    supportsImages = m.optBoolean("supports_images", false),
+                ).withFlags(id)
             }
             if (fresh.isEmpty()) return false
-            syncLocked(ticket.provider, fresh, flags)
+            rememberFlagsLocked(ticket.provider, fresh)
+            syncLocked(ticket, fresh, replace = replace)
             return true
         }
     }
 
-    /** 只登记模型 id（无元数据的渠道用）；命中项保留已有元数据，成功即更新 fetchedAt。 */
-    fun putIds(ticket: FetchTicket, ids: List<String>): Boolean {
+    /** 只登记模型 id；账号上下文内同样替换该账号 fresh 集合。 */
+    fun putIds(ticket: FetchTicket, ids: List<String>, replace: Boolean = false): Boolean {
         synchronized(lock) {
-            if (fetchGenerations[ticket.provider] != ticket.generation) return false
+            if (!isCurrent(ticket)) return false
             val fresh = LinkedHashMap<String, Entry>()
-            val flags = LinkedHashMap<String, Flags>()
             for (id in ids) {
                 if (id.isEmpty()) continue
-                val known = entries["${ticket.provider}/$id"]
-                if (known != null) {
-                    fresh[id] = known
-                    flags[id] = Flags(
-                        images = known.supportsImages,
-                        tools = known.supportsTools,
-                        reasoning = known.supportsReasoning,
-                    )
-                    continue
-                }
-                // 重启后内存为空：先用落盘能力位，再按 id 推断
-                val saved = persisted["${ticket.provider}/$id"]
-                val inferred = inferFlags(id)
-                val images = saved?.images ?: inferred.images
-                val tools = saved?.tools ?: inferred.tools
-                val reasoning = saved?.reasoning ?: inferred.reasoning
-                fresh[id] = Entry(
-                    name = prettyName(id),
-                    supportsImages = images,
-                    supportsTools = tools,
-                    supportsReasoning = reasoning,
-                )
-                flags[id] = Flags(images = images, tools = tools, reasoning = reasoning)
+                fresh[id] = entries["${ticket.provider}/$id"]
+                    ?: Entry(name = prettyName(id)).withFlags(id)
             }
             if (fresh.isEmpty()) return false
-            syncLocked(ticket.provider, fresh, flags)
+            syncLocked(ticket, fresh, replace = replace)
             return true
         }
     }
 
-    /** 按本轮集合替换该渠道条目：旧的多余条目移除，命中项元数据由 fresh 带入；更新 fetchedAt。 */
-    private fun syncLocked(provider: String, fresh: Map<String, Entry>, flags: Map<String, Flags>) {
-        entries.keys.removeAll { key ->
-            key.startsWith("$provider/") &&
-                key.substring(provider.length + 1) !in fresh.keys
+    /** 启动预热/导入用：只合并，不删除；启动时可带 uid 恢复该账号贡献。 */
+    fun mergeIds(provider: String, ids: List<String>, accountUid: String? = null) {
+        synchronized(lock) {
+            val fresh = ids.filter { it.isNotBlank() }
+                .associateWith {
+                    entries["$provider/$it"] ?: Entry(name = prettyName(it)).withFlags(it, provider)
+                }
+            if (fresh.isEmpty()) return@synchronized
+            val key = "$provider/${accountUid.orEmpty()}"
+            val target = contributions.getOrPut(key) { mutableMapOf() }
+            fresh.forEach { (id, entry) ->
+                val old = target[id]
+                target[id] = richer(old, entry)
+            }
+            rebuildProviderLocked(provider)
         }
-        fresh.forEach { (id, entry) -> entries["$provider/$id"] = entry }
-        persisted.keys.removeAll { it.startsWith("$provider/") && it.substring(provider.length + 1) !in flags.keys }
-        flags.forEach { (id, f) -> persisted["$provider/$id"] = f }
-        saveLocked()
-        fetchedAt[provider] = com.ribbon.gateway.core.TimeSource.millis()
+    }
+
+    /** 删除账号时同时移除其目录贡献，其余账号模型不受影响。 */
+    fun removeAccount(provider: String, uid: String) {
+        synchronized(lock) {
+            if (contributions.remove("$provider/$uid") != null) rebuildProviderLocked(provider)
+        }
+    }
+
+    /** 元数据越完整越优先，避免后到的纯 id 列表覆盖上游名称、额度与能力。 */
+    private fun completeness(e: Entry): Int {
+        var score = if (e.name.isNotBlank()) 1 else 0
+        if (e.credits.isNotBlank()) score += 4
+        if (e.isFree) score += 1
+        if (e.maxInputTokens > 0) score += 1
+        if (e.maxOutputTokens > 0) score += 1
+        if (e.supportsReasoning) score += 1
+        if (e.supportsTools) score += 1
+        if (e.supportsImages) score += 1
+        return score
+    }
+
+    private fun richer(old: Entry?, fresh: Entry): Entry =
+        if (old != null && completeness(old) > completeness(fresh)) old else fresh
+
+    private fun syncLocked(ticket: FetchTicket, fresh: Map<String, Entry>, replace: Boolean) {
+        val key = "${ticket.provider}/${ticket.accountUid.orEmpty()}"
+        if (ticket.accountUid != null || replace) {
+            contributions[key] = fresh.toMutableMap()
+        } else {
+            val target = contributions.getOrPut(key) { mutableMapOf() }
+            fresh.forEach { (id, entry) -> target[id] = richer(target[id], entry) }
+        }
+        rebuildProviderLocked(ticket.provider)
+        fetchedAt[ticket.provider] = com.ribbon.gateway.core.TimeSource.millis()
+    }
+
+    /** 由所有账号贡献重建渠道并集，不修改账号自己的 knownModels。 */
+    private fun rebuildProviderLocked(provider: String) {
+        entries.keys.removeAll { it.startsWith("$provider/") }
+        val merged = mutableMapOf<String, Entry>()
+        contributions.keys.filter { it.startsWith("$provider/") }.sorted().forEach { key ->
+            contributions[key].orEmpty().forEach { (id, entry) ->
+                merged[id] = richer(merged[id], entry)
+            }
+        }
+        merged.forEach { (id, entry) -> entries["$provider/$id"] = entry }
     }
 
     /** 渠道给的 name 就是原始 id 时，换成可读显示名。 */
@@ -202,12 +265,19 @@ object ModelCatalog {
         "opus" to "Opus", "haiku" to "Haiku", "o4" to "o4", "o3" to "o3",
     )
 
+    fun removeAlias(provider: String, model: String) {
+        synchronized(lock) {
+            contributions.filterKeys { it.startsWith("$provider/") }
+                .forEach { (_, models) -> models.remove(model) }
+            rebuildProviderLocked(provider)
+        }
+    }
+
     /** 清空某渠道的缓存。 */
     fun clear(provider: String) {
         synchronized(lock) {
-            entries.keys.removeAll { it.startsWith("$provider/") }
-            persisted.keys.removeAll { it.startsWith("$provider/") }
-            saveLocked()
+            contributions.keys.removeAll { it.startsWith("$provider/") }
+            rebuildProviderLocked(provider)
         }
     }
 
@@ -232,30 +302,72 @@ object ModelCatalog {
 
     // ── 能力位落盘 ──────────────────────────────────────────────────
 
-    /** 绑定落盘目录并读回上次的能力位；启动时调一次。 */
-    fun attach(dir: java.io.File) {
+    /** 绑定落盘目录并读回已存的能力位；重复调用只读一次。 */
+    fun attach(directory: java.io.File) {
         synchronized(lock) {
-            this.dir = dir
-            persisted.clear()
-            val file = java.io.File(dir, "model-flags.json")
-            if (!file.isFile) return
-            val root = runCatching { JSONObject(file.readText()) }.getOrNull() ?: return
+            if (dir != null) return
+            dir = directory
+            val f = java.io.File(directory, "model-flags.json")
+            if (!f.isFile) return
+            val root = runCatching { JSONObject(f.readText(Charsets.UTF_8)) }.getOrNull() ?: return
             for (key in root.keys()) {
                 val o = root.optJSONObject(key) ?: continue
-                persisted[key] = Flags(
+                persisted[key] = FlagSet(
                     images = o.optBoolean("images", false),
                     tools = o.optBoolean("tools", false),
                     reasoning = o.optBoolean("reasoning", false),
                 )
             }
+            // 目录里已有的条目补上历史能力位；只有 id 的预热条目靠它恢复
+            entries.keys.toList().forEach { key ->
+                val flags = persisted[key] ?: return@forEach
+                val cur = entries[key] ?: return@forEach
+                entries[key] = cur.copy(
+                    supportsImages = cur.supportsImages || flags.images,
+                    supportsTools = cur.supportsTools || flags.tools,
+                    supportsReasoning = cur.supportsReasoning || flags.reasoning,
+                )
+            }
         }
     }
 
-    /** 把当前能力位写回磁盘。 */
-    private fun saveLocked() {
-        val d = dir ?: return
+    /** 上游没给能力字段时按模型 id 关键词推断，纯 id 列表也能标出多模态。 */
+    private fun Entry.withFlags(id: String, provider: String? = null): Entry {
+        val stored = provider?.let { persisted["$it/$id"] } ?: persisted[id]
+        val guess = inferFlags(id)
+        return copy(
+            supportsImages = supportsImages || stored?.images == true || guess.images,
+            supportsTools = supportsTools || stored?.tools == true || guess.tools,
+            supportsReasoning = supportsReasoning || stored?.reasoning == true || guess.reasoning,
+        )
+    }
+
+    private fun inferFlags(id: String): FlagSet {
+        val s = id.lowercase()
+        val images = IMAGE_HINTS.any { s.contains(it) }
+        val reasoning = REASONING_HINTS.any { s.contains(it) }
+        val tools = TOOL_HINTS.any { s.contains(it) }
+        return FlagSet(images = images, tools = tools, reasoning = reasoning)
+    }
+
+    /** 本轮上游结果里声明的能力位写进落盘表，下次启动直接可用。 */
+    private fun rememberFlagsLocked(provider: String, fresh: Map<String, Entry>) {
+        var changed = false
+        fresh.forEach { (id, e) ->
+            val key = "$provider/$id"
+            val next = FlagSet(e.supportsImages, e.supportsTools, e.supportsReasoning)
+            if (persisted[key] != next) {
+                persisted[key] = next
+                changed = true
+            }
+        }
+        if (changed) flushLocked()
+    }
+
+    private fun flushLocked() {
+        val directory = dir ?: return
         runCatching {
-            if (!d.isDirectory) d.mkdirs()
+            directory.mkdirs()
             val root = JSONObject()
             persisted.forEach { (key, f) ->
                 root.put(key, JSONObject()
@@ -263,28 +375,23 @@ object ModelCatalog {
                     .put("tools", f.tools)
                     .put("reasoning", f.reasoning))
             }
-            java.io.File(d, "model-flags.json").writeText(root.toString())
+            java.io.File(directory, "model-flags.json").writeText(root.toString(), Charsets.UTF_8)
         }
     }
 
-    /**
-     * 按模型 id 推断视觉能力。
-     * 只在渠道没声明时补位：宁可让客户端多显示一个附图入口，
-     * 也不要让多模态模型被当成纯文本。
-     */
-    private fun inferFlags(id: String): Flags {
-        val low = id.lowercase()
-        return Flags(images = IMAGE_HINTS.any { low.contains(it) })
-    }
-
-    /** 模型 id 里能确定是多模态的关键词。 */
+    /** 模型 id 里代表视觉能力的词段。 */
     private val IMAGE_HINTS = listOf(
-        "vision", "multimodal", "omni", "-vl", "vl-", "glm-4v", "glm-4.5v",
-        "qwen-vl", "qwen2-vl", "qwen2.5-vl", "qwen3-vl", "qvq", "step-1v",
-        "step-1o", "doubao-vision", "hunyuan-vision", "kimi-vl", "minicpm-v",
-        "llava", "pixtral", "internvl", "molmo", "idefics", "gpt-4o",
-        "gpt-4.1", "gpt-5", "gemini", "claude-3", "claude-4", "claude-sonnet",
-        "claude-opus", "claude-haiku",
+        "vl", "vision", "multimodal", "-img", "image", "omni", "s2", "s1", "flash-image",
+    )
+
+    /** 模型 id 里代表推理能力的词段。 */
+    private val REASONING_HINTS = listOf(
+        "thinking", "-r1", "reason", "qwq", "o1", "o3", "o4", "-think",
+    )
+
+    /** 模型 id 里代表工具调用能力的词段。 */
+    private val TOOL_HINTS = listOf(
+        "tool", "function", "agent", "coder", "code",
     )
 
 }

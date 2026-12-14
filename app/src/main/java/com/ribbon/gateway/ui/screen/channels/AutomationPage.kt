@@ -1,7 +1,7 @@
 package com.ribbon.gateway.ui.screen.channels
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,28 +10,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.Text
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.channel.impl.AutoClawCNChannel
 import com.ribbon.gateway.channel.impl.DumateChannel
-import com.ribbon.gateway.channel.impl.InternInkStoneChannel
 import com.ribbon.gateway.channel.impl.LoomyChannel
 import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyBase
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
+import com.ribbon.gateway.channel.impl.InternInkStoneChannel
 import com.ribbon.gateway.channel.impl.XfyunChannel
 import com.ribbon.gateway.core.TaskOutcome
 import com.ribbon.gateway.core.TaskProgress
@@ -42,20 +41,23 @@ import com.ribbon.gateway.data.TaskStatus
 import com.ribbon.gateway.store.Account
 import com.ribbon.gateway.ui.core.WbTheme
 import kotlinx.coroutines.CancellationException
-
-/**
- * 活动任务页。按渠道渲染对应内容。
- */
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 
 /** 一类渠道任务的 UI 状态：订阅 runId，历史结果打底，进度覆盖。 */
 private class AutomationTaskRun(
     val context: android.content.Context,
     val provider: String,
     val kind: String,
-    val allAccounts: List<Account>,
+    var allAccounts: List<Account>,
     val allowSavedRetry: Boolean,
     var action: suspend (Account) -> TaskOutcome,
+    var onRunFinished: (TaskProgress) -> Unit,
 ) {
+    private val pendingTerminalRuns = mutableSetOf<String>()
     var runId by mutableStateOf<String?>(null)
     var progress by mutableStateOf<TaskProgress?>(null)
     var results by mutableStateOf<Map<String, TaskAccountResult>>(emptyMap())
@@ -64,16 +66,17 @@ private class AutomationTaskRun(
 
     fun restore() {
         val active = TaskRunner.activeRun(context, provider, kind)
-        results = TaskRunner.savedResults(context, provider, kind) +
-            active?.perAccount.orEmpty()
+        results = TaskRunner.savedResults(context, provider, kind) + active?.perAccount.orEmpty()
         if (active != null) {
             runId = active.runId
             progress = active
+            pendingTerminalRuns.add(active.runId)
             retryExhausted = false
         }
     }
 
     private fun show(id: String) {
+        pendingTerminalRuns.add(id)
         runId = id
         results = TaskRunner.savedResults(context, provider, kind)
         progress = TaskRunner.progress(context, id)
@@ -83,6 +86,7 @@ private class AutomationTaskRun(
     fun start(accounts: List<Account>) {
         val active = TaskRunner.activeRun(context, provider, kind)
         if (active != null) {
+            pendingTerminalRuns.add(active.runId)
             runId = active.runId
             progress = active
             results = TaskRunner.savedResults(context, provider, kind) + active.perAccount
@@ -101,9 +105,13 @@ private class AutomationTaskRun(
     }
 
     fun accept(p: TaskProgress) {
-        if (p.runId != runId) return
-        progress = p
-        results = results + p.perAccount
+        synchronized(this) {
+            if (p.runId != runId) return
+            if (p.active) pendingTerminalRuns.add(p.runId)
+            progress = p
+            results = results + p.perAccount
+            if (!p.active && pendingTerminalRuns.remove(p.runId)) onRunFinished(p)
+        }
     }
 
     val canRetry: Boolean
@@ -119,19 +127,26 @@ private class AutomationTaskRun(
         }
 }
 
+private val automationTaskRuns = HashMap<String, AutomationTaskRun>()
+
 @Composable
 private fun rememberAutomationTaskRun(
     provider: String,
     kind: String,
     accounts: List<Account>,
     allowSavedRetry: Boolean = false,
+    onRunFinished: (TaskProgress) -> Unit = {},
     action: suspend (Account) -> TaskOutcome,
 ): AutomationTaskRun {
-    val context = LocalContext.current
+    val context = LocalContext.current.applicationContext
     val state = remember(context, provider, kind) {
-        AutomationTaskRun(context, provider, kind, accounts, allowSavedRetry, action)
+        automationTaskRuns.getOrPut("$provider/$kind") {
+            AutomationTaskRun(context, provider, kind, accounts, allowSavedRetry, action, onRunFinished)
+        }
     }
     state.action = action
+    state.onRunFinished = onRunFinished
+    state.allAccounts = accounts
     LaunchedEffect(context, provider, kind) { state.restore() }
     val runId = state.runId
     DisposableEffect(runId) {
@@ -142,84 +157,1041 @@ private fun rememberAutomationTaskRun(
     return state
 }
 
-/** 每账号执行结果与批量进度；只展示该渠道账号。 */
-@Composable
-private fun AutomationTaskResults(run: AutomationTaskRun, accounts: List<Account>) {
-    val rows = accounts.mapNotNull { a -> run.results[a.uid]?.let { a to it } }
-    val p = run.progress
-    if (rows.isEmpty() && p == null) return
-    val context = LocalContext.current
-    // 长结果只在弹窗里展开，列表仍保持最多三行
-    var detail by remember { mutableStateOf<Pair<Account, TaskAccountResult>?>(null) }
-    ChCard {
-        if (p != null) {
-            ChText(
-                text = if (p.active) "正在执行 " + p.done + "/" + p.total
-                else "本批完成 " + p.done + "/" + p.total,
-                weight = FontWeight.Medium,
-            )
-            if (p.active) {
-                Spacer(Modifier.height(WbTheme.dimens.xs))
-                ChTextButton(text = "取消本批", onClick = { TaskRunner.cancel(p.runId) })
+/** 一个账号的一项任务，payload 保留执行所需的原渠道任务对象。 */
+private data class AccountTask(
+    val key: String,
+    val title: String,
+    val description: String,
+    val detail: String,
+    val eligible: Boolean,
+    val stateLabel: String,
+    val done: Boolean = false,
+    val started: Boolean = false,
+    val payload: Any? = null,
+)
+
+private data class BuddyAccountData(
+    val status: WorkBuddyBase.TravelStatus?,
+    val locations: List<WorkBuddyBase.TravelLocation>,
+)
+
+private data class DumateAccountData(val drawRemaining: Int)
+
+private data class LoomyAccountData(
+    val balance: Triple<Int, Int, Int>?,
+    val activation: org.json.JSONObject?,
+    val invites: List<Triple<String, Int, Int>>,
+)
+
+private data class AccountTaskSnapshot(
+    val uid: String,
+    val tasks: List<AccountTask> = emptyList(),
+    val error: String = "",
+    val extra: Any? = null,
+)
+
+private data class AggregateTaskRow(
+    val key: String,
+    val title: String,
+    val description: String,
+    val detail: String,
+    val eligibleAccounts: List<Account>,
+    val completedAccounts: Int,
+    val startedAccounts: Int,
+    val totalAccounts: Int,
+    val queriedAccounts: Int,
+)
+
+/** 渠道级查询缓存；页面离开后保留，执行进度由 TaskRunner 单独恢复。 */
+private class AutomationPageState(
+    context: android.content.Context,
+    val provider: String,
+    var accounts: List<Account>,
+) {
+    private val scope = (context.applicationContext as com.ribbon.gateway.RibbonApp).appScope
+    private val queryPermits = Semaphore(3)
+    var snapshots by mutableStateOf<Map<String, AccountTaskSnapshot>>(emptyMap())
+    var loading by mutableStateOf(false)
+    var loadedAtMs by mutableStateOf(0L)
+    var executionVersion by mutableStateOf(0)
+    private var forcedRefreshQueued = false
+    private val handledRunIds = mutableSetOf<String>()
+
+    val rows: List<AggregateTaskRow>
+        get() {
+            val grouped = snapshots.values.flatMap { snap ->
+                snap.tasks.map { snap.uid to it }
+            }.groupBy { it.second.key }
+            return grouped.mapNotNull { (key, entries) ->
+                val first = entries.first().second
+                val eligibleUids = entries.filter { it.second.eligible }.map { it.first }.toSet()
+                // 只展示确实还能自动完成的任务：无可执行账号或不支持自动完成的直接不显示
+                if (eligibleUids.isEmpty()) return@mapNotNull null
+                AggregateTaskRow(
+                    key = key,
+                    title = first.title,
+                    description = first.description,
+                    detail = first.detail,
+                    eligibleAccounts = accounts.filter { it.uid in eligibleUids },
+                    completedAccounts = entries.count { it.second.done },
+                    startedAccounts = entries.count { it.second.started },
+                    totalAccounts = accounts.size,
+                    queriedAccounts = snapshots.size,
+                )
+            }.sortedWith(compareBy({ it.title }, { it.key }))
+        }
+
+    fun reload(force: Boolean = false) {
+        if (loading) {
+            if (force) forcedRefreshQueued = true
+            return
+        }
+        val currentAccounts = accounts
+        val currentUids = currentAccounts.map { it.uid }.toSet()
+        snapshots = snapshots.filterKeys { it in currentUids }
+        val pendingAccounts = if (force) currentAccounts else {
+            currentAccounts.filter { snapshots[it.uid] == null }
+        }
+        if (pendingAccounts.isEmpty()) {
+            loadedAtMs = System.currentTimeMillis()
+            return
+        }
+        loading = true
+        if (force && provider == "dumate") {
+            val ch = ChannelRegistry.byId("dumate") as? DumateChannel
+            currentAccounts.forEach { ch?.invalidateTaskCache(it.uid) }
+        }
+        scope.launch {
+            try {
+                pendingAccounts.map { account ->
+                    async {
+                        queryPermits.withPermit {
+                            val snap = try {
+                                queryAccountTasks(provider, account)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                AccountTaskSnapshot(
+                                    uid = account.uid,
+                                    error = e.message ?: e.javaClass.simpleName,
+                                )
+                            }
+                            synchronized(this@AutomationPageState) {
+                                if (accounts.any { it.uid == account.uid }) {
+                                    snapshots = snapshots + (account.uid to snap)
+                                }
+                            }
+                        }
+                    }
+                }.awaitAll()
+                loadedAtMs = System.currentTimeMillis()
+            } finally {
+                loading = false
+                if (forcedRefreshQueued) {
+                    forcedRefreshQueued = false
+                    reload(force = true)
+                } else if (accounts.any { snapshots[it.uid] == null }) {
+                    reload()
+                }
             }
         }
-        rows.forEach { (a, result) ->
-            ChText(
-                text = a.nickname.ifEmpty { a.uid } + "：" + result.message,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { detail = a to result },
-                style = WbTheme.type.caption,
-                color = when (result.status) {
-                    TaskStatus.success -> WbTheme.colors.ok
-                    TaskStatus.failed, TaskStatus.invalid -> WbTheme.colors.bad
-                    TaskStatus.rateLimited, TaskStatus.interrupted, TaskStatus.cancelled ->
-                        WbTheme.colors.warn
-                    else -> WbTheme.colors.textSecondary
-                },
-                maxLines = 3,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-            )
-        }
-        if (run.canRetry && p?.active != true) {
-            Spacer(Modifier.height(WbTheme.dimens.xs))
-            ChTextButton(
-                text = "重试失败账号",
-                tone = ChTone.ACCENT,
-                onClick = { run.retry() },
-            )
+    }
+
+    fun updateDumateRemaining(uid: String, remaining: Int) {
+        synchronized(this) {
+            val old = snapshots[uid] ?: return
+            val data = old.extra as? DumateAccountData ?: return
+            snapshots = snapshots + (uid to old.copy(extra = data.copy(drawRemaining = remaining)))
         }
     }
-    detail?.let { (a, result) ->
-        val fullText = "昵称：" + a.nickname.ifEmpty { "未设置" } +
-            "\n渠道：" + a.provider +
-            "\nuid：" + a.uid +
-            "\n结果：" + result.message
-        com.ribbon.gateway.ui.core.components.WbDialog(
-            title = "账号执行结果",
-            onDismiss = { detail = null },
-            message = fullText,
-            confirmText = "复制全部",
-            onConfirm = {
-                val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                    as android.content.ClipboardManager
-                cm.setPrimaryClip(android.content.ClipData.newPlainText("任务执行结果", fullText))
-                chToast(context, "已复制完整结果")
-                detail = null
-            },
-        )
+
+    /** 批次终态只处理一次：先更新本地状态，再强制回查。 */
+    fun onRunFinished(key: String, progress: TaskProgress) {
+        synchronized(this) {
+            if (!handledRunIds.add(progress.runId)) return
+            executionVersion++
+        }
+        applyTaskResults(key, progress)
+        reload(force = true)
+    }
+
+    private fun applyTaskResults(key: String, progress: TaskProgress) {
+        synchronized(this) {
+            for ((uid, result) in progress.perAccount) {
+                val old = snapshots[uid] ?: continue
+                val newTasks = old.tasks.map { task ->
+                    if (task.key != key) return@map task
+                    when (result.status) {
+                        TaskStatus.success, TaskStatus.alreadyDone -> {
+                            if (provider == "dumate" && result.status != TaskStatus.success) {
+                                task.copy(stateLabel = "未确认完成：" + result.message)
+                            } else if (provider == "dumate") {
+                                val raw = task.payload as? DumateChannel.ActivityTask
+                                if (raw == null) {
+                                    task.copy(
+                                        eligible = false,
+                                        stateLabel = "已确认，待刷新核对",
+                                        started = true,
+                                    )
+                                } else {
+                                    val newDone = (raw.done + 1).coerceAtMost(raw.repeat)
+                                    task.copy(
+                                        eligible = newDone < raw.repeat,
+                                        stateLabel = (if (newDone < raw.repeat) "部分完成 " else "已完成 ") +
+                                            newDone + "/" + raw.repeat,
+                                        done = newDone >= raw.repeat,
+                                        started = newDone > 0,
+                                        payload = raw.copy(done = newDone),
+                                    )
+                                }
+                            } else {
+                                task.copy(
+                                    eligible = false,
+                                    stateLabel = if (provider == "loomy") "已完成" else "已领取",
+                                    done = true,
+                                    started = true,
+                                )
+                            }
+                        }
+                        TaskStatus.failed, TaskStatus.rateLimited, TaskStatus.invalid,
+                        TaskStatus.cancelled, TaskStatus.interrupted ->
+                            task.copy(stateLabel = "未完成：" + result.message)
+                        TaskStatus.waiting, TaskStatus.running -> task
+                    }
+                }
+                snapshots = snapshots + (uid to old.copy(tasks = newTasks))
+            }
+        }
     }
 }
+
+private val automationPageStates = HashMap<String, AutomationPageState>()
+
+@Composable
+private fun rememberAutomationPageState(
+    provider: String,
+    accounts: List<Account>,
+): AutomationPageState {
+    val context = LocalContext.current
+    val state = remember(provider) {
+        automationPageStates.getOrPut(provider) {
+            AutomationPageState(context.applicationContext, provider, accounts)
+        }
+    }
+    state.accounts = accounts
+    val accountKeys = accounts.map { it.uid }
+    LaunchedEffect(provider, accountKeys) { state.reload() }
+    return state
+}
+
+/** 拉取并归一化一个账号的任务。 */
+private suspend fun queryAccountTasks(provider: String, account: Account): AccountTaskSnapshot =
+    when (provider) {
+        "buddy" -> {
+            val ch = ChannelRegistry.byId("buddy") as? WorkBuddyChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val status = ch.travelStatus(account)
+            val locations = ch.travelLocations(account).orEmpty()
+            val travelState = when {
+                status == null -> ""
+                status.arrived -> "已到达，可领取"
+                status.state == "traveling" -> {
+                    val seconds = status.remainingSeconds
+                    val hours = seconds / 3600
+                    val minutes = (seconds % 3600) / 60
+                    "旅行中 · 剩余 " + if (hours > 0) "${hours}小时${minutes}分" else "${minutes}分"
+                }
+                status.dailyLimitReached -> "今日旅行已完成"
+                status.state == "idle" -> "未开始旅行"
+                else -> "当前不可领取"
+            }
+            val tasks = if (status == null) emptyList() else listOf(
+                AccountTask(
+                    key = "travel.claim",
+                    title = "旅行奖励",
+                    description = "",
+                    detail = "",
+                    eligible = status.arrived,
+                    stateLabel = travelState,
+                    done = status.dailyLimitReached && !status.arrived,
+                    started = status.state == "traveling" || status.arrived || status.dailyLimitReached,
+                ),
+            )
+            AccountTaskSnapshot(
+                uid = account.uid,
+                tasks = tasks,
+                error = if (status == null) ch.lastTravelError.ifEmpty { "旅行状态查询失败" } else "",
+                extra = BuddyAccountData(status, locations),
+            )
+        }
+        "dumate" -> {
+            val ch = ChannelRegistry.byId("dumate") as? DumateChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val remaining = ch.drawRemaining(account)
+            val extra = DumateAccountData(remaining)
+            val tasks = ch.fetchActivityTasks(account)
+                ?: return AccountTaskSnapshot(
+                    uid = account.uid,
+                    error = ch.lastTaskError.ifEmpty { "任务查询失败" },
+                    extra = extra,
+                )
+            AccountTaskSnapshot(
+                uid = account.uid,
+                tasks = tasks.map { task ->
+                    AccountTask(
+                        key = task.taskId.toString(),
+                        title = task.title,
+                        description = "",
+                        detail = task.taskType + " · " + task.rewardPoints + " 积分",
+                        eligible = task.automatable,
+                        stateLabel = if (task.automatable) {
+                            "可完成 " + task.done + "/" + task.repeat
+                        } else "不可自动完成",
+                        done = task.repeat > 0 && task.done >= task.repeat,
+                        started = task.done > 0,
+                        payload = task,
+                    )
+                },
+                extra = extra,
+            )
+        }
+        "raccoon" -> {
+            val ch = ChannelRegistry.byId("raccoon") as? RaccoonChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val tasks = ch.fetchLoginTasks(account)
+                ?: return AccountTaskSnapshot(
+                    account.uid, error = ch.lastTaskError.ifEmpty { "任务查询失败" })
+            AccountTaskSnapshot(account.uid, tasks = tasks.map { task ->
+                val loginReward = task.key == "desktop_login" || task.key == "mobile_login"
+                AccountTask(
+                    key = task.key,
+                    title = taskTitle(task.key),
+                    description = "",
+                    detail = "+" + task.points + " 积分",
+                    eligible = loginReward && task.claimable,
+                    stateLabel = raccoonTaskState(task),
+                    done = task.claimed,
+                    started = task.claimed ||
+                        task.status.equals("in_progress", ignoreCase = true),
+                    payload = task,
+                )
+            })
+        }
+        "intern" -> {
+            val ch = ChannelRegistry.byId("intern") as? InternInkStoneChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val grant = ch.freeGrantStatus(account)
+                ?: return AccountTaskSnapshot(account.uid, error = "新人礼包状态查询失败")
+            AccountTaskSnapshot(account.uid, tasks = listOf(
+                AccountTask(
+                    key = "free_grant",
+                    title = "新人免费额度",
+                    description = "墨点礼包，每个号只能领一次",
+                    detail = grant.packageId.ifEmpty { "新人礼包" },
+                    eligible = grant.claimable,
+                    stateLabel = if (grant.received) "已领取" else "可领取",
+                    done = grant.received,
+                    started = grant.received,
+                    payload = grant,
+                ),
+            ))
+        }
+        "xfyun" -> {
+            val ch = ChannelRegistry.byId("xfyun") as? XfyunChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val tasks = ch.rewardTasks(account)
+                ?: return AccountTaskSnapshot(account.uid, error = "奖励任务查询失败")
+            AccountTaskSnapshot(account.uid, tasks = tasks.map { task ->
+                AccountTask(
+                    key = task.key,
+                    title = task.title,
+                    description = "",
+                    detail = "+" + task.points + " 积分",
+                    eligible = task.claimed != true,
+                    stateLabel = when (task.claimed) {
+                        true -> "已领取"
+                        false -> "可领取"
+                        null -> "状态未知，可尝试领取"
+                    },
+                    done = task.claimed == true,
+                    started = task.claimed == true,
+                    payload = task,
+                )
+            })
+        }
+        "loomy" -> {
+            val ch = ChannelRegistry.byId("loomy") as? LoomyChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val extra = LoomyAccountData(
+                balance = ch.pointsBalance(account),
+                activation = ch.activationStatus(account),
+                invites = ch.invitationCodes(account),
+            )
+            val state = ch.fetchTasks(account)
+                ?: return AccountTaskSnapshot(
+                    uid = account.uid,
+                    error = ch.lastTaskError.ifEmpty { "新手任务查询失败" },
+                    extra = extra,
+                )
+            AccountTaskSnapshot(
+                uid = account.uid,
+                tasks = state.done.map { (key, entry) ->
+                    AccountTask(
+                        key = key,
+                        title = entry.first,
+                        description = "",
+                        detail = "",
+                        eligible = !entry.second,
+                        stateLabel = if (entry.second) "已完成" else "可完成",
+                        done = entry.second,
+                        started = entry.second,
+                    )
+                },
+                extra = extra,
+            )
+        }
+        "autoclaw-cn" -> {
+            val ch = ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel
+                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
+            val tasks = ch.fetchTasks(account)
+                ?: return AccountTaskSnapshot(
+                    account.uid, error = ch.lastTaskError.ifEmpty { "任务查询失败" })
+            AccountTaskSnapshot(account.uid, tasks = tasks.filter { it.type != "daily" }.map { task ->
+                val done = task.status == "completed" || task.status == "claimed"
+                AccountTask(
+                    key = task.id,
+                    title = task.title,
+                    description = "",
+                    detail = if (task.points > 0) "+" + task.points + " 积分" else "",
+                    eligible = !done && task.clientTriggered,
+                    stateLabel = when {
+                        done -> "已领取"
+                        !task.clientTriggered -> "需在客户端完成"
+                        else -> "可领取"
+                    },
+                    done = done,
+                    started = done,
+                    payload = task,
+                )
+            })
+        }
+        else -> AccountTaskSnapshot(account.uid, error = "该渠道暂无活动任务")
+    }
+
+/** 执行聚合行中的一个账号任务。 */
+private suspend fun executeAccountTask(
+    state: AutomationPageState,
+    key: String,
+    account: Account,
+): TaskOutcome = when (state.provider) {
+    "buddy" -> {
+        val ch = ChannelRegistry.byId("buddy") as? WorkBuddyChannel
+        val result = ch?.travelClaim(account)
+        if (result != null) TaskOutcome.Success("领取成功，获得 " + result.credit + " 积分")
+        else TaskOutcome.Failed(ch?.lastTravelError.orEmpty().ifEmpty { "领取失败" })
+    }
+    "dumate" -> {
+        val task = state.snapshots[account.uid]?.tasks?.firstOrNull { it.key == key }
+            ?.payload as? DumateChannel.ActivityTask
+            ?: return TaskOutcome.Failed("任务状态已变化，请刷新后重试")
+        val ch = ChannelRegistry.byId("dumate") as? DumateChannel
+        val result = ch?.completeTask(account, task)
+        if (result?.verified == true) TaskOutcome.Success(result.message.ifEmpty { "已完成" })
+        else TaskOutcome.Failed(result?.message.orEmpty().ifEmpty { "任务未确认完成" })
+    }
+    "raccoon" -> {
+        val ch = ChannelRegistry.byId("raccoon") as? RaccoonChannel
+        val result = when (key) {
+            "desktop_login" -> ch?.claimLoginReward(account, "desktop")
+            "mobile_login" -> ch?.claimLoginReward(account, "mobile")
+            else -> return TaskOutcome.Failed("该任务没有自动领取入口")
+        }
+        checkinTaskOutcome(result)
+    }
+    "intern" -> {
+        val ch = ChannelRegistry.byId("intern") as? InternInkStoneChannel
+        if (ch == null) return TaskOutcome.Failed("渠道不可用")
+        if (key != "free_grant") return TaskOutcome.Failed("该任务没有自动领取入口")
+        val (ok, message) = ch.claimFreeGrant(account)
+        if (ok) TaskOutcome.Success(message) else TaskOutcome.Failed(message)
+    }
+    "xfyun" -> {
+        val ch = ChannelRegistry.byId("xfyun") as? XfyunChannel
+        checkinTaskOutcome(ch?.claimReward(account, key))
+    }
+    "loomy" -> {
+        val ch = ChannelRegistry.byId("loomy") as? LoomyChannel
+        checkinTaskOutcome(ch?.completeTask(account, key))
+    }
+    "autoclaw-cn" -> {
+        val ch = ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel
+        checkinTaskOutcome(ch?.claimTask(account, key))
+    }
+    else -> TaskOutcome.Failed("该渠道暂无可执行任务")
+}
+
+/** 批次真实进度与逐账号结果。 */
+@Composable
+private fun AutomationRunDetails(run: AutomationTaskRun, accounts: List<Account>) {
+    val p = run.progress
+    if (p != null) {
+        ChText(
+            text = (if (p.active) "正在执行 " else "本批完成 ") + p.done + "/" + p.total,
+            weight = FontWeight.Medium,
+        )
+    }
+    accounts.forEach { account ->
+        val result = run.results[account.uid] ?: return@forEach
+        ChText(
+            text = account.nickname.ifEmpty { account.uid } + "：" + result.message,
+            style = WbTheme.type.caption,
+            color = when (result.status) {
+                TaskStatus.success -> WbTheme.colors.ok
+                TaskStatus.failed, TaskStatus.invalid -> WbTheme.colors.bad
+                TaskStatus.rateLimited, TaskStatus.interrupted, TaskStatus.cancelled ->
+                    WbTheme.colors.warn
+                else -> WbTheme.colors.textSecondary
+            },
+            maxLines = 3,
+        )
+    }
+    if (p?.active == true) {
+        ChTextButton(text = "取消本批", onClick = { TaskRunner.cancel(p.runId) })
+    } else if (run.canRetry) {
+        ChTextButton(text = "重试失败账号", tone = ChTone.ACCENT, onClick = { run.retry() })
+    }
+}
+
+/** 同一任务跨账号的聚合行：只展示任务，执行统一由卡片顶部的一键完成触发。 */
+@Composable
+private fun AggregateTaskRowView(state: AutomationPageState, row: AggregateTaskRow) {
+    var expanded by remember { mutableStateOf(false) }
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+    ) {
+        ChText(text = row.title, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+        ChTextButton(
+            text = if (expanded) "收起" else "明细",
+            onClick = { expanded = !expanded },
+        )
+    }
+    if (expanded) {
+        state.accounts.forEach { account ->
+            val snap = state.snapshots[account.uid]
+            val task = snap?.tasks?.firstOrNull { it.key == row.key }
+            if (snap?.error?.isNotEmpty() == true) {
+                ChText(
+                    text = account.nickname.ifEmpty { account.uid } + "：" + snap.error,
+                    style = WbTheme.type.caption,
+                    color = WbTheme.colors.bad,
+                    maxLines = 3,
+                )
+            } else if (task != null) {
+                ChText(
+                    text = account.nickname.ifEmpty { account.uid } + "：" + task.stateLabel,
+                    style = WbTheme.type.caption,
+                    color = WbTheme.colors.textSecondary,
+                )
+            }
+        }
+    }
+}
+
+/** 一个渠道的主任务卡，内部按稳定任务 key 分行。 */
+@Composable
+private fun AggregateTaskCard(state: AutomationPageState) {
+    val failedCount = state.snapshots.values.count { it.error.isNotEmpty() }
+    val rows = state.rows
+    val allAccounts = remember(rows) { rows.flatMap { it.eligibleAccounts }.distinctBy { it.uid } }
+    val allRun = rememberAutomationTaskRun(
+        state.provider, state.provider + ".task.__all__", state.accounts, allowSavedRetry = true,
+        onRunFinished = { state.onRunFinished("", it) },
+    ) { account ->
+        // 一个账号把当前可执行的任务全部依次做完
+        val keys = state.rows
+            .filter { row -> row.eligibleAccounts.any { it.uid == account.uid } }
+            .map { it.key }
+        if (keys.isEmpty()) return@rememberAutomationTaskRun TaskOutcome.Failed("没有可完成任务")
+        var done = 0
+        val errors = mutableListOf<String>()
+        for (key in keys) {
+            when (val r = executeAccountTask(state, key, account)) {
+                is TaskOutcome.Success, is TaskOutcome.AlreadyDone -> done++
+                is TaskOutcome.Failed -> errors.add(r.message)
+                is TaskOutcome.RateLimited -> errors.add(r.message)
+                is TaskOutcome.Invalid -> errors.add(r.message)
+            }
+        }
+        if (errors.isEmpty()) TaskOutcome.Success("完成 " + done + " 项")
+        else TaskOutcome.Failed("完成 " + done + " 项，失败 " + errors.size + "：" + errors.first())
+    }
+    // 任务行数量不可控，卡片高度会远超背景采样纹理，关闭采样避免整卡绘制成黑块
+    ChCard(sampleBackdrop = false) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                ChText(text = "渠道任务", weight = FontWeight.SemiBold)
+                ChText(
+                    text = "已查询 " + state.snapshots.size + "/" + state.accounts.size +
+                        " 个账号" + if (failedCount > 0) " · 失败 $failedCount" else "",
+                    style = WbTheme.type.caption,
+                    color = WbTheme.colors.textSecondary,
+                )
+                if (state.loading) {
+                    ChText(
+                        text = "后台小批查询中，任务随结果逐步显示",
+                        style = WbTheme.type.caption,
+                        color = WbTheme.colors.textSecondary,
+                    )
+                }
+            }
+            ChTextButton(
+                text = "刷新",
+                enabled = !state.loading,
+                onClick = { state.reload(force = true) },
+            )
+        }
+        if (allAccounts.isNotEmpty() || allRun.busy) {
+            Spacer(Modifier.height(WbTheme.dimens.sm))
+            ChTextButton(
+                text = if (allRun.busy) {
+                    "全部完成中 " + (allRun.progress?.done ?: 0) + "/" +
+                        (allRun.progress?.total ?: 0)
+                } else "一键完成全部",
+                tone = ChTone.ACCENT,
+                enabled = !allRun.busy,
+                bold = true,
+                onClick = { allRun.start(allAccounts) },
+            )
+        }
+        if (rows.isEmpty() && !state.loading) {
+            Spacer(Modifier.height(WbTheme.dimens.sm))
+            ChText(
+                text = "没有可完成的任务；可点上方刷新重试",
+                color = WbTheme.colors.textSecondary,
+            )
+        }
+        rows.forEach { row ->
+            ChDivider(Modifier.padding(vertical = WbTheme.dimens.sm))
+            AggregateTaskRowView(state, row)
+        }
+        if (allRun.busy || allRun.results.isNotEmpty()) {
+            Spacer(Modifier.height(WbTheme.dimens.sm))
+            AutomationRunDetails(allRun, state.accounts)
+        }
+    }
+}
+
+/** 执行一个账号的批量抽奖，剩余次数与奖品全部使用渠道返回值。 */
+private suspend fun executeDumateLottery(
+    state: AutomationPageState,
+    account: Account,
+): TaskOutcome {
+    val ch = ChannelRegistry.byId("dumate") as? DumateChannel
+        ?: return TaskOutcome.Failed("渠道不可用")
+    val batch = ch.drawLotteryAll(account)
+    state.updateDumateRemaining(account.uid, batch.remaining)
+    val prizes = batch.won.joinToString("、") { prize ->
+        prize.prizeName + if (prize.prizeValue >= 0) "×" + prize.prizeValue else ""
+    }
+    val summary = buildString {
+        append("抽中 ")
+        append(batch.won.size)
+        append(" 次")
+        if (prizes.isNotEmpty()) append("：").append(prizes)
+        append(" · 剩余 ")
+        if (batch.remaining >= 0) append(batch.remaining) else append("未知")
+        if (batch.message.isNotEmpty()) append(" · ").append(batch.message)
+    }
+    return when {
+        batch.remaining < 0 -> TaskOutcome.Failed(summary)
+        batch.remaining > 0 && batch.message.isNotEmpty() -> TaskOutcome.Failed(summary)
+        batch.won.isNotEmpty() -> TaskOutcome.Success(summary)
+        batch.remaining == 0 -> TaskOutcome.AlreadyDone(summary)
+        else -> TaskOutcome.Failed(summary)
+    }
+}
+
+/** Dumate 成长计划抽奖聚合卡。 */
+@Composable
+private fun DumateLotteryControls(state: AutomationPageState) {
+    val queried = state.accounts.mapNotNull { account ->
+        state.snapshots[account.uid]?.let { account to it }
+    }
+    val remainingRows = queried.map { (account, snapshot) ->
+        account to ((snapshot.extra as? DumateAccountData)?.drawRemaining ?: -1)
+    }
+    val drawable = remainingRows.filter { it.second > 0 }
+    val failed = remainingRows.filter { it.second < 0 }
+    val totalRemaining = drawable.sumOf { it.second }
+    val run = rememberAutomationTaskRun(
+        "dumate", "lottery.all", state.accounts, allowSavedRetry = true,
+        onRunFinished = { state.onRunFinished("", it) },
+    ) { account -> executeDumateLottery(state, account) }
+    var expanded by remember { mutableStateOf(false) }
+    ChCard(sampleBackdrop = false) {
+        ChText(text = "成长计划抽奖", weight = FontWeight.SemiBold)
+        ChText(
+            text = "可抽账号 " + drawable.size + " · 剩余次数合计 " + totalRemaining +
+                if (run.progress != null) {
+                    (if (run.busy) " · 抽取账号 " else " · 本批账号 ") +
+                        run.progress!!.done + "/" + run.progress!!.total
+                } else "",
+            style = WbTheme.type.caption,
+            color = if (drawable.isNotEmpty()) WbTheme.colors.textPrimary
+            else WbTheme.colors.textSecondary,
+            maxLines = 2,
+        )
+        if (failed.isNotEmpty()) {
+            ChText(
+                text = "次数查询失败 " + failed.size + " 个：" +
+                    failed.joinToString("、") { (account, _) ->
+                        account.nickname.ifEmpty { account.uid }
+                    },
+                style = WbTheme.type.caption,
+                color = WbTheme.colors.warn,
+                maxLines = 3,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm)) {
+            ChTextButton(
+                text = if (expanded) "收起明细" else "账号明细",
+                onClick = { expanded = !expanded },
+            )
+            if (drawable.isNotEmpty() || run.busy) {
+                ChTextButton(
+                    text = if (run.busy) "抽取中" else "一键抽取",
+                    tone = ChTone.ACCENT,
+                    enabled = !run.busy,
+                    bold = true,
+                    onClick = { run.start(drawable.map { it.first }) },
+                )
+            }
+        }
+        if (expanded) {
+            remainingRows.forEach { (account, remaining) ->
+                ChText(
+                    text = account.nickname.ifEmpty { account.uid } + "：" +
+                        if (remaining >= 0) "剩余 $remaining 次" else "次数查询失败",
+                    style = WbTheme.type.caption,
+                    color = if (remaining < 0) WbTheme.colors.warn else WbTheme.colors.textSecondary,
+                )
+            }
+            AutomationRunDetails(run, state.accounts)
+        }
+    }
+}
+
+/** 单号操作专用账号选择，不作为页面任务列表。 */
+@Composable
+private fun AccountDropdown(
+    accounts: List<Account>,
+    selectedUid: String?,
+    onSelect: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val selected = accounts.firstOrNull { it.uid == selectedUid } ?: accounts.firstOrNull()
+    val selectedName = selected?.let { account ->
+        account.nickname.ifEmpty { account.uid }
+    } ?: "未选择"
+    Box {
+        ChTextButton(
+            text = "账号：$selectedName",
+            onClick = { expanded = true },
+        )
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+            accounts.forEach { account ->
+                DropdownMenuItem(
+                    text = { ChText(account.nickname.ifEmpty { account.uid }) },
+                    onClick = {
+                        onSelect(account.uid)
+                        expanded = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Buddy 目的地出发保留单号控制。 */
+@Composable
+private fun BuddyDestinationControls(state: AutomationPageState) {
+    var selectedUid by remember { mutableStateOf(state.accounts.firstOrNull()?.uid) }
+    val account = state.accounts.firstOrNull { it.uid == selectedUid } ?: state.accounts.firstOrNull()
+        ?: return
+    val data = state.snapshots[account.uid]?.extra as? BuddyAccountData
+    ChCard {
+        ChText(text = "旅行目的地", weight = FontWeight.SemiBold)
+        AccountDropdown(state.accounts, account.uid) { selectedUid = it }
+        val travel = data?.status
+        val canDepart = travel?.state == "idle" && !travel.dailyLimitReached
+        if (travel != null && travel.state != "idle") {
+            ChText(
+                text = when {
+                    travel.arrived -> "已到达，请先领取奖励"
+                    travel.state == "traveling" -> "正在前往 " + travel.locationName +
+                        " · 剩余 " + (travel.remainingSeconds / 3600) + "小时" +
+                        ((travel.remainingSeconds % 3600) / 60) + "分"
+                    else -> "当前不能重复出发"
+                },
+                style = WbTheme.type.caption,
+                color = WbTheme.colors.textSecondary,
+            )
+        }
+        if (data == null) {
+            ChText(
+                text = "目的地尚未读取",
+                style = WbTheme.type.caption,
+                color = WbTheme.colors.textSecondary,
+            )
+        } else {
+            // 一键出发：所有空闲账号自动选第一个目的地出发，旅行中/已到达的跳过
+            val idleAccounts = state.accounts.filter { acc ->
+                val st = (state.snapshots[acc.uid]?.extra as? BuddyAccountData)?.status
+                st != null && st.state == "idle" && !st.dailyLimitReached
+            }
+            val firstLocation = data.locations.firstOrNull()
+            val allRun = rememberAutomationTaskRun(
+                "buddy", "travel.depart.all", state.accounts,
+                onRunFinished = { state.onRunFinished("", it) },
+            ) { a ->
+                val ch = ChannelRegistry.byId("buddy") as? WorkBuddyChannel
+                when {
+                    ch == null -> TaskOutcome.Failed("渠道不可用")
+                    else -> {
+                        val st = ch.travelStatus(a)
+                        val target = ch.travelLocations(a).orEmpty().firstOrNull() ?: firstLocation
+                        when {
+                            st == null -> TaskOutcome.Failed(
+                                ch.lastTravelError.ifEmpty { "旅行状态查询失败" })
+                            st.state != "idle" || st.dailyLimitReached -> TaskOutcome.AlreadyDone(
+                                if (st.arrived) "已到达，无需出发" else "已在旅行中")
+                            target == null -> TaskOutcome.Failed("没有可用目的地")
+                            else -> {
+                                val result = ch.travelDepart(a, target.id)
+                                if (result != null) TaskOutcome.Success("已出发前往 " + target.name)
+                                else TaskOutcome.Failed(ch.lastTravelError.ifEmpty { "出发失败" })
+                            }
+                        }
+                    }
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm)) {
+                ChTextButton(
+                    text = if (allRun.busy) {
+                        "出发中 " + (allRun.progress?.done ?: 0) + "/" + (allRun.progress?.total ?: 0)
+                    } else "一键出发 " + idleAccounts.size + " 个账号",
+                    tone = ChTone.ACCENT,
+                    bold = true,
+                    enabled = idleAccounts.isNotEmpty() && !allRun.busy,
+                    onClick = { allRun.start(idleAccounts) },
+                )
+            }
+            if (allRun.runId != null) AutomationRunDetails(allRun, idleAccounts)
+            data.locations.forEach { location ->
+                val run = rememberAutomationTaskRun(
+                    "buddy", "travel.depart." + location.id, state.accounts,
+                    onRunFinished = { state.onRunFinished("", it) },
+                ) { a ->
+                    val ch = ChannelRegistry.byId("buddy") as? WorkBuddyChannel
+                    val result = ch?.travelDepart(a, location.id)
+                    if (result != null) TaskOutcome.Success("已出发前往 " + location.name)
+                    else TaskOutcome.Failed(ch?.lastTravelError.orEmpty().ifEmpty { "出发失败" })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        ChText(text = location.name, weight = FontWeight.Medium)
+                        ChText(
+                            text = location.hoursMax.toString() + " 小时 · 最高 " +
+                                location.rewardMax + " 积分",
+                            style = WbTheme.type.caption,
+                            color = WbTheme.colors.textSecondary,
+                        )
+                    }
+                    ChTextButton(
+                        text = "出发",
+                        enabled = canDepart && !run.busy,
+                        onClick = { run.start(listOf(account)) },
+                    )
+                }
+                if (run.runId != null) AutomationRunDetails(run, listOf(account))
+            }
+        }
+    }
+}
+
+/** 顺序完成一个 Loomy 账号的新手任务及可选邀请绑定。 */
+private suspend fun executeLoomyAccountBatch(
+    state: AutomationPageState,
+    account: Account,
+    inviteCode: String,
+): TaskOutcome {
+    val ch = ChannelRegistry.byId("loomy") as? LoomyChannel
+        ?: return TaskOutcome.Failed("渠道不可用")
+    var completed = 0
+    var already = 0
+    var changed = false
+    val failures = mutableListOf<String>()
+    val taskState = try {
+        ch.fetchTasks(account)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        failures.add("新手任务查询：" + (e.message ?: "执行异常"))
+        null
+    }
+    if (taskState == null) {
+        if (failures.isEmpty()) failures.add("新手任务查询：" + ch.lastTaskError)
+    } else {
+        for ((key, entry) in taskState.done) {
+            if (entry.second) continue
+            val result = try {
+                ch.completeTask(account, key)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures.add(entry.first + "：" + (e.message ?: "执行异常"))
+                continue
+            }
+            when (result) {
+                is com.ribbon.gateway.channel.CheckinResult.Claimed -> {
+                    completed++
+                    changed = true
+                }
+                is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> already++
+                is com.ribbon.gateway.channel.CheckinResult.NotEligible ->
+                    failures.add(entry.first + "：" + result.reason)
+                is com.ribbon.gateway.channel.CheckinResult.Failed ->
+                    failures.add(entry.first + "：" + result.message)
+                null -> failures.add(entry.first + "：渠道未返回结果")
+            }
+        }
+    }
+
+    val extra = state.snapshots[account.uid]?.extra as? LoomyAccountData
+    val activation = extra?.activation
+    val bound = activation?.optBoolean("activated", false) == true ||
+        activation?.optString("appliedInvitationCode").orEmpty().isNotEmpty()
+    val inviteSummary = when {
+        inviteCode.isBlank() -> "跳过"
+        bound -> "已绑定，跳过"
+        else -> try {
+            val result = ch.activateWithCode(account, inviteCode)
+            when {
+                result.alreadyActivated -> result.message
+                result.ok -> {
+                    changed = true
+                    result.message.ifEmpty { "绑定成功" }
+                }
+                else -> {
+                    failures.add("邀请绑定：" + result.message)
+                    result.message
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failures.add("邀请绑定：" + (e.message ?: "执行异常"))
+            "失败"
+        }
+    }
+
+    val summary = "任务：完成 " + completed +
+        (if (already > 0) "，此前已完成 $already" else "") +
+        " · 邀请：" + inviteSummary +
+        if (failures.isEmpty()) "" else " · 失败：" + failures.joinToString("；")
+    return when {
+        failures.isNotEmpty() -> TaskOutcome.Failed(summary)
+        changed -> TaskOutcome.Success(summary)
+        else -> TaskOutcome.AlreadyDone(summary)
+    }
+}
+
+/** Loomy 邀请与新人任务的单号控制。 */
+@Composable
+private fun LoomySingleAccountControls(state: AutomationPageState) {
+    var selectedUid by remember { mutableStateOf(state.accounts.firstOrNull()?.uid) }
+    val account = state.accounts.firstOrNull { it.uid == selectedUid } ?: state.accounts.firstOrNull()
+        ?: return
+    val data = state.snapshots[account.uid]?.extra as? LoomyAccountData
+    var inviteInput by remember { mutableStateOf("") }
+    var inviteCode by remember { mutableStateOf("") }
+    val completeRun = rememberAutomationTaskRun(
+        "loomy", "account.complete", state.accounts,
+        onRunFinished = { state.onRunFinished("", it) },
+    ) { a -> executeLoomyAccountBatch(state, a, inviteCode) }
+    ChCard {
+        ChText(text = "邀请与新人任务", weight = FontWeight.SemiBold)
+        AccountDropdown(state.accounts, account.uid) { selectedUid = it }
+        val balance = data?.balance
+        ChText(
+            text = if (balance != null && balance.first >= 0) {
+                buildString {
+                    append("可用 ${balance.first}")
+                    if (balance.second >= 0) append(" · 永久 ${balance.second}")
+                    if (balance.third >= 0) append(" · 今日 ${balance.third}")
+                }
+            } else "积分余额未读取",
+            style = WbTheme.type.caption,
+            color = WbTheme.colors.textSecondary,
+            maxLines = 2,
+        )
+        val activation = data?.activation
+        val applied = activation?.optString("appliedInvitationCode").orEmpty()
+        ChText(
+            text = when {
+                applied.isNotEmpty() -> "已绑 $applied"
+                activation?.optBoolean("activated", false) == true -> "已绑定邀请码"
+                activation != null -> "未绑邀请码"
+                else -> "邀请码绑定状态未读取"
+            },
+            style = WbTheme.type.caption,
+            color = WbTheme.colors.textSecondary,
+        )
+        if (activation?.optBoolean("activated", false) != true && applied.isEmpty()) {
+            Spacer(Modifier.height(WbTheme.dimens.sm))
+            ChTextField(
+                value = inviteInput,
+                onValueChange = { inviteInput = it.uppercase() },
+                hint = "6 位邀请码（可留空，仅完成新人任务）",
+            )
+        }
+        ChTextButton(
+            text = if (completeRun.busy) {
+                "执行中 " + (completeRun.progress?.done ?: 0) + "/" +
+                    (completeRun.progress?.total ?: 0) + " 账号"
+            } else "一键完成当前账号",
+            tone = ChTone.ACCENT,
+            enabled = !completeRun.busy,
+            bold = true,
+            onClick = {
+                inviteCode = inviteInput.trim().uppercase()
+                completeRun.start(listOf(account))
+            },
+        )
+        data?.invites.orEmpty().forEach { invite ->
+            ChText(
+                text = "我的邀请码 ${invite.first} · ${invite.second}/${invite.third}",
+                style = WbTheme.type.micro,
+                color = WbTheme.colors.textSecondary,
+            )
+        }
+        if (completeRun.runId != null || completeRun.results[account.uid] != null) {
+            AutomationRunDetails(completeRun, listOf(account))
+        }
+    }
+}
+
 @Composable
 fun AutomationPage(
     channelId: String,
     accounts: List<Account>,
     onBack: () -> Unit,
 ) {
-    // 选中账号：多账号横滑选择，单账号直接显示昵称；各任务页只操作选中号。
-    var selectedUid by remember(channelId) { mutableStateOf(accounts.firstOrNull()?.uid) }
-    val acc = accounts.firstOrNull { it.uid == selectedUid } ?: accounts.firstOrNull()
+    val state = rememberAutomationPageState(channelId, accounts)
     Column(Modifier.fillMaxSize()) {
+        Spacer(Modifier.height(ChSpace.topInset))
         DetailHeader(
             title = when (channelId) {
                 "buddy" -> "活动任务"
@@ -228,411 +1200,56 @@ fun AutomationPage(
                 "autoclaw-cn" -> "一次性任务"
                 "raccoon" -> "登录任务"
                 "xfyun" -> "一次性奖励"
-                "intern" -> "新人免费额度"
+                "intern" -> "新人礼包"
                 else -> "活动任务"
             },
-            subtitle = when (channelId) {
-                "buddy" -> "伙伴旅行与奖励领取"
-                "dumate" -> "成长计划任务自动完成"
-                "loomy" -> "兑换码充值、邀请码绑定、新手任务"
-                "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
-                "raccoon" -> "桌面端、移动端一次性登录奖励"
-                "xfyun" -> "客户端下载奖励，每个号只能领一次"
-                "intern" -> "新人墨点礼包，每个号只能领一次"
-                else -> "签到与一次性任务"
-            },
+            subtitle = "",
             onBack = onBack,
             showImportExport = false,
         )
-        if (accounts.size > 1) {
-            // 多号选择器用 LazyRow：账号多时只组合可见项
-            androidx.compose.foundation.lazy.LazyRow(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = WbTheme.dimens.md, vertical = WbTheme.dimens.xs),
-                horizontalArrangement = Arrangement.spacedBy(WbTheme.dimens.xs),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                items(accounts.size, key = { i -> accounts[i].provider + "/" + accounts[i].uid }) { i ->
-                    val a = accounts[i]
-                    val selected = a.uid == acc?.uid
-                    ChTextButton(
-                        text = a.nickname.ifEmpty { a.uid },
-                        tone = if (selected) ChTone.ACCENT else ChTone.NEUTRAL,
-                        bold = selected,
-                        onClick = { selectedUid = a.uid },
-                    )
-                }
-            }
-        } else if (acc != null) {
-            ChText(
-                text = acc.nickname.ifEmpty { acc.uid },
-                modifier = Modifier.padding(
-                    horizontal = WbTheme.dimens.md,
-                    vertical = WbTheme.dimens.xs,
-                ),
-                style = WbTheme.type.caption,
-                color = WbTheme.colors.textSecondary,
-            )
+        if (accounts.isEmpty()) {
+            EmptyBlock("该渠道没有账号，请先登录")
+            return
         }
-        // 切换账号时重建任务页状态，避免上一个号的数据残留。
-        key(acc?.uid) {
-            when (channelId) {
-                "buddy" -> BuddyAutomation(acc, accounts)
-                "dumate" -> DumateAutomation(acc, accounts)
-                "raccoon" -> RaccoonAutomation(acc, accounts)
-                "xfyun" -> XfyunAutomation(acc, accounts)
-                "loomy" -> LoomyAutomation(acc, accounts)
-                "autoclaw-cn" -> AutoClawAutomation(channelId, acc, accounts)
-                "intern" -> InternAutomation(acc, accounts)
-                else -> EmptyBlock("该渠道暂无活动任务")
+        val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+        com.ribbon.gateway.ui.core.WbGlassScrollEffects(scrolling = listState.isScrollInProgress) {
+        LazyColumn(
+            Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                start = WbTheme.dimens.md,
+                top = WbTheme.dimens.md,
+                end = WbTheme.dimens.md,
+                bottom = WbTheme.dimens.navFloatSpace,
+            ),
+            verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
+        ) {
+            item { AggregateTaskCard(state) }
+            if (channelId == "dumate") {
+                item { DumateLotteryControls(state) }
             }
+            if (channelId == "buddy") {
+                item { BuddyDestinationControls(state) }
+            }
+            if (channelId == "loomy") {
+                item { LoomySingleAccountControls(state) }
+            }
+        }
         }
     }
 }
 
-/**
- * WorkBuddy 活动：旅行状态与领取。
- */
-@Composable
-private fun BuddyAutomation(acc: Account?, accounts: List<Account>) {
-    // 写操作由 TaskRunner 管理；查询状态仍按选中号读取
-    val ch = remember { ChannelRegistry.byId("buddy") as? WorkBuddyChannel }
-    var status by remember { mutableStateOf<WorkBuddyBase.TravelStatus?>(null) }
-    var locations by remember {
-        mutableStateOf<List<WorkBuddyBase.TravelLocation>>(emptyList())
-    }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    val claimRun = rememberAutomationTaskRun(
-        "buddy", "travel.claim", accounts, allowSavedRetry = true,
-    ) { a ->
-        val r = ch?.travelClaim(a)
-        if (r != null) TaskOutcome.Success("领取成功，获得 " + r.credit + " 积分")
-        else TaskOutcome.Failed(ch?.lastTravelError.orEmpty().ifEmpty { "领取失败" })
-    }
-    var departLocationId by remember { mutableStateOf(0) }
-    val departRun = rememberAutomationTaskRun("buddy", "travel.depart", accounts) { a ->
-        val st = ch?.travelDepart(a, departLocationId)
-        if (st != null) TaskOutcome.Success("已出发")
-        else TaskOutcome.Failed(ch?.lastTravelError.orEmpty().ifEmpty { "出发失败" })
-    }
-
-    suspend fun reload() {
-        if (ch == null || acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            locations = ch.travelLocations(acc).orEmpty()
-            status = ch.travelStatus(acc)
-            message = when {
-                status == null -> "状态获取失败"
-                status!!.arrived -> "已到达 " + status!!.locationName + "，可领取奖励"
-                status!!.state == "traveling" -> "旅行中 " + status!!.locationName
-                else -> "空闲，共 " + locations.size + " 个地点"
-            }
-        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    // 领取/出发批次结束后重查状态
-    LaunchedEffect(claimRun.progress?.active) {
-        if (claimRun.progress?.active == false) reload()
-    }
-    LaunchedEffect(departRun.progress?.active) {
-        if (departRun.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先登录")
-        return
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = message, weight = FontWeight.Medium)
-                if (status?.arrived == true) {
-                    Spacer(Modifier.height(WbTheme.dimens.sm))
-                    ChTextButton(
-                        text = if (accounts.size > 1) "全部账号领取旅行奖励" else "领取旅行奖励",
-                        tone = ChTone.ACCENT,
-                        enabled = !busy && !claimRun.busy,
-                        bold = true,
-                        onClick = { claimRun.start(accounts) },
-                    )
-                }
-            }
-        }
-        item { AutomationTaskResults(claimRun, accounts) }
-        item { AutomationTaskResults(departRun, accounts) }
-        items(locations) { loc ->
-            ChCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        ChText(text = loc.name, weight = FontWeight.Medium)
-                        ChText(
-                            text = loc.hoursMax.toString() + " 小时 · 最高 " +
-                                loc.rewardMax + " 积分",
-                            style = WbTheme.type.caption,
-                            color = WbTheme.colors.textSecondary,
-                        )
-                    }
-                    ChTextButton(
-                        text = "出发",
-                        enabled = !busy && !departRun.busy,
-                        onClick = {
-                            departLocationId = loc.id
-                            departRun.start(listOf(acc))
-                        },
-                    )
-                }
-            }
-        }
-    }
+/** Raccoon 非领取任务展示上游状态，不把未领取写成可领取。 */
+private fun raccoonTaskState(task: RaccoonChannel.LoginTask): String = when {
+    task.claimed -> "已领取"
+    task.claimable -> "已达成，可领取"
+    task.status.equals("in_progress", ignoreCase = true) -> "进行中"
+    task.status.equals("pending", ignoreCase = true) -> "待完成"
+    task.status.isBlank() || task.status.equals("unknown", ignoreCase = true) -> "状态未知"
+    else -> "当前进度：" + task.status
 }
 
-/**
- * Dumate 活动：成长计划任务。
- */
-@Composable
-private fun DumateAutomation(acc: Account?, accounts: List<Account>) {
-    val ch = remember { ChannelRegistry.byId("dumate") as? DumateChannel }
-    var tasks by remember { mutableStateOf<List<DumateChannel.ActivityTask>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    val run = rememberAutomationTaskRun(
-        "dumate", "activity.task", accounts, allowSavedRetry = true,
-    ) { a ->
-        val chImpl = ChannelRegistry.byId("dumate") as? DumateChannel
-            ?: return@rememberAutomationTaskRun TaskOutcome.Failed("渠道不可用")
-        val all = try { chImpl.fetchActivityTasks(a).orEmpty().filter { it.automatable } }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) {
-            return@rememberAutomationTaskRun TaskOutcome.Failed(e.message ?: "读取任务失败")
-        }
-        if (all.isEmpty()) return@rememberAutomationTaskRun TaskOutcome.AlreadyDone("没有可自动完成的任务")
-        var ok = 0
-        var fail = 0
-        var lastError = ""
-        for (t in all) {
-            try {
-                val r = chImpl.completeTask(a, t)
-                if (r?.verified == true) ok++ else {
-                    fail++
-                    lastError = r?.message.orEmpty()
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                fail++
-                lastError = e.message ?: "执行异常"
-            }
-        }
-        if (fail == 0) TaskOutcome.Success("完成 " + ok + " 个任务")
-        else TaskOutcome.Failed("完成 " + ok + " 个，失败 " + fail + " 个" +
-            if (lastError.isNotEmpty()) " · " + lastError else "")
-    }
-    var selectedTask by remember { mutableStateOf<DumateChannel.ActivityTask?>(null) }
-    val singleRun = rememberAutomationTaskRun("dumate", "activity.single", accounts) { a ->
-        val task = selectedTask
-            ?: return@rememberAutomationTaskRun TaskOutcome.Failed("没有选择任务")
-        val r = try { ch?.completeTask(a, task) }
-        catch (e: CancellationException) { throw e }
-        catch (e: Exception) { null }
-        if (r?.verified == true) TaskOutcome.Success(r.message.ifEmpty { "已完成" })
-        else TaskOutcome.Failed(r?.message.orEmpty().ifEmpty { "任务未确认完成" })
-    }
-
-    suspend fun reload() {
-        if (ch == null || acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            val all = ch.fetchActivityTasks(acc)
-            // 只留可自动完成的，其余在 UI 里是死行
-            tasks = all.orEmpty().filter { it.automatable }
-            message = when {
-                all == null -> "查询失败：" + ch.lastTaskError
-                tasks.isEmpty() -> "没有可自动完成的任务"
-                else -> tasks.size.toString() + " 个任务可自动完成"
-            }
-        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    LaunchedEffect(run.progress?.active) {
-        if (run.progress?.active == false) reload()
-    }
-    LaunchedEffect(singleRun.progress?.active) {
-        if (singleRun.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先登录")
-        return
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = message, weight = FontWeight.Medium)
-                Spacer(Modifier.height(WbTheme.dimens.sm))
-                ChTextButton(
-                    text = if (accounts.size > 1) "全部账号自动完成" else "全部自动完成",
-                    tone = ChTone.ACCENT,
-                    enabled = !busy && !run.busy && tasks.any { it.automatable },
-                    bold = true,
-                    onClick = { run.start(accounts) },
-                )
-            }
-        }
-        item { AutomationTaskResults(run, accounts) }
-        item { AutomationTaskResults(singleRun, accounts) }
-        items(tasks) { t ->
-            ChCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        ChText(text = t.title, weight = FontWeight.Medium)
-                        ChText(
-                            text = t.done.toString() + "/" + t.repeat + " · " +
-                                t.taskType + " · " + t.rewardPoints + " 积分",
-                            style = WbTheme.type.caption,
-                            color = WbTheme.colors.textSecondary,
-                        )
-                    }
-                    ChTextButton(
-                        text = "完成",
-                        enabled = !busy && !singleRun.busy,
-                        onClick = {
-                            selectedTask = t
-                            singleRun.start(listOf(acc))
-                        },
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * Raccoon 新用户任务：桌面端与移动端登录奖励。
- */
-@Composable
-private fun RaccoonAutomation(acc: Account?, accounts: List<Account>) {
-    val ch = remember { ChannelRegistry.byId("raccoon") as? RaccoonChannel }
-    var tasks by remember { mutableStateOf<List<RaccoonChannel.LoginTask>>(emptyList()) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    var claimPlatform by remember { mutableStateOf("desktop") }
-    val run = rememberAutomationTaskRun("raccoon", "login.reward", accounts) { a ->
-        checkinTaskOutcome(ch?.claimLoginReward(a, claimPlatform))
-    }
-
-    suspend fun reload() {
-        if (ch == null || acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            val list = ch.fetchLoginTasks(acc)
-            tasks = list.orEmpty()
-            message = when {
-                list == null -> "查询失败：" + ch.lastTaskError
-                tasks.all { it.claimed } -> "全部已领取"
-                else -> tasks.count { !it.claimed }.toString() + " 个可领取"
-            }
-        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    LaunchedEffect(run.progress?.active) {
-        if (run.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先登录")
-        return
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = message, weight = FontWeight.Medium)
-            }
-        }
-        item { AutomationTaskResults(run, accounts) }
-        items(tasks) { t ->
-            ChCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        ChText(text = taskTitle(t.key), weight = FontWeight.Medium)
-                        ChText(
-                            text = if (t.claimed) {
-                                "已领取"
-                            } else {
-                                "+" + t.points + " 积分"
-                            },
-                            style = WbTheme.type.caption,
-                            color = if (t.claimed) {
-                                WbTheme.colors.textSecondary
-                            } else {
-                                WbTheme.colors.textPrimary
-                            },
-                        )
-                    }
-                    if (!t.claimed) {
-                        ChTextButton(
-                            text = "领取",
-                            tone = ChTone.ACCENT,
-                            enabled = !busy && !run.busy,
-                            bold = true,
-                            onClick = {
-                                claimPlatform = if (t.key.startsWith("mobile")) {
-                                    "mobile"
-                                } else {
-                                    "desktop"
-                                }
-                                run.start(listOf(acc))
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 任务 key 转中文名。 */
+/** Raccoon 任务 key 转中文名。 */
 private fun taskTitle(key: String): String = when (key) {
     "register_pack" -> "注册奖励"
     "desktop_login" -> "桌面端登录"
@@ -640,582 +1257,4 @@ private fun taskTitle(key: String): String = when (key) {
     "active_7d" -> "连续活跃 7 天"
     "first_payment" -> "首次付费"
     else -> key
-}
-
-/**
- * 讯飞星辰活动：一次性下载奖励。
- */
-@Composable
-private fun XfyunAutomation(acc: Account?, accounts: List<Account>) {
-    val ch = remember { ChannelRegistry.byId("xfyun") as? XfyunChannel }
-    var tasks by remember { mutableStateOf<List<XfyunChannel.RewardTask>>(emptyList()) }
-    var points by remember { mutableStateOf(0) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    var claimTaskKey by remember { mutableStateOf("") }
-    val run = rememberAutomationTaskRun("xfyun", "reward.claim", accounts) { a ->
-        checkinTaskOutcome(ch?.claimReward(a, claimTaskKey))
-    }
-
-    suspend fun reload() {
-        if (ch == null || acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            val list = ch.rewardTasks(acc)
-            tasks = list.orEmpty()
-            points = runCatching { ch.dailyPoints(acc) }.getOrDefault(0)
-            message = when {
-                list == null -> "查询失败"
-                tasks.isEmpty() -> "没有可领取的奖励"
-                else -> "共 " + tasks.size + " 个奖励 · 当前 " + points + " 积分"
-            }
-        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    LaunchedEffect(run.progress?.active) {
-        if (run.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先登录")
-        return
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = message, weight = FontWeight.Medium)
-            }
-        }
-        item { AutomationTaskResults(run, accounts) }
-        items(tasks) { t ->
-            ChCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        ChText(text = t.title, weight = FontWeight.Medium)
-                        ChText(
-                            text = if (t.claimed == true) "已领取" else "+" + t.points + " 积分",
-                            style = WbTheme.type.caption,
-                            color = WbTheme.colors.textSecondary,
-                        )
-                    }
-                    if (t.claimed != true) {
-                        ChTextButton(
-                            text = "领取",
-                            tone = ChTone.ACCENT,
-                            enabled = !busy && !run.busy,
-                            bold = true,
-                            onClick = {
-                                claimTaskKey = t.key
-                                run.start(listOf(acc))
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 书生·端砚新人额度：一次性领取，每个号只能领一次。
- */
-@Composable
-private fun InternAutomation(acc: Account?, accounts: List<Account>) {
-    val ch = remember { ChannelRegistry.byId("intern") as? InternInkStoneChannel }
-    var grant by remember { mutableStateOf<InternInkStoneChannel.FreeGrant?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    val run = rememberAutomationTaskRun("intern", "free.grant", accounts) { a ->
-        val (ok, text) = ch?.claimFreeGrant(a) ?: (false to "渠道未加载")
-        if (ok) TaskOutcome.Success(text) else TaskOutcome.Failed(text)
-    }
-
-    suspend fun reload() {
-        if (ch == null || acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            val g = ch.freeGrantStatus(acc)
-            grant = g
-            message = when {
-                // API Key 账号上游不给这两个接口，说清楚而不是报「失败」
-                g == null && acc.extra.optString("cred_kind") == "api_key" ->
-                    "API Key 账号查不到领取状态，换网页登录的号来看"
-                g == null -> "上游没返回领取状态，稍后再试"
-                g.received -> "已领取" + if (g.packageId.isNotEmpty()) "（${g.packageId}）" else ""
-                else -> "有可领取的新人额度"
-            }
-        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    LaunchedEffect(run.progress?.active) {
-        if (run.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先网页登录")
-        return
-    }
-
-    val apiKeyOnly = acc.extra.optString("cred_kind") == "api_key"
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = message, weight = FontWeight.Medium)
-                if (apiKeyOnly) {
-                    ChText(
-                        text = "API Key 能对话，但平台只给网页登录的会话开余额与领取接口，" +
-                            "同一个账号想知道剩多少墨点，加一个网页登录的号来看",
-                        style = WbTheme.type.caption,
-                        color = WbTheme.colors.textSecondary,
-                    )
-                }
-            }
-        }
-        item { AutomationTaskResults(run, accounts) }
-        if (!apiKeyOnly && grant?.claimable != false) {
-            item {
-                ChCard {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            ChText(text = "新人免费额度", weight = FontWeight.Medium)
-                            ChText(
-                                text = if (grant == null) "墨点礼包" else "一次性，每个号只能领一次",
-                                style = WbTheme.type.caption,
-                                color = WbTheme.colors.textSecondary,
-                            )
-                        }
-                        ChTextButton(
-                            text = "领取",
-                            tone = ChTone.ACCENT,
-                            enabled = !busy && !run.busy,
-                            bold = true,
-                            onClick = { run.start(listOf(acc)) },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Loomy 积分与邀请：兑换码充值、邀请码绑定、新手任务。
- */
-@Composable
-private fun LoomyAutomation(acc: Account?, accounts: List<Account>) {
-    val ch = remember { ChannelRegistry.byId("loomy") as? LoomyChannel }
-    var redeemCode by remember { mutableStateOf("") }
-    var inviteCode by remember { mutableStateOf("") }
-    var taskKey by remember { mutableStateOf("") }
-    val redeemRun = rememberAutomationTaskRun("loomy", "redeem", accounts) { a ->
-        val r = ch?.redeemCode(a, redeemCode)
-        when {
-            r == null -> TaskOutcome.Failed("兑换失败")
-            r.ok -> TaskOutcome.Success("兑换成功 +" + r.points +
-                (if (r.balance > 0) "，余额 " + r.balance else ""))
-            else -> TaskOutcome.Failed(r.message.ifEmpty { "兑换失败" })
-        }
-    }
-    val bindRun = rememberAutomationTaskRun("loomy", "activation.bind", accounts) { a ->
-        val r = ch?.activateWithCode(a, inviteCode)
-        when {
-            r == null -> TaskOutcome.Failed("绑定失败")
-            r.ok -> TaskOutcome.Success(r.message.ifEmpty { "绑定成功" })
-            else -> TaskOutcome.Failed(r.message.ifEmpty { "绑定失败" })
-        }
-    }
-    val tasksRun = rememberAutomationTaskRun(
-        "loomy", "tasks.complete", accounts, allowSavedRetry = true,
-    ) { a ->
-        val state = try { ch?.fetchTasks(a) } catch (e: Exception) { null }
-            ?: return@rememberAutomationTaskRun TaskOutcome.Failed(
-                ch?.lastTaskError.orEmpty().ifEmpty { "读取任务失败" })
-        var ok = 0
-        var fail = 0
-        var already = 0
-        var lastError = ""
-        for ((key, entry) in state.done) {
-            if (entry.second) continue
-            val r = try { ch?.completeTask(a, key) } catch (e: Exception) { null }
-            when (r) {
-                is com.ribbon.gateway.channel.CheckinResult.Claimed -> ok++
-                is com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> already++
-                else -> {
-                    fail++
-                    lastError = when (r) {
-                        is com.ribbon.gateway.channel.CheckinResult.Failed -> r.message
-                        is com.ribbon.gateway.channel.CheckinResult.NotEligible -> r.reason
-                        else -> "任务未完成"
-                    }
-                }
-            }
-        }
-        when {
-            fail > 0 -> TaskOutcome.Failed("完成 " + ok + " 个，失败 " + fail + " 个" +
-                if (lastError.isNotEmpty()) " · " + lastError else "")
-            ok > 0 -> TaskOutcome.Success("完成 " + ok + " 个任务")
-            already > 0 -> TaskOutcome.AlreadyDone("这些任务此前已完成")
-            else -> TaskOutcome.AlreadyDone("没有待完成的任务")
-        }
-    }
-    val singleRun = rememberAutomationTaskRun("loomy", "task.single", accounts) { a ->
-        checkinTaskOutcome(ch?.completeTask(a, taskKey))
-    }
-    var codeInput by remember { mutableStateOf("") }
-    var inviteInput by remember { mutableStateOf("") }
-    var balance by remember { mutableStateOf<Triple<Int, Int, Int>?>(null) }
-    var activation by remember { mutableStateOf<org.json.JSONObject?>(null) }
-    var invites by remember {
-        mutableStateOf<List<Triple<String, Int, Int>>>(emptyList())
-    }
-    var tasks by remember { mutableStateOf<LoomyChannel.TaskState?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var loaded by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-
-    suspend fun reload() {
-        if (ch == null || acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            balance = ch.pointsBalance(acc)
-            activation = ch.activationStatus(acc)
-            invites = ch.invitationCodes(acc)
-            tasks = ch.fetchTasks(acc)
-            loaded = true
-            message = if (balance == null && activation == null && tasks == null) {
-                "读取失败：网络不通或登录已失效，请重新登录后再试"
-            } else ""
-        }.onFailure {
-            loaded = true
-            message = "读取失败：" + (it.message ?: "网络异常")
-        }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    LaunchedEffect(redeemRun.progress?.active, bindRun.progress?.active,
-        tasksRun.progress?.active, singleRun.progress?.active) {
-        if (redeemRun.progress?.active == false || bindRun.progress?.active == false ||
-            tasksRun.progress?.active == false || singleRun.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先登录")
-        return
-    }
-
-    val applied = activation?.optString("appliedInvitationCode").orEmpty()
-    val activated = activation?.optBoolean("activated", false) == true
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = "兑换码", weight = FontWeight.SemiBold)
-                Spacer(Modifier.height(WbTheme.dimens.xs))
-                ChTextField(
-                    value = codeInput,
-                    onValueChange = { codeInput = it.uppercase() },
-                    hint = "LMY-XXXX-XXXX-XXXX-XXXX",
-                )
-                Spacer(Modifier.height(WbTheme.dimens.sm))
-                ChTextButton(
-                    text = "兑换到此账号",
-                    tone = ChTone.ACCENT,
-                    enabled = !busy && !redeemRun.busy,
-                    bold = true,
-                    onClick = {
-                        val code = codeInput.trim().uppercase()
-                        if (code.isEmpty()) {
-                            message = "请先填写兑换码"
-                        } else {
-                            // code 只进执行闭包，不进结果消息
-                            redeemCode = code
-                            redeemRun.start(listOf(acc))
-                        }
-                    },
-                )
-            }
-        }
-        item { AutomationTaskResults(redeemRun, accounts) }
-        item {
-            ChCard {
-                ChText(text = "绑定邀请码", weight = FontWeight.SemiBold)
-                ChText(
-                    text = when {
-                        applied.isNotEmpty() -> "已绑 $applied"
-                        activation != null -> "未绑邀请码"
-                        else -> "绑定状态未知"
-                    },
-                    style = WbTheme.type.caption,
-                    color = WbTheme.colors.textSecondary,
-                )
-                if (!activated && applied.isEmpty()) {
-                    Spacer(Modifier.height(WbTheme.dimens.xs))
-                    ChTextField(
-                        value = inviteInput,
-                        onValueChange = { inviteInput = it.uppercase() },
-                        hint = "6 位邀请码，如 C6FFXV",
-                    )
-                    Spacer(Modifier.height(WbTheme.dimens.sm))
-                    ChTextButton(
-                        text = "绑定邀请码",
-                        enabled = !busy && !bindRun.busy,
-                        onClick = {
-                            val code = inviteInput.trim().uppercase()
-                            if (code.isEmpty()) {
-                                message = "请先填写要绑定的邀请码"
-                            } else {
-                                // code 只进执行闭包，不进结果消息
-                                inviteCode = code
-                                bindRun.start(listOf(acc))
-                            }
-                        },
-                    )
-                }
-            }
-        }
-        item {
-            ChCard {
-                ChText(text = "积分余额", weight = FontWeight.SemiBold)
-                ChText(
-                    text = if (balance != null && balance!!.first >= 0) {
-                        buildString {
-                            append("可用 ${balance!!.first}")
-                            if (balance!!.second >= 0) append(" · 永久 ${balance!!.second}")
-                            if (balance!!.third >= 0) append(" · 今日 ${balance!!.third}")
-                        }
-                    } else {
-                        "没查到积分余额"
-                    },
-                    style = WbTheme.type.caption,
-                    color = WbTheme.colors.textSecondary,
-                    maxLines = 2,
-                )
-                invites.forEach { invite ->
-                    val exhausted = invite.second >= invite.third && invite.third > 0
-                    ChText(
-                        text = "邀请码 ${invite.first} · ${invite.second}/${invite.third}" +
-                            if (exhausted) " · 已用完" else " · 可用",
-                        style = WbTheme.type.micro,
-                        color = if (exhausted) WbTheme.colors.warn
-                        else WbTheme.colors.textSecondary,
-                    )
-                }
-            }
-        }
-        item {
-            ChCard {
-                val st = tasks
-                ChText(
-                    text = when {
-                        !loaded -> "正在读取新手任务"
-                        st == null -> "新手任务读取失败：" + ch?.lastTaskError.orEmpty()
-                        else -> "新手任务 " + st.doneCount + "/" + st.done.size +
-                            " · 已得 " + st.earned.toInt() + "/" + st.total.toInt()
-                    },
-                    weight = FontWeight.Medium,
-                    maxLines = 2,
-                )
-                if (st != null && !st.allDone) {
-                    Spacer(Modifier.height(WbTheme.dimens.sm))
-                    ChTextButton(
-                        text = "一键完成",
-                        tone = ChTone.ACCENT,
-                        enabled = !busy && !tasksRun.busy,
-                        bold = true,
-                        onClick = { tasksRun.start(accounts) },
-                    )
-                }
-            }
-        }
-        items(tasks?.done?.entries?.toList().orEmpty()) { entry ->
-            ChCard {                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        ChText(text = entry.value.first, weight = FontWeight.Medium)
-                        ChText(
-                            text = if (entry.value.second) "已完成" else "未完成",
-                            style = WbTheme.type.caption,
-                            color = if (entry.value.second) WbTheme.colors.ok
-                            else WbTheme.colors.textSecondary,
-                        )
-                    }
-                    if (!entry.value.second) {
-                        ChTextButton(
-                            text = "完成",
-                            enabled = !busy && !singleRun.busy,
-                            onClick = {
-                                taskKey = entry.key
-                                singleRun.start(listOf(acc))
-                            },
-                        )
-                    }
-                }
-            }
-        }
-        item { AutomationTaskResults(bindRun, accounts) }
-        item { AutomationTaskResults(tasksRun, accounts) }
-        item { AutomationTaskResults(singleRun, accounts) }
-        if (message.isNotEmpty()) {
-            item {
-                ChCard {
-                    ChText(
-                        text = message,
-                        style = WbTheme.type.caption,
-                        color = WbTheme.colors.accent,
-                        maxLines = 3,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/**
- * AutoClaw 一次性任务：下载客户端、新手任务奖励。
- */
-@Composable
-private fun AutoClawAutomation(channelId: String, acc: Account?, accounts: List<Account>) {
-    val cn = remember { ChannelRegistry.byId("autoclaw-cn") as? AutoClawCNChannel }
-    var tasks by remember {
-        mutableStateOf<List<AutoClawCNChannel.TaskItem>>(emptyList())
-    }
-    var busy by remember { mutableStateOf(false) }
-    var message by remember { mutableStateOf("") }
-    var claimTaskId by remember { mutableStateOf("") }
-    val run = rememberAutomationTaskRun(channelId, "task.claim", accounts) { a ->
-        checkinTaskOutcome(cn?.claimTask(a, claimTaskId))
-    }
-
-    suspend fun reload() {
-        if (acc == null) return
-        busy = true
-        message = "查询中"
-        runCatching {
-            val all = cn?.fetchTasks(acc)
-            // 只留非每日任务
-            tasks = all.orEmpty().filter { it.type != "daily" }
-            message = when {
-                all == null -> "查询失败：" + cn?.lastTaskError.orEmpty()
-                tasks.isEmpty() -> "这个号没有可显示的一次性任务"
-                else -> tasks.count { it.status != "completed" }.toString() + " 个未完成"
-            }
-        }.onFailure { message = "查询失败：" + (it.message ?: "网络异常") }
-        busy = false
-    }
-
-    LaunchedEffect(acc) { reload() }
-    LaunchedEffect(run.progress?.active) {
-        if (run.progress?.active == false) reload()
-    }
-
-    if (acc == null) {
-        EmptyBlock("该渠道没有账号，请先登录")
-        return
-    }
-
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(
-            start = WbTheme.dimens.md,
-            top = WbTheme.dimens.md,
-            end = WbTheme.dimens.md,
-            bottom = WbTheme.dimens.navFloatSpace,
-        ),
-        verticalArrangement = Arrangement.spacedBy(WbTheme.dimens.sm),
-    ) {
-        item {
-            ChCard {
-                ChText(text = message, weight = FontWeight.Medium, maxLines = 2)
-            }
-        }
-        item { AutomationTaskResults(run, accounts) }
-        items(tasks) { t ->
-            val done = t.status == "completed"
-            val claimable = !done && t.clientTriggered
-            ChCard {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        ChText(
-                            text = autoClawTaskTitle(t),
-                            weight = FontWeight.Medium,
-                        )
-                        ChText(
-                            text = autoClawTaskLine(t),
-                            style = WbTheme.type.caption,
-                            color = if (done) WbTheme.colors.ok
-                            else WbTheme.colors.textSecondary,
-                            maxLines = 2,
-                        )
-                    }
-                    if (claimable) {
-                        ChTextButton(
-                            text = t.btnText.ifEmpty { "领取" },
-                            tone = ChTone.ACCENT,
-                            enabled = !busy && !run.busy,
-                            bold = true,
-                            onClick = {
-                                claimTaskId = t.id
-                                run.start(listOf(acc))
-                            },
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 计数型任务标题带进度。 */
-private fun autoClawTaskTitle(task: AutoClawCNChannel.TaskItem): String =
-    if (task.type == "count" && task.targetCount > 0) {
-        task.title + "（" + task.currentCount + "/" + task.targetCount + "）"
-    } else task.title
-
-/** 任务副标题：积分 + 状态。 */
-private fun autoClawTaskLine(task: AutoClawCNChannel.TaskItem): String {
-    val pts = if (task.points > 0) task.points.toString() + " 积分 · " else ""
-    val state = when {
-        task.status == "completed" -> "已领取"
-        !task.clientTriggered -> "需在客户端完成"
-        task.statusDesc.isNotEmpty() -> task.statusDesc
-        task.desc.isNotEmpty() -> task.desc
-        else -> "可领取"
-    }
-    return pts + state
 }

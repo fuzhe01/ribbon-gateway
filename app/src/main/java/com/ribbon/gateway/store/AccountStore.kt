@@ -58,6 +58,7 @@ class AccountStore(
     /** 删除账号。按渠道+uid 定位，跨渠道同 uid 不串号。 */
     fun remove(provider: String, uid: String) {
         pool.remove(provider, uid)
+        com.ribbon.gateway.data.ModelCatalog.removeAccount(provider, uid)
     }
 
     /** 设置账号优先级。数字越小越优先选号。 */
@@ -191,57 +192,6 @@ class AccountStore(
         }
     }
 
-    /** 刷新额度：内部起线程，onProgress(已完成, 总数)，onDone(完成数)。
-     *  自动路径跳过 10 分钟内查过的号与 30 分钟内失败过的号（失败退避）。
-     *  onlyKeys 非空时只刷这些 "provider/uid" 且不受节流限制（定点刷新）。
-     *  同渠道连发间隔 1s、跨渠道 300ms，防上游限流。 */
-    fun fetchAllCredits(
-        provider: String? = null,
-        onlyKeys: Set<String> = emptySet(),
-        onProgress: (Int, Int) -> Unit = { _, _ -> },
-        onDone: (Int) -> Unit = {},
-    ) {
-        Thread {
-            val now = TimeSource.millis()
-            val accounts = pool.all().filter { acc ->
-                if (!acc.enabled || acc.authInvalid) return@filter false
-                if (provider != null && acc.provider != provider) return@filter false
-                if (onlyKeys.isNotEmpty()) {
-                    return@filter (acc.provider + "/" + acc.uid) in onlyKeys
-                }
-                if (now - acc.creditsCheckedAtMs < 10 * 60_000L) return@filter false
-                // 失败退避：失败与成功同记尝试时间，失败号 30 分钟内不自动重查
-                if (acc.creditDetail?.failed == true &&
-                    now - acc.creditsCheckedAtMs < 30 * 60_000L
-                ) return@filter false
-                true
-            }
-            var done = 0
-            var lastProvider = ""
-            for (acc in accounts) {
-                if (lastProvider.isNotEmpty()) {
-                    val gap = if (acc.provider == lastProvider) 1000L else 300L
-                    runCatching { Thread.sleep(gap) }
-                }
-                lastProvider = acc.provider
-                // 与单号刷新共用同号锁；响应按发起顺序串行写回
-                synchronized(creditsLock(acc.provider, acc.uid)) {
-                    val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
-                        as? com.ribbon.gateway.channel.CredentialChannel
-                    val info = ch?.let {
-                        runCatching { kotlinx.coroutines.runBlocking { it.credits(acc) } }.getOrNull()
-                    }
-                    // 与 refreshCredits 同一写回口径
-                    writeCreditResult(acc, info)
-                }
-                done++
-                val d = done
-                mainHandler.post { onProgress(d, accounts.size) }
-            }
-            mainHandler.post { onDone(done) }
-        }.start()
-    }
-
     /**
      * 批量读取池内已有签到缓存：不发请求、不领取、不写池。
      * 渠道层提供真只读查询接口后再接网络；无缓存的账号界面显示未知。
@@ -293,9 +243,18 @@ class AccountStore(
 
     /** 启用/停用某渠道的所有账号。启用时补挂自动续期。 */
     fun setProviderEnabled(provider: String, enabled: Boolean) {
-        pool.byProvider(provider).forEach { acc ->
-            pool.update(acc.provider, acc.uid) { it.copy(enabled = enabled) }
-            if (enabled) armAutoRenew(acc.copy(enabled = true), queryCredits = false)
+        val changed = pool.byProvider(provider)
+            .filter { it.enabled != enabled }
+            .map { it.copy(enabled = enabled) }
+        if (changed.isNotEmpty()) {
+            pool.putAll(changed) { current, incoming ->
+                if (current.enabled == enabled) current else current.copy(enabled = enabled)
+            }
+        }
+        if (enabled) {
+            pool.byProvider(provider).forEach { acc ->
+                armAutoRenew(acc, queryCredits = false)
+            }
         }
     }
 
@@ -449,7 +408,9 @@ class AccountStore(
                 lastErrorKind = "",
                 lastErrorMsg = "",
             )
-        } ?: renewed
+        } ?: return null
+        // 一次性 refresh_token 用一次就作废：写回后立刻落盘，进程被杀也不丢
+        if (policyOf(acc.provider)?.oneShot == true) pool.save()
         logRenew(acc, ok = true)
         return merged
     }
@@ -466,16 +427,15 @@ class AccountStore(
     }
 
     /** 拉取账号可用模型并写回 knownModels，供 Router 解析裸模型名。 */
-    suspend fun fetchAndCacheModels(
-        acc: Account,
-        ticket: com.ribbon.gateway.data.ModelCatalog.FetchTicket =
-            com.ribbon.gateway.data.ModelCatalog.beginFetch(acc.provider),
-    ): List<String> {
+    suspend fun fetchAndCacheModels(acc: Account): List<String> {
         val ch = com.ribbon.gateway.channel.ChannelRegistry.of(acc) ?: return emptyList()
-        val models = runCatching { ch.fetchModels(acc) }.getOrDefault(emptyList())
+        val models = runCatching {
+            kotlinx.coroutines.withContext(
+                com.ribbon.gateway.data.ModelCatalog.accountContext(acc.provider, acc.uid)
+            ) { ch.fetchModels(acc) }
+        }.getOrDefault(emptyList())
         if (models.isEmpty()) return emptyList()
-        // 拉取期间已有更新一轮启动，旧结果不写回账号池
-        if (!com.ribbon.gateway.data.ModelCatalog.isCurrent(ticket)) return models
+        // knownModels 只代表该账号自己的真实上游结果；目录由渠道按账号贡献另行维护。
         pool.update(acc.provider, acc.uid) {
             if (it.knownModels == models) it else it.copy(knownModels = models)
         }
@@ -742,40 +702,32 @@ class AccountStore(
                 }
                 true
             }
-        var claimed = 0
-        var already = 0
-        var inactive = 0
-        var failed = 0
-        var gained = 0.0
-        var done = 0
-        val claimedKeys = mutableListOf<String>()
+        val claimed = java.util.concurrent.atomic.AtomicInteger(0)
+        val already = java.util.concurrent.atomic.AtomicInteger(0)
+        val inactive = java.util.concurrent.atomic.AtomicInteger(0)
+        val failed = java.util.concurrent.atomic.AtomicInteger(0)
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        val claimedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        val gained = java.util.concurrent.atomic.AtomicReference(0.0)
 
-        for (acc in accounts) {
-            if (!shouldContinue()) break
-            // 单轮时间预算到点截断，剩余账号下一轮再跑
-            if (TimeSource.millis() >= budgetDeadline) {
-                RLog.w("Checkin", "本轮签到到达时间预算，剩余 ${accounts.size - done} 个号留到下一轮")
-                break
-            }
+        // 单个账号的签到：按账号加锁，锁内按当日缓存复查，避免重复领取
+        fun checkinOne(acc: Account) {
             val lock = checkinLocks.computeIfAbsent(acc.provider + "/" + acc.uid) { Any() }
             synchronized(lock) {
-                // 等锁期间另一轮可能已签完；按当日缓存复查，避免重复领取
                 val latestCi = pool.get(acc.provider, acc.uid)?.checkinInfo
                 if (latestCi != null && latestCi.todayCheckedIn && !latestCi.stale &&
                     com.ribbon.gateway.data.DayKey.of(latestCi.atMs) == today
                 ) {
-                    already++
-                    done++
-                    onProgress(done, accounts.size)
-                    return@synchronized
+                    already.incrementAndGet()
+                    onProgress(done.incrementAndGet(), accounts.size)
+                    return
                 }
                 val ch = com.ribbon.gateway.channel.ChannelRegistry.byId(acc.provider)
                     as? com.ribbon.gateway.channel.CredentialChannel
                 if (ch == null) {
-                    inactive++
-                    done++
-                    onProgress(done, accounts.size)
-                    return@synchronized
+                    inactive.incrementAndGet()
+                    onProgress(done.incrementAndGet(), accounts.size)
+                    return
                 }
                 val now = TimeSource.millis()
                 // 异常转 Failed 保留原因，避免静默吞掉后界面只显示失败数看不到缘由
@@ -787,21 +739,21 @@ class AccountStore(
                 }
                 when (result) {
                     is com.ribbon.gateway.channel.CheckinResult.Claimed -> {
-                        claimed++
-                        gained += result.credit
+                        claimed.incrementAndGet()
+                        gained.updateAndGet { it + result.credit }
                         claimedKeys.add(acc.provider + "/" + acc.uid)
                     }
-                    com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> already++
-                    is com.ribbon.gateway.channel.CheckinResult.NotEligible -> inactive++
+                    com.ribbon.gateway.channel.CheckinResult.AlreadyClaimed -> already.incrementAndGet()
+                    is com.ribbon.gateway.channel.CheckinResult.NotEligible -> inactive.incrementAndGet()
                     is com.ribbon.gateway.channel.CheckinResult.Failed -> {
-                        failed++
+                        failed.incrementAndGet()
                         com.ribbon.gateway.channel.ChannelErrors.reportFor(
                             acc.provider, acc.uid,
                             com.ribbon.gateway.channel.ChannelErrors.CHECKIN,
                             result.message,
                         )
                     }
-                    null -> failed++
+                    null -> failed.incrementAndGet()
                 }
                 if (result !is com.ribbon.gateway.channel.CheckinResult.Failed) {
                     com.ribbon.gateway.channel.ChannelErrors.clearFor(
@@ -837,27 +789,56 @@ class AccountStore(
                     }
                     cur.copy(checkinInfo = status)
                 }
-                done++
-                onProgress(done, accounts.size)
+                onProgress(done.incrementAndGet(), accounts.size)
             }
-            // 逐账号间隔防上游限流；末位不等；被中断即收口并恢复中断标志
-            if (done < accounts.size) {
-                val slept = runCatching { Thread.sleep(CHECKIN_INTERVAL_MS) }
-                if (slept.isFailure) {
+        }
+
+        // 最多 4 个号并发，同渠道相邻两个号错开 300ms 发出；被中断即停止提交
+        val workers = java.util.concurrent.Executors.newFixedThreadPool(CHECKIN_WORKERS)
+        val gate = java.util.concurrent.Semaphore(CHECKIN_WORKERS)
+        var submitted = 0
+        var lastProvider = ""
+        try {
+            for (acc in accounts) {
+                if (!shouldContinue()) break
+                // 单轮时间预算到点截断，剩余账号下一轮再跑
+                if (TimeSource.millis() >= budgetDeadline) {
+                    RLog.w("Checkin", "本轮签到到达时间预算，剩余 ${accounts.size - submitted} 个号留到下一轮")
+                    break
+                }
+                if (acc.provider == lastProvider) {
+                    if (runCatching { Thread.sleep(CHECKIN_STAGGER_MS) }.isFailure) {
+                        Thread.currentThread().interrupt()
+                        break
+                    }
+                }
+                lastProvider = acc.provider
+                if (runCatching { gate.acquire() }.isFailure) {
                     Thread.currentThread().interrupt()
                     break
                 }
+                submitted++
+                workers.execute {
+                    try {
+                        checkinOne(acc)
+                    } finally {
+                        gate.release()
+                    }
+                }
             }
+        } finally {
+            workers.shutdown()
+            runCatching { workers.awaitTermination(15, java.util.concurrent.TimeUnit.MINUTES) }
         }
 
         return CheckinSummary(
             total = accounts.size,
-            claimed = claimed,
-            already = already,
-            inactive = inactive,
-            failed = failed,
-            gainedCredits = gained,
-            claimedKeys = claimedKeys,
+            claimed = claimed.get(),
+            already = already.get(),
+            inactive = inactive.get(),
+            failed = failed.get(),
+            gainedCredits = gained.get(),
+            claimedKeys = claimedKeys.toList(),
         )
     }
 
@@ -873,8 +854,11 @@ class AccountStore(
         /** 签到状态新鲜度：6 小时内不重复只读查询。 */
         private const val CHECKIN_STATUS_FRESH_MS = 6 * 3600_000L
 
-        /** 批量签到逐账号间隔，避免连打触发上游限流。 */
-        private const val CHECKIN_INTERVAL_MS = 1200L
+        /** 批量签到并发数。 */
+        private const val CHECKIN_WORKERS = 4
+
+        /** 同渠道相邻两个号的发出间隔，避免连打触发上游限流。 */
+        private const val CHECKIN_STAGGER_MS = 300L
 
         /** 批量签到单轮时间预算：8 分钟，到点截断剩余账号下轮继续。 */
         private const val CHECKIN_ROUND_BUDGET_MS = 8 * 60 * 1000L

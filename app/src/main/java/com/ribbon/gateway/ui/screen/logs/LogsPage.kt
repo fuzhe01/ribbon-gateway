@@ -60,6 +60,7 @@ import com.ribbon.gateway.channel.ChannelRegistry
 import com.ribbon.gateway.store.AccountStore
 import com.ribbon.gateway.data.ModelCatalog
 import com.ribbon.gateway.data.UiPrefs
+import com.ribbon.gateway.ui.core.WbGlassScrollEffects
 import com.ribbon.gateway.ui.core.WbPage
 import com.ribbon.gateway.ui.core.components.WbBadge
 import com.ribbon.gateway.ui.core.components.WbBadgeTone
@@ -121,17 +122,17 @@ class LogsPage : WbPage {
         // 快照版本 = 累计请求数 + 两条环形缓冲条数 + RLog 单调修订号；没变就跳过重建。
         // 修订号在日志满 500 后仍递增，避免条数封顶导致列表停止刷新。
         var snapVersion by remember(showRaw, filter, level) { mutableStateOf(-1L) }
-        LaunchedEffect(showRaw, filter, level, showTick) {
-            while (true) {
-                if (visible && !showStats) {
-                    val version = GatewayService.totalRequests * 1_000_003L +
-                        (GatewayService.records.size + GatewayService.failedRecords.size) * 31L +
-                        com.ribbon.gateway.core.RLog.revision
-                    if (version != snapVersion) {
-                        snapVersion = version
-                        snap = readSnapshot(ctx, store, showRaw, filter, level)
-                        todayStats = com.ribbon.gateway.data.DailyLogStore.rangeStats(1)
-                    }
+        // 刷新节奏放宽到 2 秒：版本没变时下面直接复用上次的快照引用，不触发列表重组。
+        LaunchedEffect(showRaw, showStats, filter, level, showTick, visible) {
+            if (!visible || showStats) return@LaunchedEffect
+            while (visible) {
+                val version = GatewayService.totalRequests * 1_000_003L +
+                    (GatewayService.records.size + GatewayService.failedRecords.size) * 31L +
+                    com.ribbon.gateway.core.RLog.revision
+                if (version != snapVersion) {
+                    snapVersion = version
+                    snap = readSnapshot(ctx, store, showRaw, filter, level)
+                    todayStats = com.ribbon.gateway.data.DailyLogStore.rangeStats(1)
                 }
                 delay(REFRESH_MS)
             }
@@ -139,12 +140,11 @@ class LogsPage : WbPage {
 
         // 统计视图的数据源是每日汇总（永久保留），不是内存环形缓冲。
         // 刷新节奏放宽到 3 秒：这份数据本来按天聚合，没必要每 800ms 重算。
-        LaunchedEffect(showStats, range, statsTick) {
-            while (true) {
-                if (visible && showStats) {
-                    rangeStats = com.ribbon.gateway.data.DailyLogStore.rangeStats(range)
-                    rangeDays = com.ribbon.gateway.data.DailyLogStore.recentDays(maxOf(range, 7))
-                }
+        LaunchedEffect(showStats, range, statsTick, visible) {
+            if (!visible || !showStats) return@LaunchedEffect
+            while (visible) {
+                rangeStats = com.ribbon.gateway.data.DailyLogStore.rangeStats(range)
+                rangeDays = com.ribbon.gateway.data.DailyLogStore.recentDays(maxOf(range, 7))
                 delay(STATS_REFRESH_MS)
             }
         }
@@ -155,7 +155,8 @@ class LogsPage : WbPage {
                 onClear = { confirmClear = true },
             )
 
-            StatCard(tokens = tokens, stats = if (showStats) rangeStats else todayStats)
+            // 统计视图里有自己的汇总卡，顶部这张只留给日志视图
+            if (!showStats) StatCard(tokens = tokens, stats = todayStats)
 
             TabBar(
                 tokens = tokens,
@@ -224,10 +225,12 @@ class LogsPage : WbPage {
                     .padding(bottom = tokens.navFloatSpace),
             ) {
                 if (showStats) {
+                    val scrollState = rememberScrollState()
+                    WbGlassScrollEffects(scrolling = scrollState.isScrollInProgress) {
                     Column(
                         Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(scrollState),
                     ) {
                         StatsView(
                             tokens = tokens,
@@ -240,6 +243,7 @@ class LogsPage : WbPage {
                             stats = rangeStats,
                             days = rangeDays,
                         )
+                    }
                     }
                 } else if (showRaw) {
                     val q = search.trim()
@@ -305,7 +309,7 @@ class LogsPage : WbPage {
     }
 
     private companion object {
-        const val REFRESH_MS = 800L
+        const val REFRESH_MS = 2000L
         const val STATS_REFRESH_MS = 3000L
     }
 }
@@ -530,7 +534,7 @@ private fun FilterButton(tokens: LogTokens, filter: Int, onClick: () -> Unit) {
             style = TextStyle(
                 fontSize = tokens.textLabel,
                 fontWeight = FontWeight.Medium,
-                color = if (active) tokens.accent else tokens.textSecondary,
+                color = if (active) tokens.textPrimary else tokens.textSecondary,
             ),
         )
     }
@@ -598,6 +602,7 @@ private fun RequestList(
     onOpenDetail: (RequestRecord) -> Unit,
 ) {
     val state = rememberLazyListState()
+    WbGlassScrollEffects(scrolling = state.isScrollInProgress) {
     LazyColumn(
         state = state,
         modifier = Modifier.fillMaxSize(),
@@ -637,6 +642,7 @@ private fun RequestList(
                 )
             }
         }
+    }
     }
 }
 
@@ -872,6 +878,7 @@ private fun RawLogList(tokens: LogTokens, lines: List<String>, searching: Boolea
         )
         // 顶部计数行与列表之间加细分隔，边界清晰。
         Box(Modifier.fillMaxWidth().height(tokens.hairline).background(tokens.divider))
+        WbGlassScrollEffects(scrolling = state.isScrollInProgress) {
         LazyColumn(
             state = state,
             modifier = Modifier.fillMaxSize(),
@@ -922,6 +929,7 @@ private fun RawLogList(tokens: LogTokens, lines: List<String>, searching: Boolea
                 }
             }
         }
+        }
     }
 }
 
@@ -969,7 +977,10 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                     errorText = rec.errorText,
                 ),
             )
+            val detailState = rememberLazyListState()
+            WbGlassScrollEffects(scrolling = detailState.isScrollInProgress) {
             LazyColumn(
+                state = detailState,
                 modifier = Modifier.heightIn(max = tokens.dialogMaxHeight),
                 verticalArrangement = Arrangement.spacedBy(tokens.gapSm),
             ) {
@@ -1033,6 +1044,7 @@ private fun RequestDetailDialog(tokens: LogTokens, rec: RequestRecord, onDismiss
                 ) {
                     item { DetailLine(tokens, "原文", "未保存原文") }
                 }
+            }
             }
     }
 }
