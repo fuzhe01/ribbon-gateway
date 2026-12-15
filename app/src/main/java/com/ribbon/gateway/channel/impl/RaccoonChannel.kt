@@ -861,7 +861,7 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * POST 一个 JSON 到积分接口，返回 (HTTP 码, HTTP 是否成功, 响应 JSON)。
      * 业务码从响应体的 code 字段读，HTTP 200 不代表业务成功。
      */
-    private fun postDailyJson(
+    private suspend fun postDailyJson(
         headers: Map<String, String>,
         path: String,
         body: JSONObject,
