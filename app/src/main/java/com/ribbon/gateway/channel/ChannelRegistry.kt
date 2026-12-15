@@ -29,6 +29,8 @@ object ChannelRegistry {
         register(com.ribbon.gateway.channel.impl.DumateChannel)
         register(com.ribbon.gateway.channel.impl.XfyunChannel)
         register(com.ribbon.gateway.channel.impl.MeooChannel)
+        register(com.ribbon.gateway.channel.impl.ModelScopeChannel.CN)
+        register(com.ribbon.gateway.channel.impl.ModelScopeChannel.INTL)
         register(com.ribbon.gateway.channel.impl.RaccoonChannel)
         register(com.ribbon.gateway.channel.impl.TraeChannel)
         register(com.ribbon.gateway.channel.impl.WorkBuddyChannel)

@@ -151,11 +151,14 @@ fun StLoginDialog(
             ApiKeyLoginPanel(
                 channel = channel,
                 onSubmit = { key ->
-                    val impl = channel as? com.ribbon.gateway.channel.impl.InternInkStoneChannel
-                        ?: return@ApiKeyLoginPanel Result.failure(
-                            IllegalStateException("${channel.displayName} 暂不支持 API Key 登录"))
-                    impl.loginFromApiKey(key, channel.displayName)
-                        ?.let { Result.success(it) }
+                    val account = when (channel) {
+                        is com.ribbon.gateway.channel.impl.InternInkStoneChannel ->
+                            channel.loginFromApiKey(key, channel.displayName)
+                        is com.ribbon.gateway.channel.impl.ModelScopeChannel ->
+                            channel.loginFromApiKey(key, channel.displayName)
+                        else -> null
+                    }
+                    account?.let { Result.success(it) }
                         ?: Result.failure(IllegalStateException("API Key 无效或已停用"))
                 },
                 onResult = { account ->
