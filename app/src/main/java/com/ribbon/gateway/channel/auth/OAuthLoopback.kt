@@ -132,6 +132,9 @@ data class OAuthStart(
 
     /** 授权 URL 里带的 state，WebView 用它做回调归属校验。空串不校验。 */
     val expectState: String = "",
+
+    /** 上游会重写 state（华为 CAS）：回调校验放宽为后缀匹配或 code 长度判据。 */
+    val stateOverwrittenByUpstream: Boolean = false,
 )
 
 /**

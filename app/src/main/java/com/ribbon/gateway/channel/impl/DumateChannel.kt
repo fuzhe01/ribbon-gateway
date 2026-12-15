@@ -63,6 +63,8 @@ object DumateChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapab
         supportsStreaming = true,
         supportsModelList = true,
         creditUnit = "积分",
+        // 上游按账号做用户级限流，并发稍高即返回 user_rate_limit_exceeded
+        serializeUpstream = true,
     )
 
     override val id = "dumate"

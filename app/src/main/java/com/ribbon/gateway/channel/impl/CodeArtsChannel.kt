@@ -483,6 +483,7 @@ object CodeArtsChannel : Channel, ChatChannel, CredentialChannel,
             callbackPrefix = session.callbackPrefix,
             waitForCallback = true,
             expectState = session.state,
+            stateOverwrittenByUpstream = true,
         )
     }
 

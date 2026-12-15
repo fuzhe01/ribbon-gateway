@@ -297,6 +297,7 @@ fun StLoginDialog(
                     busy = busy,
                     errorText = finishError,
                     expectState = s.expectState,
+                    stateOverwrittenByUpstream = s.stateOverwrittenByUpstream,
                     // poll 型：面板给「完成登录」按钮，换票只在点它时触发
                     pollOnly = !s.waitForCallback &&
                         com.ribbon.gateway.channel.auth.CookieLoginChannel.of(channel) == null,

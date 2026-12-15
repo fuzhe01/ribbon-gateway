@@ -682,82 +682,105 @@ object AutoClawCNChannel : Channel, ChatChannel, CredentialChannel, ChannelWithC
         return TimeSource.millis() >= fromMs
     }
 
-    /** 模型列表：GET model-config；元数据写 ModelCatalog。 */
+    /** 模型列表：GET model-config；401 时续期一次再取。元数据写 ModelCatalog。 */
     override suspend fun fetchModels(account: Account): List<String> = withContext(Dispatchers.IO) {
         try {
-            val req = Request.Builder()
-                .url(BASE.trimEnd('/') + EP_MODELS)
-                .headers(authHeaders(account).toHeaders())
-                .get()
-                .build()
-            Http.client.newCall(req).execute().use { resp ->
-                val text = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    com.ribbon.gateway.channel.ChannelErrors.reportFor(
-                        id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
-                        "HTTP ${resp.code} ${text.take(120)}")
-                    return@withContext emptyList()
-                }
-                val root = runCatching { JSONObject(text) }.getOrNull()
-                    ?: return@withContext emptyList()
-                // 成功响应顶层只有 models 数组；明确带 code 且非 0 才是错误
-                if (root.has("code") && codeOf(root) != 0) {
-                    com.ribbon.gateway.channel.ChannelErrors.reportFor(
-                        id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
-                        root.optString("msg").ifEmpty { "code=" + codeOf(root) })
-                    return@withContext emptyList()
-                }
-                val arr = root.optJSONArray("models")
-                    ?: root.optJSONArray("list")
-                    ?: root.opt("data")?.let { data ->
-                        when (data) {
-                            is org.json.JSONArray -> data
-                            is JSONObject -> data.optJSONArray("models")
-                                ?: data.optJSONArray("list")
-                                ?: data.optJSONArray("model_list")
-                            else -> null
-                        }
+            var acc = account
+            var res = requestModelConfig(acc)
+            if (res.first == 401 && acc.refreshToken.isNotEmpty()) {
+                val renewed = runCatching { refresh(acc) }.getOrNull()
+                if (renewed != null) {
+                    acc = renewed
+                    com.ribbon.gateway.ui.adapter.UiBridge.pool.update(id, renewed.uid) { cur ->
+                        cur.copy(
+                            accessToken = renewed.accessToken,
+                            refreshToken = renewed.refreshToken,
+                            expiresAtMs = renewed.expiresAtMs,
+                            issuedAtMs = renewed.issuedAtMs,
+                        )
                     }
-                    ?: return@withContext emptyList()
-                val out = ArrayList<JSONObject>(arr.length())
-                for (i in 0 until arr.length()) {
-                    val e = arr.optJSONObject(i) ?: continue
-                    val mid = e.optString("id")
-                        .ifEmpty { e.optString("model") }
-                        .ifEmpty { e.optString("model_id") }
-                        .ifEmpty { e.optString("name") }
-                    if (mid.isEmpty()) continue
-                    if (!availabilityOpen(e)) continue
-                    val o = JSONObject().put("id", mid)
-                    val name = e.optString("name")
-                    if (name.isNotEmpty()) o.put("name", name)
-                    val factor = numOf(e.opt("creditCostFactor"))
-                    if (factor != null && factor > 0) {
-                        o.put("credits", if (factor == Math.floor(factor))
-                            "x" + factor.toLong().toString() else "x" + factor)
-                    }
-                    val tip = e.optString("tooltip")
-                    if (tip.isNotEmpty()) o.put("describe", tip)
-                    val ctx = numOf(e.opt("contextWindow"))
-                    if (ctx != null && ctx > 0) o.put("max_input_tokens", ctx.toInt())
-                    val mt = numOf(e.opt("maxTokens"))
-                    if (mt != null && mt > 0) o.put("max_output_tokens", mt.toInt())
-                    if (e.optBoolean("reasoning", false)) o.put("supports_reasoning", true)
-                    if (supportsImageInput(e)) o.put("supports_images", true)
-                    out.add(o)
+                    res = requestModelConfig(acc)
                 }
-                com.ribbon.gateway.data.ModelCatalog.put(
-                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out,
-                )
-                com.ribbon.gateway.channel.ChannelErrors.clearFor(
-                    id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS)
-                out.map { it.optString("id") }
             }
+            val httpCode = res.first
+            val text = res.second
+            if (httpCode !in 200..299) {
+                com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                    id, acc.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
+                    "HTTP $httpCode ${text.take(120)}")
+                return@withContext emptyList()
+            }
+            val root = runCatching { JSONObject(text) }.getOrNull()
+                ?: return@withContext emptyList()
+            // 成功响应顶层只有 models 数组；明确带 code 且非 0 才是错误
+            if (root.has("code") && codeOf(root) != 0) {
+                com.ribbon.gateway.channel.ChannelErrors.reportFor(
+                    id, acc.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
+                    root.optString("msg").ifEmpty { "code=" + codeOf(root) })
+                return@withContext emptyList()
+            }
+            val arr = root.optJSONArray("models")
+                ?: root.optJSONArray("list")
+                ?: root.opt("data")?.let { data ->
+                    when (data) {
+                        is org.json.JSONArray -> data
+                        is JSONObject -> data.optJSONArray("models")
+                            ?: data.optJSONArray("list")
+                            ?: data.optJSONArray("model_list")
+                        else -> null
+                    }
+                }
+                ?: return@withContext emptyList()
+            val out = ArrayList<JSONObject>(arr.length())
+            for (i in 0 until arr.length()) {
+                val e = arr.optJSONObject(i) ?: continue
+                val mid = e.optString("id")
+                    .ifEmpty { e.optString("model") }
+                    .ifEmpty { e.optString("model_id") }
+                    .ifEmpty { e.optString("name") }
+                if (mid.isEmpty()) continue
+                if (!availabilityOpen(e)) continue
+                val o = JSONObject().put("id", mid)
+                val name = e.optString("name")
+                if (name.isNotEmpty()) o.put("name", name)
+                val factor = numOf(e.opt("creditCostFactor"))
+                if (factor != null && factor > 0) {
+                    o.put("credits", if (factor == Math.floor(factor))
+                        "x" + factor.toLong().toString() else "x" + factor)
+                }
+                val tip = e.optString("tooltip")
+                if (tip.isNotEmpty()) o.put("describe", tip)
+                val ctx = numOf(e.opt("contextWindow"))
+                if (ctx != null && ctx > 0) o.put("max_input_tokens", ctx.toInt())
+                val mt = numOf(e.opt("maxTokens"))
+                if (mt != null && mt > 0) o.put("max_output_tokens", mt.toInt())
+                if (e.optBoolean("reasoning", false)) o.put("supports_reasoning", true)
+                if (supportsImageInput(e)) o.put("supports_images", true)
+                out.add(o)
+            }
+            com.ribbon.gateway.data.ModelCatalog.put(
+                com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out,
+            )
+            com.ribbon.gateway.channel.ChannelErrors.clearFor(
+                id, acc.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS)
+            out.map { it.optString("id") }
         } catch (e: Exception) {
             com.ribbon.gateway.channel.ChannelErrors.reportFor(
                 id, account.uid, com.ribbon.gateway.channel.ChannelErrors.MODELS,
                 e.message ?: "网络错误")
             emptyList()
+        }
+    }
+
+    /** 发一次模型配置请求，返回 (HTTP 码, 响应体)。 */
+    private fun requestModelConfig(account: Account): Pair<Int, String> {
+        val req = Request.Builder()
+            .url(BASE.trimEnd('/') + EP_MODELS)
+            .headers(authHeaders(account).toHeaders())
+            .get()
+            .build()
+        return Http.client.newCall(req).execute().use { resp ->
+            resp.code to resp.body?.string().orEmpty()
         }
     }
 

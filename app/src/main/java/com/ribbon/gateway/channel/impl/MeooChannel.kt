@@ -230,9 +230,12 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             // 项目 AK 缺失时先用 Cookie 签发
             val acc = if (account.extra.optString("meoo_project_ak").isEmpty()) {
                 runCatching { issueApiKey(account) }.getOrElse {
+                    val msg = it.message ?: "未知错误"
+                    val kind = if (msg.contains("KEY_LIMIT_EXCEEDED")) ErrorKind.RateLimited
+                    else ErrorKind.Unknown
                     return@withContext ChatResult.Failed(
-                        code = 502, kind = ErrorKind.Unknown,
-                        message = "Meoo 凭证签发失败：" + (it.message ?: "未知错误"),
+                        code = 502, kind = kind,
+                        message = "Meoo 凭证签发失败：" + msg,
                     )
                 }
             } else account
@@ -367,30 +370,91 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         result
     }
 
+    /**
+     * 签发个人 AK。租户 Key 数量达上限时，先清理从未使用过的同名 gateway Key 再试一次。
+     */
+    private suspend fun createPersonalAk(cookie: String): String {
+        val first = postPersonalAk(cookie)
+        if (first.first.isNotEmpty()) return first.first
+        if (!first.second.contains("KEY_LIMIT_EXCEEDED")) {
+            throw IllegalStateException("签发个人 AK 失败（HTTP ${first.third}）：${first.second.take(150)}")
+        }
+        pruneUnusedGatewayKeys(cookie)
+        val second = postPersonalAk(cookie)
+        if (second.first.isNotEmpty()) return second.first
+        throw IllegalStateException("签发个人 AK 失败（HTTP ${second.third}）：${second.second.take(150)}")
+    }
+
+    /** POST /api/v1/user/api-keys 创建 gateway 个人 AK，返回 (apiKey, 响应体, HTTP 码)。 */
+    private fun postPersonalAk(cookie: String): Triple<String, String, Int> {
+        val req = Request.Builder()
+            .url(BASE + EP_API_KEYS)
+            .headers(headers(cookie, "application/json"))
+            .post(JSONObject().put("name", "gateway").toString().toRequestBody(JSON))
+            .build()
+        val resp = Http.client.newCall(req).execute()
+        val text = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+        val code = resp.code
+        resp.close()
+        val root = runCatching { JSONObject(text) }.getOrNull()
+        if (isNeedLogin(root) || code == 401) {
+            throw IllegalStateException("Cookie 已失效，请重新登录")
+        }
+        val key = root?.optJSONObject("data")?.optString("apiKey").orEmpty()
+        return Triple(key, text, code)
+    }
+
+    /** 删掉本渠道创建且从未使用过的 gateway 个人 AK，腾出租户配额。 */
+    private suspend fun pruneUnusedGatewayKeys(cookie: String) {
+        // 已保存在账号里的个人 AK 不能删：按 key_prefix + last_4 匹配排除
+        val inUse = ArrayList<String>()
+        runCatching {
+            com.ribbon.gateway.ui.adapter.UiBridge.pool.all().forEach { a ->
+                val ak = a.extra.optString("meoo_personal_ak")
+                if (ak.isNotEmpty()) inUse.add(ak)
+            }
+        }
+        val listReq = Request.Builder()
+            .url(BASE + EP_API_KEYS)
+            .headers(headers(cookie, "application/json"))
+            .get()
+            .build()
+        val listResp = Http.client.newCall(listReq).execute()
+        val listText = runCatching { listResp.body?.string().orEmpty() }.getOrDefault("")
+        listResp.close()
+        val arr = runCatching { JSONObject(listText) }.getOrNull()?.optJSONArray("data") ?: return
+        for (i in 0 until arr.length()) {
+            val k = arr.optJSONObject(i) ?: continue
+            if (k.optString("name") != "gateway") continue
+            if (k.optString("last_used_at").isNotEmpty() && k.optString("last_used_at") != "null") continue
+            val prefix = k.optString("key_prefix")
+            val last4 = k.optString("last_4")
+            if (prefix.isNotEmpty() && inUse.any { it.startsWith(prefix) && it.endsWith(last4) }) continue
+            val id = k.optString("id")
+            if (id.isEmpty()) continue
+            val delReq = Request.Builder()
+                .url("$BASE$EP_API_KEYS/$id")
+                .headers(headers(cookie, "application/json"))
+                .delete()
+                .build()
+            runCatching { Http.client.newCall(delReq).execute().close() }
+        }
+    }
+
     /** 签发本体；调用方已持有该账号互斥锁。 */
     private suspend fun issueApiKeyLocked(account: Account): Account {
         val cookie = cookieOf(account)
         if (cookie.isEmpty()) throw IllegalStateException("账号没有 Cookie，请先登录")
 
-        // 步骤1：个人 AK（extra 有就复用）
+        // 步骤1：个人 AK（extra 有就复用）；创建后立刻落盘，后续步骤失败重试不再重复建 Key
         var personalAk = account.extra.optString("meoo_personal_ak")
         if (personalAk.isEmpty()) {
-            val req = Request.Builder()
-                .url(BASE + EP_API_KEYS)
-                .headers(headers(cookie, "application/json"))
-                .post(JSONObject().put("name", "gateway").toString().toRequestBody(JSON))
-                .build()
-            val resp = Http.client.newCall(req).execute()
-            val text = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
-            val code = resp.code
-            resp.close()
-            val root = runCatching { JSONObject(text) }.getOrNull()
-            if (isNeedLogin(root) || code == 401) {
-                throw IllegalStateException("Cookie 已失效，请重新登录")
-            }
-            personalAk = root?.optJSONObject("data")?.optString("apiKey").orEmpty()
-            if (personalAk.isEmpty()) {
-                throw IllegalStateException("签发个人 AK 失败（HTTP $code）：${text.take(150)}")
+            personalAk = createPersonalAk(cookie)
+            val withAk = account.copy(
+                extra = JSONObject(account.extra.toString()).put("meoo_personal_ak", personalAk),
+            )
+            com.ribbon.gateway.ui.adapter.UiBridge.pool.update(id, account.uid) { cur ->
+                cur.copy(extra = withAk.extra)
             }
         }
 

@@ -38,6 +38,9 @@ class WebLoginActivity : android.app.Activity() {
         /** true = 本渠道明确需要桌面 UA；默认走本机移动 UA。 */
         const val EXTRA_DESKTOP_UA = "desktop_ua"
         const val EXTRA_EXPECT_STATE = "expect_state"
+
+        /** 上游会覆盖 state 的渠道（华为 CAS 系）置 true，见 callbackBindingOk。 */
+        const val EXTRA_STATE_OVERWRITTEN = "state_overwritten_by_upstream"
         const val EXTRA_MIRROR_LOG = "mirror_log"
         const val EXTRA_INTERCEPT_API = "intercept_api"
 
@@ -194,6 +197,7 @@ class WebLoginActivity : android.app.Activity() {
             desktopUa: Boolean = false,
             expectState: String = "",
             expectTrace: String = "",
+            stateOverwrittenByUpstream: Boolean = false,
             mirrorLog: Boolean = false,
             ssoHopHost: String = "",
             ssoTicketKeys: String = "",
@@ -233,6 +237,7 @@ class WebLoginActivity : android.app.Activity() {
                     .putExtra(EXTRA_DESKTOP_UA, desktopUa)
                     .putExtra(EXTRA_EXPECT_STATE, expectState)
                     .putExtra(EXTRA_EXPECT_TRACE, expectTrace)
+                    .putExtra(EXTRA_STATE_OVERWRITTEN, stateOverwrittenByUpstream)
                     .putExtra(EXTRA_MIRROR_LOG, mirrorLog)
                     .putExtra(EXTRA_SSO_HOP_HOST, ssoHopHost)
                     .putExtra(EXTRA_SSO_TICKET_KEYS, ssoTicketKeys)
@@ -464,6 +469,7 @@ class WebLoginActivity : android.app.Activity() {
     private var expectState = ""
 
     private var expectTrace = ""
+    private var stateOverwrittenByUpstream = false
 
     private var mirrorLog = false
 
@@ -656,6 +662,18 @@ class WebLoginActivity : android.app.Activity() {
                 .ifEmpty { uri.getQueryParameter("loginTraceId").orEmpty() }
         }.getOrDefault("")
         if (expectTrace.isNotEmpty() && trace.isNotEmpty() && trace == expectTrace) return true
+        if (!stateOverwrittenByUpstream) return false
+        // 上游会覆盖 state 的渠道：退化为「这是本次链路签发的 code」。
+        if (expectState.isNotEmpty() && state.isNotEmpty() &&
+            (state.contains(expectState) || state.endsWith(expectState))) {
+            appendDiag("CB state 被上游包裹后匹配（length=${state.length}）")
+            return true
+        }
+        val code = runCatching { uri.getQueryParameter("code").orEmpty() }.getOrDefault("")
+        if (code.length >= 16) {
+            appendDiag("CB state 被上游替换，改按 code 归属放行（code长度=${code.length}）")
+            return true
+        }
         return false
     }
 
@@ -814,6 +832,7 @@ class WebLoginActivity : android.app.Activity() {
         callerListens = extras?.getBooleanExtra(EXTRA_CALLER_LISTENS, false) == true
         expectState = extras?.getStringExtra(EXTRA_EXPECT_STATE).orEmpty()
         expectTrace = extras?.getStringExtra(EXTRA_EXPECT_TRACE).orEmpty()
+        stateOverwrittenByUpstream = extras?.getBooleanExtra(EXTRA_STATE_OVERWRITTEN, false) == true
         mirrorLog = extras?.getBooleanExtra(EXTRA_MIRROR_LOG, false) == true
         ssoHopHost = extras?.getStringExtra(EXTRA_SSO_HOP_HOST).orEmpty()
         ssoTicketKeys = extras?.getStringExtra(EXTRA_SSO_TICKET_KEYS).orEmpty()
