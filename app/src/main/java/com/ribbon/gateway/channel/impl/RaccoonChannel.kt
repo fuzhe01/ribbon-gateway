@@ -93,6 +93,17 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     private const val EP_LOGIN_TASKS = "/api/web/points/v1/tasks"
 
+    /** 每日积分领取：先 prepare 拿 claim_token，再 claim 带验证码票据领取。 */
+    private const val EP_DAILY_CLAIM_PREPARE = "/api/web/points/v2/daily-claim/prepare"
+
+    private const val EP_DAILY_CLAIM = "/api/web/points/v2/daily-claim"
+
+    /** 每日领取业务码：已领过 / 验证码无效 / 凭证过期 / 处理中。 */
+    private const val CODE_DAILY_ALREADY_CLAIMED = 1000204
+    private const val CODE_DAILY_CAPTCHA_INVALID = 1000201
+    private const val CODE_DAILY_EXPIRED = 1000203
+    private const val CODE_DAILY_BUSY = 1000208
+
     private const val DESKTOP_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -779,9 +790,9 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
      * granted != true 表示本次未发放，由调用方刷新任务状态核对。
      */
     /**
-     * 每日积分：GET office/v3/setting_info 触发网页登录初始化并发放，
-     * 从 point_grant_popups 取 source=daily 的到账积分。
-     * 客户端 login/points/grant 端点不触发发放，只返回 granted:false。
+     * 每日积分领取：POST points/v2/daily-claim/prepare 取 claim_token，
+     * 再 POST points/v2/daily-claim 带 claim_token 与验证码票据领取。
+     * 领取需要人机验证，未拿到票据时如实报错，不伪造成功。
      */
     override suspend fun checkin(account: Account): CheckinResult? =
         withContext(Dispatchers.IO) {
@@ -789,44 +800,83 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
             headers["User-Agent"] =
                 "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/142.0.0.0 Safari/537.36"
             headers["Referer"] = "$BASE/work/home"
-            val req = Request.Builder()
-                .url(BASE + EP_SETTING_INFO)
-                .headers(headers.toHeaders())
-                .get()
-                .build()
             try {
-                val resp = Http.client.newCall(req).executeCancellable()
-                val text = resp.readTextCancellable()
-                val code = resp.code
-                if (code !in 200..299) {
-                    return@withContext CheckinResult.Failed("网页登录初始化失败 HTTP $code")
-                }
-                val o = runCatching { JSONObject(text) }.getOrNull()
-                    ?: return@withContext CheckinResult.Failed("响应非 JSON")
-                if (o.optInt("code", -1) != 0) {
-                    return@withContext CheckinResult.Failed(
-                        o.optString("message").ifEmpty { "业务码 " + o.optInt("code") })
-                }
-                val popups = o.optJSONObject("data")?.optJSONArray("point_grant_popups")
-                if (popups != null) {
-                    for (i in 0 until popups.length()) {
-                        val p = popups.optJSONObject(i) ?: continue
-                        if (p.optString("source") != "daily") continue
-                        return@withContext CheckinResult.Claimed(
-                            credit = p.optDouble("points", 0.0), unit = "积分")
+                val prepared = postDailyJson(headers, EP_DAILY_CLAIM_PREPARE, JSONObject())
+                if (prepared.first != 0) {
+                    val errCode = prepared.third.optInt("code", 0)
+                    val msg = prepared.third.optString("message").ifEmpty { "准备领取失败" }
+                    return@withContext when (errCode) {
+                        CODE_DAILY_ALREADY_CLAIMED -> CheckinResult.AlreadyClaimed
+                        CODE_DAILY_BUSY -> CheckinResult.Failed("上游繁忙，请稍后重试")
+                        else -> CheckinResult.Failed("$msg（业务码 $errCode）")
                     }
                 }
-                // 没有弹窗：查账单确认今日是否已发放
-                val st = checkinStatus(account)
-                if (st?.todayCheckedIn == true) CheckinResult.AlreadyClaimed
-                else CheckinResult.Failed("网页登录已初始化，上游未返回每日积分")
+                val data = prepared.third.optJSONObject("data")
+                    ?: return@withContext CheckinResult.Failed("准备领取响应缺少 data")
+                val claimToken = data.optString("claim_token")
+                if (claimToken.isEmpty()) {
+                    return@withContext CheckinResult.Failed("准备领取未返回 claim_token")
+                }
+                val expect = data.optDouble("points", 0.0)
+
+                // 领取必须带阿里云验证码票据；本渠道拿不到票据时如实报错
+                val captcha = account.extra.optString("raccoon_captcha_param")
+                if (captcha.isEmpty()) {
+                    return@withContext CheckinResult.Failed(
+                        "领取需要人机验证：请先在小浣熊网页完成一次验证码，或稍后重试"
+                    )
+                }
+                val claimBody = JSONObject()
+                    .put("claim_token", claimToken)
+                    .put("captcha_param", JSONObject(captcha))
+                val claimed = postDailyJson(headers, EP_DAILY_CLAIM, claimBody)
+                val co = claimed.third
+                val cCode = co.optInt("code", 0)
+                if (claimed.first != 0 || cCode != 0) {
+                    return@withContext when (cCode) {
+                        CODE_DAILY_ALREADY_CLAIMED -> CheckinResult.AlreadyClaimed
+                        CODE_DAILY_CAPTCHA_INVALID -> CheckinResult.Failed("人机验证未通过，请重新验证")
+                        CODE_DAILY_EXPIRED -> CheckinResult.Failed("领取凭证已过期，请重试")
+                        CODE_DAILY_BUSY -> CheckinResult.Failed("上游繁忙，请稍后重试")
+                        else -> CheckinResult.Failed(
+                            co.optString("message").ifEmpty { "领取失败（HTTP ${claimed.second}）" })
+                    }
+                }
+                val cd = co.optJSONObject("data")
+                val granted = cd?.optDouble("granted_points", expect) ?: expect
+                if (cd?.optString("status") == "claimed" || granted > 0) {
+                    CheckinResult.Claimed(credit = granted, unit = "积分")
+                } else {
+                    CheckinResult.Failed("上游未确认发放")
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                RLog.e("Raccoon", "每日网页登录失败", e)
+                RLog.e("Raccoon", "每日积分领取失败", e)
                 CheckinResult.Failed(e.message ?: "未知错误")
             }
         }
+
+    /**
+     * POST 一个 JSON 到积分接口，返回 (HTTP 码, HTTP 是否成功, 响应 JSON)。
+     * 业务码从响应体的 code 字段读，HTTP 200 不代表业务成功。
+     */
+    private fun postDailyJson(
+        headers: Map<String, String>,
+        path: String,
+        body: JSONObject,
+    ): Triple<Int, Boolean, JSONObject> {
+        val req = Request.Builder()
+            .url(BASE + path)
+            .headers(headers.toHeaders())
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        val resp = Http.client.newCall(req).executeCancellable()
+        val text = resp.readTextCancellable()
+        val code = resp.code
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: JSONObject()
+        return Triple(code, code in 200..299, o)
+    }
 
     /** 只读查询每日登录奖励状态：读积分账单判断今日是否已发放。 */
     override suspend fun checkinStatus(account: Account): com.ribbon.gateway.store.CheckinStatus? =
