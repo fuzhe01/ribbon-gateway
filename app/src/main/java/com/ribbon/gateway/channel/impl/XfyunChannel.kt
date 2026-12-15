@@ -81,6 +81,9 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
 
     private const val EP_CONFIGS = "/bot/models/configs"
 
+    /** 初始化 Studio 用户并下发模型（幂等，老号只返回 studioUserCreated=false）。 */
+    private const val EP_INIT_APP = "/tenant-app/v2/init-app"
+
     private const val EP_USER_INFO = "/userInfo"
 
     private const val EP_POPUPS = "/client-popups/pending"
@@ -336,13 +339,20 @@ object XfyunChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabi
             return@withContext emptyList()
         }
         val list = try {
-            configList(cookie)
+            val first = configList(cookie)
+            // 未初始化过 Studio 用户的账号配置恒空：先 init-app 建用户并下发模型再重读
+            if (first.isEmpty()) {
+                runCatching { wsCall(cookie, EP_INIT_APP, "POST", JSONObject(), workHeaders(cookie)) }
+                configList(cookie)
+            } else {
+                first
+            }
         } catch (e: CancellationException) { throw e } catch (e: Exception) {
             report(account.uid, ChannelErrors.MODELS, msgOf(e))
             return@withContext emptyList()
         }
         if (list.isEmpty()) {
-            report(account.uid, ChannelErrors.MODELS, "模型配置为空")
+            report(account.uid, ChannelErrors.MODELS, "模型配置为空（该账号未在星辰工作台初始化，且初始化后仍无模型）")
             return@withContext emptyList()
         }
         // 元数据映射：name/display_name 取可读名，非默认模型加「· 按套餐可用」后缀，
