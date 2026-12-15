@@ -61,9 +61,9 @@ class ModelScopeChannel(
         creditUnit = "魔粒",
     )
 
-    private const val EP_MODELS = "/models"
+    private val EP_MODELS = "/models"
 
-    private const val EP_CHAT = "/chat/completions"
+    private val EP_CHAT = "/chat/completions"
 
     /** 目录里必须过滤掉的非对话模态。 */
     private val EXCLUDED = Regex(
