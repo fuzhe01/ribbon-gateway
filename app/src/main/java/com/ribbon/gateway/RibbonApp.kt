@@ -7,6 +7,13 @@ import kotlinx.coroutines.launch
 
 class RibbonApp : Application() {
 
+    companion object {
+        /** 进程级 Application 实例：无 Activity 的后台任务取 Context 用。 */
+        @Volatile
+        var instance: RibbonApp? = null
+            private set
+    }
+
     /** 进程级协程作用域：自动续期等要活到进程结束的后台工作用。 */
     val appScope: kotlinx.coroutines.CoroutineScope by lazy {
         kotlinx.coroutines.CoroutineScope(
@@ -25,6 +32,7 @@ class RibbonApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         RLog.attach(File(filesDir, "logs"))
         RLog.i("App", "Ribbon 网关启动")
 

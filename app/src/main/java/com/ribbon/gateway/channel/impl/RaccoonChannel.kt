@@ -98,6 +98,10 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
 
     private const val EP_DAILY_CLAIM = "/api/web/points/v2/daily-claim"
 
+    /** 每日领取的阿里云验证码 2.0 场景（与网页端一致）。 */
+    private const val CAPTCHA_SCENE_ID = "1pkmy0x3"
+    private const val CAPTCHA_PREFIX = "hk1r5l"
+
     /** 每日领取业务码：已领过 / 验证码无效 / 凭证过期 / 处理中。 */
     private const val CODE_DAILY_ALREADY_CLAIMED = 1000204
     private const val CODE_DAILY_CAPTCHA_INVALID = 1000201
@@ -819,16 +823,16 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 }
                 val expect = data.optDouble("points", 0.0)
 
-                // 领取必须带阿里云验证码票据；本渠道拿不到票据时如实报错
-                val captcha = account.extra.optString("raccoon_captcha_param")
-                if (captcha.isEmpty()) {
+                // 上游只认「拖过滑块」后产出的票据，无痕验证那一次的票据恒被拒
+                val captcha = mintCaptcha(account)
+                if (captcha == null) {
                     return@withContext CheckinResult.Failed(
-                        "领取需要人机验证：请先在小浣熊网页完成一次验证码，或稍后重试"
+                        "人机验证未通过：需要 WebView 完成滑块（可在小浣熊网页手动领取）"
                     )
                 }
                 val claimBody = JSONObject()
                     .put("claim_token", claimToken)
-                    .put("captcha_param", JSONObject(captcha))
+                    .put("captcha_param", captcha)
                 val claimed = postDailyJson(headers, EP_DAILY_CLAIM, claimBody)
                 val co = claimed.third
                 val cCode = co.optInt("code", 0)
@@ -856,6 +860,25 @@ object RaccoonChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
                 CheckinResult.Failed(e.message ?: "未知错误")
             }
         }
+
+    /**
+     * 用隐藏 WebView 过阿里云验证码，返回 daily-claim 需要的 captcha_param。
+     * 每次领取现铸现用；铸造失败返回 null。
+     */
+    private suspend fun mintCaptcha(account: Account): JSONObject? {
+        val app = com.ribbon.gateway.RibbonApp.instance ?: return null
+        val cookie = account.refreshToken.ifEmpty { account.accessToken }
+        val raw = com.ribbon.gateway.channel.auth.AliyunCaptchaBridge.mint(
+            app,
+            com.ribbon.gateway.channel.auth.AliyunCaptchaBridge.Request(
+                origin = BASE,
+                sceneId = CAPTCHA_SCENE_ID,
+                prefix = CAPTCHA_PREFIX,
+            ),
+            cookie,
+        ) ?: return null
+        return runCatching { JSONObject(raw) }.getOrNull()
+    }
 
     /**
      * POST 一个 JSON 到积分接口，返回 (HTTP 码, HTTP 是否成功, 响应 JSON)。
