@@ -272,13 +272,14 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
             val text = resp.readTextCancellable()
             val code = resp.code
-            // AK 类错误：清掉失效 AK 并重新签发一次再试
+            // AK 类错误：清掉失效 AK 与冻结项目，重新签发一次再试
             if (isAkError(code, text)) {
-                val renewed = runCatching { reissue(acc) }.getOrNull()
-                if (renewed != null) {
+                val renewed = runCatching { reissue(acc) }
+                val next = renewed.getOrNull()
+                if (next != null) {
                     val retryReq = Request.Builder()
                         .url(API_BASE + EP_CHAT)
-                        .headers(apiHeaders(renewed.extra.optString("meoo_project_ak")))
+                        .headers(apiHeaders(next.extra.optString("meoo_project_ak")))
                         .post(up.toString().toRequestBody(JSON))
                         .build()
                     val retry = try {
@@ -302,9 +303,14 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                     return@withContext ChatResult.Failed(rc, classifyApi(rc, rt),
                         "HTTP $rc: ${rt.take(200)}", rt)
                 }
-                // 重签也失败：Cookie 可能真失效
-                return@withContext ChatResult.Failed(401, ErrorKind.AuthInvalid,
-                    "Meoo AK 失效且重新签发失败，请重新登录", text)
+                // 重签失败：带上签发环节的真实原因
+                val why = renewed.exceptionOrNull()?.message ?: "未知原因"
+                val kind = if (why.contains("KEY_LIMIT_EXCEEDED") || why.contains("QUOTA_EXCEEDED")) {
+                    ErrorKind.RateLimited
+                } else {
+                    ErrorKind.Unknown
+                }
+                return@withContext ChatResult.Failed(502, kind, "Meoo 凭证签发失败：$why", text)
             }
             ChatResult.Failed(code, classifyApi(code, text), "HTTP $code: ${text.take(200)}", text)
         }
@@ -329,6 +335,7 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         val o = runCatching { JSONObject(text) }.getOrNull() ?: return false
         val errCode = o.optJSONObject("error")?.optString("code").orEmpty()
         return errCode == "API_KEY_ROUTE_FORBIDDEN" || errCode == "SERVICE_AK_FORMAT_INVALID" ||
+            errCode == "SERVICE_AK_PROJECT_NOT_FOUND" ||
             (http == 401 && errCode == "invalid_token")
     }
 
@@ -338,10 +345,11 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         else -> ErrorClassifier.classify(http, text)
     }
 
-    /** 清掉失效项目 AK 后重新走签发链。 */
+    /** 清掉失效项目 AK 与冻结项目后重新走签发链。 */
     private suspend fun reissue(account: Account): Account {
         val extra = JSONObject(account.extra.toString())
         extra.remove("meoo_project_ak")
+        extra.remove("meoo_project_id")
         val stripped = account.copy(extra = extra)
         com.ribbon.gateway.ui.adapter.UiBridge.pool.update(
             stripped.provider, stripped.uid
@@ -458,24 +466,36 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             }
         }
 
-        // 步骤2：项目 url_id（extra 有就复用；否则先查列表再新建）
+        // 步骤2：项目 url_id。先查列表：已存的项目仍 active 才复用，
+        // 冻结的项目会签发失败，改取其它 active 的 gateway 项目或新建。
         var urlId = account.extra.optString("meoo_project_id")
-        if (urlId.isEmpty()) {
-            val listReq = Request.Builder()
-                .url(BASE + EP_CLI_PROJECTS)
-                .headers(cliHeaders(personalAk))
-                .get()
-                .build()
-            val listResp = Http.client.newCall(listReq).execute()
-            val listText = runCatching { listResp.body?.string().orEmpty() }.getOrDefault("")
-            listResp.close()
-            val listRoot = runCatching { JSONObject(listText) }.getOrNull()
-            val projects = listRoot?.optJSONObject("data")?.optJSONArray("list")
-            if (projects != null) {
+        var storedActive = urlId.isEmpty()
+        val listReq = Request.Builder()
+            .url(BASE + EP_CLI_PROJECTS)
+            .headers(cliHeaders(personalAk))
+            .get()
+            .build()
+        val listResp = Http.client.newCall(listReq).execute()
+        val listText = runCatching { listResp.body?.string().orEmpty() }.getOrDefault("")
+        listResp.close()
+        val projects = runCatching { JSONObject(listText) }.getOrNull()
+            ?.optJSONObject("data")?.optJSONArray("list")
+        if (projects != null) {
+            for (i in 0 until projects.length()) {
+                val p = projects.optJSONObject(i) ?: continue
+                val id = p.optString("url_id")
+                val status = p.optString("status")
+                if (id == urlId && (status.isEmpty() || status == "active")) storedActive = true
+            }
+            if (!storedActive) {
+                urlId = ""
                 for (i in 0 until projects.length()) {
                     val p = projects.optJSONObject(i) ?: continue
                     val id = p.optString("url_id")
-                    if (id.isNotEmpty()) { urlId = id; break }
+                    val status = p.optString("status")
+                    if (id.isNotEmpty() && p.optString("name") == "gateway" &&
+                        (status.isEmpty() || status == "active")
+                    ) { urlId = id; break }
                 }
             }
         }
@@ -509,6 +529,13 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
         cloudResp.close()
         if (cloudCode != 200 && cloudCode != 409) {
             throw IllegalStateException("开通云失败（HTTP $cloudCode）：${cloudText.take(150)}")
+        }
+        // HTTP 200 也可能是业务失败（如 QUOTA_EXCEEDED），按 success 字段判断
+        val cloudRoot = runCatching { JSONObject(cloudText) }.getOrNull()
+        if (cloudRoot?.optBoolean("success", true) == false) {
+            val err = cloudRoot.optString("errCode")
+            val msg = cloudRoot.optString("message")
+            throw IllegalStateException("开通云失败：$err $msg".trim())
         }
 
         // 步骤4：取项目 AK（异步生效，重试）
@@ -563,50 +590,60 @@ object MeooChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     /** 官方模型列表：{"models":[字符串数组]}。 */
     override suspend fun fetchModels(account: Account): List<String> =
         withContext(Dispatchers.IO) {
-            var pak = account.extra.optString("meoo_project_ak")
+            var acc = account
+            var pak = acc.extra.optString("meoo_project_ak")
             // 没有项目 AK 就先用 Cookie 签发，否则列表恒空
             if (pak.isEmpty()) {
-                pak = runCatching { issueApiKey(account).extra.optString("meoo_project_ak") }
+                pak = runCatching { issueApiKey(acc).extra.optString("meoo_project_ak") }
                     .getOrDefault("")
             }
             if (pak.isEmpty()) return@withContext emptyList()
-            val req = Request.Builder()
-                .url(API_BASE + EP_MODELS)
-                .headers(apiHeaders(pak))
-                .get()
-                .build()
-            try {
-                Http.client.newCall(req).execute().use { resp ->
-                    val text = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        RLog.w("Meoo", "模型列表失败 HTTP " + resp.code)
-                        return@withContext emptyList()
-                    }
-                    val root = runCatching { JSONObject(text) }.getOrNull()
-                        ?: return@withContext emptyList()
-                    val arr = root.optJSONArray("models") ?: return@withContext emptyList()
-                    val out = mutableListOf<JSONObject>()
-                    for (i in 0 until arr.length()) {
-                        val key = arr.optString(i)
-                        if (key.isEmpty()) continue
-                        // 官方兼容端点原生支持 tools
-                        out.add(JSONObject().put("id", key)
-                            .put("name", com.ribbon.gateway.data.ModelCatalog.prettyName(key))
-                            .put("supports_tools", true))
-                    }
-                    if (out.isNotEmpty()) {
-                        // 官方列表是完整集：先清旧条目，避免网页版时代的过期 id 残留
-                        com.ribbon.gateway.data.ModelCatalog.clear(id)
-                        com.ribbon.gateway.data.ModelCatalog.put(
-                            com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
-                    }
-                    out.map { it.optString("id") }
+            var resp = runCatching { requestModels(pak) }.getOrNull()
+            if (resp != null && !resp.first && isAkError(resp.second, resp.third)) {
+                // 项目 AK 失效或项目已冻结：重新签发后再取一次
+                val renewed = runCatching { reissue(acc) }.getOrNull()
+                val newPak = renewed?.extra?.optString("meoo_project_ak").orEmpty()
+                if (newPak.isNotEmpty()) {
+                    acc = renewed!!
+                    resp = runCatching { requestModels(newPak) }.getOrNull()
                 }
-            } catch (e: Exception) {
-                RLog.e("Meoo", "模型列表失败", e)
-                emptyList()
             }
+            if (resp == null || !resp.first) {
+                RLog.w("Meoo", "模型列表失败 HTTP " + (resp?.second ?: -1))
+                return@withContext emptyList()
+            }
+            val root = runCatching { JSONObject(resp.third) }.getOrNull()
+                ?: return@withContext emptyList()
+            val arr = root.optJSONArray("models") ?: return@withContext emptyList()
+            val out = mutableListOf<JSONObject>()
+            for (i in 0 until arr.length()) {
+                val key = arr.optString(i)
+                if (key.isEmpty()) continue
+                // 官方兼容端点原生支持 tools
+                out.add(JSONObject().put("id", key)
+                    .put("name", com.ribbon.gateway.data.ModelCatalog.prettyName(key))
+                    .put("supports_tools", true))
+            }
+            if (out.isNotEmpty()) {
+                // 官方列表是完整集：先清旧条目，避免网页版时代的过期 id 残留
+                com.ribbon.gateway.data.ModelCatalog.clear(id)
+                com.ribbon.gateway.data.ModelCatalog.put(
+                    com.ribbon.gateway.data.ModelCatalog.beginFetch(id), out)
+            }
+            out.map { it.optString("id") }
         }
+
+    /** 请求官方模型列表，返回 (是否成功, HTTP 码, 响应体)。 */
+    private fun requestModels(pak: String): Triple<Boolean, Int, String> {
+        val req = Request.Builder()
+            .url(API_BASE + EP_MODELS)
+            .headers(apiHeaders(pak))
+            .get()
+            .build()
+        return Http.client.newCall(req).execute().use { resp ->
+            Triple(resp.isSuccessful, resp.code, resp.body?.string().orEmpty())
+        }
+    }
 
     /** 额度查询：userPointInfo.account.availableBalance，get 取不到时补查 init。 */
     override suspend fun credits(account: Account): Credits? = withContext(Dispatchers.IO) {
