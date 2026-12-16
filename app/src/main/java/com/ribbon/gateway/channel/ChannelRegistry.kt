@@ -21,6 +21,7 @@ object ChannelRegistry {
         // 加新渠道时插到正确位置，不要追加到末尾。
         register(com.ribbon.gateway.channel.impl.CodeArtsChannel)
         register(com.ribbon.gateway.channel.impl.DoubaoChannel)
+        register(com.ribbon.gateway.channel.impl.GrokChannel)
         register(com.ribbon.gateway.channel.impl.InternInkStoneChannel)
         register(com.ribbon.gateway.channel.impl.LoomyChannel)
         register(com.ribbon.gateway.channel.impl.MiniMaxChannel)
