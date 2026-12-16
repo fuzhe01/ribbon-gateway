@@ -102,7 +102,7 @@ object GrokChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
             .build()
         val req = Request.Builder()
             .url(DEVICE_URL)
-            .headers(deviceHeaders())
+            .headers(deviceHeaders().toHeaders())
             .post(form)
             .build()
         val text = Http.client.newCall(req).executeCancellable().use { resp ->
@@ -150,7 +150,7 @@ object GrokChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
                 .build()
             val req = Request.Builder()
                 .url(TOKEN_URL)
-                .headers(deviceHeaders())
+                .headers(deviceHeaders().toHeaders())
                 .post(form)
                 .build()
             val pair = try {
@@ -266,7 +266,7 @@ object GrokChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapabil
     }
 
     /** 请求上游模型清单，只取对话模型。 */
-    private fun requestModels(account: Account): List<String> {
+    private suspend fun requestModels(account: Account): List<String> {
         val req = Request.Builder()
             .url("$BASE_URL/models")
             .headers(apiHeaders(account).toHeaders())
