@@ -31,7 +31,6 @@ import com.ribbon.gateway.channel.impl.RaccoonChannel
 import com.ribbon.gateway.channel.impl.WorkBuddyBase
 import com.ribbon.gateway.channel.impl.WorkBuddyChannel
 import com.ribbon.gateway.channel.impl.InternInkStoneChannel
-import com.ribbon.gateway.channel.impl.XfyunChannel
 import com.ribbon.gateway.core.TaskOutcome
 import com.ribbon.gateway.core.TaskProgress
 import com.ribbon.gateway.core.TaskRunner
@@ -496,29 +495,6 @@ private suspend fun queryAccountTasks(provider: String, account: Account): Accou
                 ),
             ))
         }
-        "xfyun" -> {
-            val ch = ChannelRegistry.byId("xfyun") as? XfyunChannel
-                ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
-            val tasks = ch.rewardTasks(account)
-                ?: return AccountTaskSnapshot(account.uid, error = "奖励任务查询失败")
-            AccountTaskSnapshot(account.uid, tasks = tasks.map { task ->
-                AccountTask(
-                    key = task.key,
-                    title = task.title,
-                    description = "",
-                    detail = "+" + task.points + " 积分",
-                    eligible = task.claimed != true,
-                    stateLabel = when (task.claimed) {
-                        true -> "已领取"
-                        false -> "可领取"
-                        null -> "状态未知，可尝试领取"
-                    },
-                    done = task.claimed == true,
-                    started = task.claimed == true,
-                    payload = task,
-                )
-            })
-        }
         "loomy" -> {
             val ch = ChannelRegistry.byId("loomy") as? LoomyChannel
                 ?: return AccountTaskSnapshot(account.uid, error = "渠道不可用")
@@ -614,10 +590,6 @@ private suspend fun executeAccountTask(
         if (key != "free_grant") return TaskOutcome.Failed("该任务没有自动领取入口")
         val (ok, message) = ch.claimFreeGrant(account)
         if (ok) TaskOutcome.Success(message) else TaskOutcome.Failed(message)
-    }
-    "xfyun" -> {
-        val ch = ChannelRegistry.byId("xfyun") as? XfyunChannel
-        checkinTaskOutcome(ch?.claimReward(account, key))
     }
     "loomy" -> {
         val ch = ChannelRegistry.byId("loomy") as? LoomyChannel
@@ -1199,7 +1171,6 @@ fun AutomationPage(
                 "loomy" -> "积分与邀请"
                 "autoclaw-cn" -> "一次性任务"
                 "raccoon" -> "登录任务"
-                "xfyun" -> "一次性奖励"
                 "intern" -> "新人礼包"
                 else -> "活动任务"
             },

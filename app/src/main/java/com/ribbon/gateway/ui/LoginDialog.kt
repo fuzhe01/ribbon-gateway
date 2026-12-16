@@ -354,8 +354,6 @@ private fun oauthCookieValidator(channel: Channel): ((String) -> Boolean)? {
 private fun loginUrlOf(channel: Channel): String {
     val domain = when (channel.id) {
         "raccoon" -> "https://xiaohuanxiong.com/login?lang=zh"
-        "xfyun" -> "https://agent.xfyun.cn/overview/"
-        "meoo" -> "https://meoo.com"
         // 「在线使用」的 SSO 入口：登录后跳回 discovery 的 chat 应用，
         // uaa-token 落在 discovery.intern-ai.org.cn
         "intern" -> "https://sso.openxlab.org.cn/login" +
@@ -454,5 +452,4 @@ private suspend fun submitSmsLogin(
         ?: error("${channel.displayName} 暂不支持短信登录")
     return proto.submit(phone, code)
 }
-
 

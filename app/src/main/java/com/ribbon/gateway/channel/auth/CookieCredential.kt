@@ -29,13 +29,14 @@ object CookieCredential {
 
     /** cookie 本身就是凭据的渠道（accessToken 与 refreshToken 都存整串）。 */
     private val COOKIE_IS_TOKEN = setOf(
-        "xfyun", "meoo", "dumate",
+        "dumate",
     )
 
     /** 优先当 accessToken 用的 cookie 键。 */
     private val TOKEN_KEYS = mapOf(
         "raccoon" to listOf("xhx_token", "raccoon_token", "access_token"),
         "qwen_office" to listOf("access_token", "qwenwork_token"),
+        "qwen_office_intl" to listOf("access_token", "qwenwork_token"),
     )
 
     /** 各渠道 cookie 所在域（带 scheme）。未列出的按登录页 host 推导。 */
@@ -48,9 +49,8 @@ object CookieCredential {
         "qodercn" to "https://qoder.com.cn",
         "minimax" to "https://www.minimaxi.com",
         "dumate" to "https://console.bce.baidu.com",
-        "xfyun" to "https://agent.xfyun.cn",
-        "meoo" to "https://meoo.com",
         "qwen_office" to "https://qwenwork.cn",
+        "qwen_office_intl" to "https://qwenwork.ai",
         // 登录页与 uaa-token 都在 sso 域；采集域必须和登录页同域才读得到
         "intern" to "https://sso.openxlab.org.cn",
     )
@@ -154,7 +154,7 @@ object CookieCredential {
         val seed = identity ?: if (token.contains('.')) token else cookie
         val prefix = when (channelId) {
             "qwen_office" -> "qwen"
-            "xfyun" -> "xfyun"
+            "qwen_office_intl" -> "qwen"
             "dumate" -> "dumate"
             else -> channelId
         }

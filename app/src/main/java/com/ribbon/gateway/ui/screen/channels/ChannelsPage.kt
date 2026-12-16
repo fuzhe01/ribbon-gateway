@@ -163,7 +163,6 @@ class ChannelsPage(
                 onOpenAutomation = { openAutomation = it },
                 onOpenLoginTasks = { openAutomation = "raccoon" },
                 onOpenLoomyRedeem = { openAutomation = "loomy" },
-                onOpenXfyunTasks = { openAutomation = "xfyun" },
                 onOpenAutoClawTasks = { openAutomation = "autoclaw-cn" },
             )
 
@@ -516,7 +515,6 @@ private fun ChannelDetailScreen(
     onOpenAutomation: (String) -> Unit,
     onOpenLoginTasks: () -> Unit = {},
     onOpenLoomyRedeem: () -> Unit = {},
-    onOpenXfyunTasks: () -> Unit = {},
     onOpenAutoClawTasks: () -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -809,14 +807,13 @@ private fun ChannelDetailScreen(
         // 这些渠道的 supportsActivityAutomation 为 false，标记指不到它们。
         // 它们各有专用任务页，下面 when 里也有对应分支把它们导向专用页。
         if (channelId == "raccoon" || channel?.supportsActivityAutomation == true ||
-            channelId == "autoclaw-cn" || channelId == "loomy" || channelId == "xfyun" ||
+            channelId == "autoclaw-cn" || channelId == "loomy" ||
             channelId == "buddy") {
             item(key = "activity-tasks-entry") {
                 ChCard(onClick = {
                     when (channelId) {
                         "raccoon" -> onOpenLoginTasks()
                         "loomy" -> onOpenLoomyRedeem()
-                        "xfyun" -> onOpenXfyunTasks()
                         "autoclaw-cn" -> onOpenAutoClawTasks()
                         else -> onOpenAutomation(channelId)
                     }
@@ -825,14 +822,12 @@ private fun ChannelDetailScreen(
                         title = when (channelId) {
                             "raccoon" -> "登录任务"
                             "loomy" -> "积分与邀请"
-                            "xfyun" -> "一次性奖励"
                             "autoclaw-cn" -> "一次性任务"
                             else -> "活动任务"
                         },
                         subtitle = when (channelId) {
                             "raccoon" -> "桌面端、移动端一次性登录奖励"
                             "loomy" -> "兑换码充值、邀请码绑定与新手任务"
-                            "xfyun" -> "客户端下载奖励，每个号只能领一次"
                             "autoclaw-cn" -> "下载客户端、新手任务等，每个号只能领一次"
                             "buddy" -> "伙伴旅行与奖励领取"
                             else -> "成长计划任务自动完成"
