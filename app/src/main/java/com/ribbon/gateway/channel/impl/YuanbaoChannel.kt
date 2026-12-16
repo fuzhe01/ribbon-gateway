@@ -213,7 +213,7 @@ object YuanbaoChannel : Channel, ChatChannel, CredentialChannel, ChannelWithCapa
         }
 
     /** 建会话，返回 chatId。 */
-    private fun createConversation(account: Account): String {
+    private suspend fun createConversation(account: Account): String {
         val req = Request.Builder()
             .url(BASE + EP_CREATE)
             .headers(webHeaders(account).toHeaders())
