@@ -500,7 +500,9 @@ open class WorkBuddyBase(
                 com.ribbon.gateway.data.ModelCatalog.beginFetch(id), rows)
         }
         if (defaultModel == "default-model") {
+            // 国际站：清掉历史上错误的模型 id 与展示别名，避免残留可选
             com.ribbon.gateway.data.ModelCatalog.removeAlias(id, "auto")
+            com.ribbon.gateway.data.ModelCatalog.removeAlias(id, "deepseek-v4.1-flash")
         }
         rows.map { it.optString("id") }
     }
@@ -960,7 +962,7 @@ object WorkBuddyIntlChannel : WorkBuddyBase(
         "glm-5.2", "glm-5.3", "glm-5.3-flash", "glm-5.4",
         "hy4-preview", "hy4-preview-f", "hy4-preview-x",
         "hy4flash", "hy4flash-free", "hy4std",
-        "deepseek-v4.1-flash", "kimi-k2.5", "kimi-k2.8-preview",
+        "deepseek-v4-flash", "deepseek-v4-pro", "kimi-k2.5", "kimi-k2.8-preview",
         "minimax-m3.1-flash", "space-bunny",
         // 用真实国际版账号逐个实测确认存在（含免费号无权限的 GPT 系列）
         "auto", "default-model", "fast-model", "balanced-model",
